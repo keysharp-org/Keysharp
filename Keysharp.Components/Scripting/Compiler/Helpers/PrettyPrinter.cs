@@ -575,6 +575,12 @@ namespace Keysharp.Compilation
 		{
 			WriteIndent();
 
+			if (node.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
+				_sb.Append("await ");
+
+			if (node.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+				_sb.Append("using ");
+
 			// --- 1) print the "local" keyword if you have it as a modifier ---
 			//    (C# doesn't normally have "local", so we assume you stuck it
 			//     in node.Modifiers or in the node.Type as a QualifiedName)
@@ -926,6 +932,10 @@ namespace Keysharp.Compilation
 		public override void VisitUsingStatement(UsingStatementSyntax node)
 		{
 			WriteIndent();
+
+			if (node.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
+				_sb.Append("await ");
+
 			_sb.Append("using (");
 			if (node.Declaration != null)
 				Visit(node.Declaration);

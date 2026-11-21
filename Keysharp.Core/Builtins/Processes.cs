@@ -389,8 +389,8 @@ namespace Keysharp.Builtins
 			}
 		}
 
-		/// <summary>The PID of the first process <see cref="FindProcess"/> matches, or 0 when none does.</summary>
-		private static long FindProcessId(string name)
+		/// <summary>The PID of the first running process matching a PID or name, or 0 when none does.</summary>
+		private static int FindProcessId(string name)
 			=> int.TryParse(name, out var id) && Platform.Process.Exists(id) ? id : FindProcessIdByName(name);
 
 		/// <summary>
@@ -455,12 +455,12 @@ namespace Keysharp.Builtins
 
 			var timeoutMs = timeout == null ? -1 : (int)Math.Clamp(seconds * 1000, 0, int.MaxValue);
 			var start = Environment.TickCount64;
+			int RemainingTime() => timeoutMs < 0 ? -1 : (int)Math.Max(0, timeoutMs - (Environment.TickCount64 - start));
 
 			while (true)
 			{
-				using var process = FindProcess(name);
-				var pid = process?.Id ?? 0L;
-				var remaining = timeoutMs < 0 ? -1 : (int)Math.Max(0, timeoutMs - (Environment.TickCount64 - start));
+				var pid = FindProcessId(name);
+				var remaining = RemainingTime();
 
 				if ((waitClose ? pid == 0 : pid != 0) || remaining == 0)
 					return pid;
@@ -469,21 +469,29 @@ namespace Keysharp.Builtins
 				{
 					try
 					{
+						using var process = Process.GetProcessById(pid);
 						var exited = process.WaitForExitAsync();
 
-						if (!Keysharp.Internals.Flow.WaitForCompletion(exited, remaining))
-							return pid;
+						// An exit code can be available before the OS finishes shutting down the process.
+						// Poll if the managed wait is already complete, so a PID still visible to lookup cannot spin.
+						if (!exited.IsCompletedSuccessfully)
+						{
+							if (Keysharp.Internals.Flow.WaitForCompletion(exited, RemainingTime()))
+								exited.GetAwaiter().GetResult();
 
-						exited.GetAwaiter().GetResult();
-						continue;
+							continue;
+						}
 					}
-					catch (Win32Exception)
+					catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
 					{
 						// Process discovery may succeed even when synchronization fails.
 					}
+
+					remaining = RemainingTime();
 				}
 
-				Keysharp.Internals.Flow.Sleep(remaining < 0 ? ProcessPollInterval : Math.Min(remaining, ProcessPollInterval));
+				if (remaining != 0)
+					Keysharp.Internals.Flow.Sleep(remaining < 0 ? ProcessPollInterval : Math.Min(remaining, ProcessPollInterval));
 			}
 		}
 

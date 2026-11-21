@@ -6,7 +6,7 @@ public partial class ProcessTests : TestRunner
 	public void ProcessRunWaitClose() => Assert.IsTrue(TestScript("process-run-wait-close", false));
 
 	[Test, Category("Internal"), Category("Curated")]
-	public void ProcessExistAfterExit()
+	public void ProcessLookupAfterExit()
 	{
 		var start = new ProcessStartInfo
 		{
@@ -29,7 +29,7 @@ public partial class ProcessTests : TestRunner
 		Assert.IsTrue(child.WaitForExit(5000));
 		var threadId = Environment.CurrentManagedThreadId;
 		var exceptions = new List<Exception>();
-		long currentPid, exitedPid;
+		long currentPid, exitedPid, waitPid, waitClosePid;
 
 		void RecordException(object sender, FirstChanceExceptionEventArgs args)
 		{
@@ -42,6 +42,8 @@ public partial class ProcessTests : TestRunner
 		{
 			currentPid = Processes.ProcessExist(Environment.ProcessId);
 			exitedPid = Processes.ProcessExist(child.Id);
+			waitPid = Processes.ProcessWait(child.Id, 0L);
+			waitClosePid = Processes.ProcessWaitClose(child.Id, 0L);
 		}
 		finally
 		{
@@ -50,6 +52,8 @@ public partial class ProcessTests : TestRunner
 
 		Assert.That(currentPid, Is.EqualTo(Environment.ProcessId));
 		Assert.That(exitedPid, Is.Zero);
+		Assert.That(waitPid, Is.Zero);
+		Assert.That(waitClosePid, Is.Zero);
 		Assert.IsEmpty(exceptions, "An exited PID must be an ordinary lookup miss, without a first-chance ArgumentException.");
 	}
 

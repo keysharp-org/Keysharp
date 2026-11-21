@@ -1400,6 +1400,17 @@ public class DirectiveTests : TestRunner
 		}
 	}
 
+	[TestCase("using var stream = Open();")]
+	[TestCase("await using var stream = Open();")]
+	[TestCase("await using (var stream = Open()) { Use(stream); }")]
+	[TestCase("await using (Open()) { Use(); }")]
+	[Category("Internal")]
+	public void PrintUsingStatements(string source)
+	{
+		var statement = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseStatement(source);
+		Assert.That(PrettyPrinter.Print(statement), Is.EqualTo(statement.NormalizeWhitespace("\t", Environment.NewLine).ToString()));
+	}
+
 	[Test, Category("Directives"), NonParallelizable]
 	public void TranspileInlineCSharp()
 	{

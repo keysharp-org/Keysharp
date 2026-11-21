@@ -130,14 +130,22 @@ namespace Keysharp.Internals.Mapper.Windows
 				return;
 			}
 
-			var prevent = (byte)(preventRemoval == true ? 1 : 0);
-			var ok = WindowsAPI.DeviceIoControl(handle, control, preventRemoval.HasValue ? &prevent : null, preventRemoval.HasValue ? 1u : 0u,
-												null, 0, out _, 0);
-			var error = Marshal.GetLastWin32Error();
-			_ = WindowsAPI.CloseHandle(handle);
+			int error;
+			try
+			{
+				var prevent = (byte)(preventRemoval == true ? 1 : 0);
+				if (WindowsAPI.DeviceIoControl(handle, control, preventRemoval.HasValue ? &prevent : null,
+						preventRemoval.HasValue ? 1u : 0u, null, 0, out _, 0))
+					return;
 
-			if (!ok)
-				_ = Errors.OSErrorOccurred(error);
+				error = Marshal.GetLastWin32Error();
+			}
+			finally
+			{
+				_ = WindowsAPI.CloseHandle(handle);
+			}
+
+			_ = Errors.OSErrorOccurred(error);
 		}
 
 		// The volume itself, which is what the storage requests are sent to, so no trailing backslash.
