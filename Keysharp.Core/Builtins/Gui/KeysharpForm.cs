@@ -401,7 +401,7 @@ namespace Keysharp.Builtins
 			if (IsHandleCreated)
 				_ = Platform.Window.TrySetAlwaysOnTop(Handle, enable);
 #else
-			TopMost = enable;
+			Topmost = enable;
 #endif
 		}
 
