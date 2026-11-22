@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 
 #Import Ks:DotNet { RegExMatch }
 #Import GlobalRegExMatch

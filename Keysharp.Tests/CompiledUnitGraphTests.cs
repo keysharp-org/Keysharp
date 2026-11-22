@@ -287,7 +287,7 @@ public class CompiledUnitGraphTests : TestRunner
 		{
 			CopyFixtures(root);
 			var main = Path.Combine(root, "main.ahk");
-			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Import \"unit_graph_b\" as B\nFileAppend B.WhereLine() \"|\" B.DefaultLine() \"|\" B.UntilLine() \"|\" B.WhereFile(), \"*\"\n");
+			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Import \"unit_graph_b\" as B\nFileAppend B.WhereLine() \"|\" B.DefaultLine() \"|\" B.UntilLine() \"|\" B.WhereFile(), \"*\"\n");
 			var before = Compile(main);
 			var b = Path.Combine(root, "unit_graph_b.ahk");
 			File.WriteAllText(b, "; moved down\n\n\n" + File.ReadAllText(b) + "Unused() => UnitGraphUnsetMarker\n");
@@ -418,7 +418,7 @@ public class CompiledUnitGraphTests : TestRunner
 		Rejects(graph with { Application = null }, "no application metadata");
 	}
 
-	private const string Directives = "#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 
 	// C is a plain library; B imports it, re-exports one of its globals and extends its class, imports U only inside an
 	// unused function, declares an operator and module-local hotstring options, and records its own role.

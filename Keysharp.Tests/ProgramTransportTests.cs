@@ -3,7 +3,7 @@ namespace Keysharp.Tests;
 [TestFixture, Category("Internal"), Category("Curated")]
 public class ProgramTransportTests : TestRunner
 {
-	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 	private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 	private string directory;
 

@@ -109,6 +109,22 @@ LeadOmit
 , leadZero := 5
 Assert(leadZero == 5 && leadOmitLog.Length == 1 && leadOmitLog[1] == "-|5", A_LineNumber)
 
+; A name or a member chain, a blank and one of - + ! ~ & [ starts a call statement, whatever follows the symbol.
+symbolHits := ""
+SymbolHit(value) {
+	global symbolHits .= (IsObject(value) ? Type(value) : value) ","
+}
+symbolTarget := {Hit: (this, value) => SymbolHit(value)}
+symbolOut := 0
+SymbolHit - 3
+SymbolHit + 4
+SymbolHit ! 1
+SymbolHit ~ 1
+SymbolHit [ 1, 2]
+SymbolHit & symbolOut
+symbolTarget.Hit - 5
+AssertEq(symbolHits, "-3,4,0,-2,Array,VarRef,-5,", A_LineNumber)
+
 ; Any line starting with an operator continues the line above, whatever statement that line starts; a name alone on
 ; its line would otherwise be a call statement. A trailing comma continues a command-style call's arguments.
 contHits := ""

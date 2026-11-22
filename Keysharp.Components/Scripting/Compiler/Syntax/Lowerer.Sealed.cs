@@ -159,6 +159,7 @@ namespace Keysharp.Compilation.Syntax
 					Dir = dir,
 					Sealed = iface,
 					Compat = Semver.SemVersion.Parse(iface.Compatibility, Semver.SemVersionStyles.Any),
+					Warn = RecordedWarnings(instance.Source, typeName),
 				};
 				if (cut < 0)
 				{
@@ -293,47 +294,37 @@ namespace Keysharp.Compilation.Syntax
 		/// </summary>
 		internal IReadOnlyDictionary<string, ClassDeclarationSyntax> BuildImport(CompiledUnitGraph host, GraphModuleReference ahk, string moduleName, string importer, string scriptPath, string includeDir, IEnumerable<string> defines)
 		{
-			var rendering = t_rendering;
-			t_rendering = this;
-			try
-			{
-				_scriptPath = scriptPath ?? "*";
-				_output = ScriptCompilationOutput.InMemory;
-				_defines = defines;
-				_inlineDefines = [.. defines ?? []];
-				_staticFieldSink = _fieldDecls;
-				_includeDir = includeDir;
-				LoadHost(host, ahk);
+			_scriptPath = scriptPath ?? "*";
+			_output = ScriptCompilationOutput.InMemory;
+			_defines = defines;
+			_inlineDefines = [.. defines ?? []];
+			_includeDir = includeDir;
+			LoadHost(host, ahk);
 
-				// The import resolves as a directive of the importing file would, so what is reached from there is reused.
-				var importerFile = string.IsNullOrEmpty(importer) || importer == "*" ? null : System.IO.Path.GetFullPath(importer);
-				var importerModule = importerFile != null && _hostFiles.TryGetValue(importerFile, out var loaded) ? loaded : null;
-				var directive = new ImportDirective("\"" + moduleName + "\"", moduleName, null, null, quoted: true, reExport: false);
-				var requester = new ModuleInfo
-				{
-					Name = "", Group = importerModule?.Group ?? new ModuleGroup { Path = importerFile },
-					Dir = System.IO.Path.GetDirectoryName(importerFile) ?? _includeDir,
-				};
-				requester.AllImports.Add(directive);
-				var mods = new List<ModuleInfo>();
-				LoadFileModules(mods, [requester]);
-				if (Diagnostics.Count > 0) return null;
-				var source = ImportSource(directive);
-				_importedModule = source?.Script;
-				if (_importedModule == null)
-				{
-					Diag(source?.BuiltinType != null || source?.IsAhk == true ? $"Module.Import: '{moduleName}' is a built-in module."
-						: $"Module.Import: module not found: {moduleName}");
-					return null;
-				}
-				// The imported file holds the request's own code, so it is planned as an application's file is.
-				_mainGroup = _importedModule.Group.Sealed == null ? _importedModule.Group : null;
-				return LowerModules(mods);
-			}
-			finally
+			// The import resolves as a directive of the importing file would, so what is reached from there is reused.
+			var importerFile = string.IsNullOrEmpty(importer) || importer == "*" ? null : System.IO.Path.GetFullPath(importer);
+			var importerModule = importerFile != null && _hostFiles.TryGetValue(importerFile, out var loaded) ? loaded : null;
+			var directive = new ImportDirective("\"" + moduleName + "\"", moduleName, null, null, quoted: true, reExport: false);
+			var requester = new ModuleInfo
 			{
-				t_rendering = rendering;
+				Name = "", Group = importerModule?.Group ?? new ModuleGroup { Path = importerFile },
+				Dir = System.IO.Path.GetDirectoryName(importerFile) ?? _includeDir,
+			};
+			requester.AllImports.Add(directive);
+			var mods = new List<ModuleInfo>();
+			LoadFileModules(mods, [requester]);
+			if (Diagnostics.Count > 0) return null;
+			var source = ImportSource(directive);
+			_importedModule = source?.Script;
+			if (_importedModule == null)
+			{
+				Diag(source?.BuiltinType != null || source?.IsAhk == true ? $"Module.Import: '{moduleName}' is a built-in module."
+					: $"Module.Import: module not found: {moduleName}");
+				return null;
 			}
+			// The imported file holds the request's own code, so it is planned as an application's file is.
+			_mainGroup = _importedModule.Group.Sealed == null ? _importedModule.Group : null;
+			return LowerModules(mods);
 		}
 
 		/// <summary>
@@ -356,12 +347,14 @@ namespace Keysharp.Compilation.Syntax
 					BindSealedModule(instance, module);
 
 			_hostEntry = SealedRoot(artifact);
+			_warnDefaultMode = graph.Application.WarningMode;
 			// A module an earlier import reopened has that import's declarations among its names.
 			foreach (var instance in artifact.Instances)
 				foreach (var module in _sealedInstanceModules[instance].Where(module => module.Sealed.Extends != null))
 				{
 					var extends = module.Sealed.Extends;
 					var reopened = module.Extends = SealedModuleAt(instance, extends.UnitSlot, extends.ModuleSlot);
+					reopened.Warn = module.Warn;   // the settings the earlier import left it with
 					foreach (var name in module.Sealed.Names.Where(name => name.Provenance is CompiledNameProvenance.Declared
 						or CompiledNameProvenance.Inline or CompiledNameProvenance.Synthetic))
 						if (module.Bindings.TryGetValue(name.Name, out var binding) && reopened.Bindings.TryAdd(name.Name, binding) && name.IsWildcardExport)
@@ -406,13 +399,14 @@ namespace Keysharp.Compilation.Syntax
 		private ModuleInfo Reopen(ModuleInfo compiled, ModuleGroup group, List<ModuleInfo> mods)
 		{
 			if (_reopened.TryGetValue(compiled, out var reopened)) return reopened;
-			reopened = _reopened[compiled] = new ModuleInfo
+			reopened = new ModuleInfo
 			{
 				Name = compiled.Name, Extends = compiled, IsAhk = compiled.IsAhk, Enclosing = group.Root, Group = group,
 				// Unlike a module's own name, which classes nested in one parent never share, this one can repeat a sibling's.
-				ClassName = "__KSReopened_" + _reopened.Count.ToString(System.Globalization.CultureInfo.InvariantCulture),
-				Dir = System.IO.Path.GetDirectoryName(group.Path) ?? _includeDir, Compat = compiled.Compat, CompatSet = true,
+				ClassName = "__KSReopened_" + _reopened.Values.Count(module => module.Group == group).ToString(System.Globalization.CultureInfo.InvariantCulture),
+				Dir = System.IO.Path.GetDirectoryName(group.Path) ?? _includeDir, Compat = compiled.Compat, CompatSet = true, Warn = compiled.Warn,
 			};
+			_reopened[compiled] = reopened;
 			if (compiled.IsAhk) _ahkModule = reopened;
 			mods.Add(reopened);
 			return reopened;

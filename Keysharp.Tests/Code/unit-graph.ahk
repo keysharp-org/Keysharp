@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 
 ; =========================
 ; unit-graph.ahk

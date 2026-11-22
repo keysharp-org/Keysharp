@@ -190,6 +190,9 @@ public partial class CompilerHelper
 				? new(place.Instance == index ? -1 : unit.Slots.IndexOf(place.Instance) is var slot and >= 0 ? slot : -2, place.Slot, place.TypeName)
 				: new(-2, 0, GetModuleMetadataName(module)));
 			if (position == partition.Units.Length - 1) compilation.DescribeModules = null;
+			instanceSource = instanceSource with { ImportTables = [.. modules
+				.Select(module => new SourceImportTable { TypeName = module.Address.TypeName, Data = CompiledImportTable.Write(module) })
+				.Where(table => table.Data != null)] };
 			var capabilities = unit.Modules.SelectMany(module => plan.Schedule.Capabilities.GetValueOrDefault(module) ?? []).ToArray();
 			var persistent = unit.Modules.Any(plan.Schedule.Persistent.Contains);
 			string[] Requirements(IReadOnlyDictionary<string, SortedSet<string>> byModule) => [.. unit.Modules
@@ -243,7 +246,7 @@ public partial class CompilerHelper
 				key.Add(persistent ? "persistent" : "");
 				key.Add(string.Join('\n', components));
 				key.Add(string.Join('\n', providers));
-				AddInlineInputs(key, ownInline, compilation);
+				AddInlineInputs(key, ownInline);
 				codeId = key.Finish();
 			}
 
@@ -369,6 +372,8 @@ public partial class CompilerHelper
 			GroupFiles = [.. Enumerable.Range(0, unit.Groups.Length)],
 			Sites = [.. sites.Select((site, index) => index == 0 ? default : source.Sites[site] with { FileIndex = fileLocal[source.Sites[site].FileIndex] })],
 			Warnings = [.. warnings],
+			WarningSettings = [.. source.WarningSettings.Where(settings => typeNames.ContainsKey(settings.TypeName))
+				.Select(settings => settings with { TypeName = typeNames[settings.TypeName] }).OrderBy(settings => settings.TypeName, StringComparer.Ordinal)],
 			DllLoads = [.. source.DllLoads.Where(load => local.TryGetValue(load.Site, out var at) && at < codeSites.Count)
 				.Select(load => load with { Site = local[load.Site] })],
 			// The runtime reads these by type name, so sorting them keeps the program's module order out of the unit's metadata.
@@ -377,7 +382,7 @@ public partial class CompilerHelper
 		};
 	}
 
-	private static ClassDeclarationSyntax RenameClass(ClassDeclarationSyntax type, string name)
+	internal static ClassDeclarationSyntax RenameClass(ClassDeclarationSyntax type, string name)
 	{
 		var renamed = type.WithIdentifier(SyntaxFactory.Identifier(name).WithTriviaFrom(type.Identifier));
 		return renamed.WithMembers(SyntaxFactory.List(renamed.Members.Select(member => member is ConstructorDeclarationSyntax constructor
@@ -488,9 +493,9 @@ public partial class CompilerHelper
 
 	/// <summary>
 	/// The inputs of a unit's inline C# beyond its lowered code: each tree with its path, which C# caller-info attributes
-	/// can observe, and the inline defines. A unit without inline C# adds an empty list.
+	/// can observe, and its symbols. A unit without inline C# adds an empty list.
 	/// </summary>
-	private static void AddInlineInputs(UnitKeyWriter key, IReadOnlyList<SyntaxTree> inlineTrees, ScriptCompilationResult compilation)
+	private static void AddInlineInputs(UnitKeyWriter key, IReadOnlyList<SyntaxTree> inlineTrees)
 	{
 		key.Add(inlineTrees.Count.ToString(CultureInfo.InvariantCulture));
 		if (inlineTrees.Count == 0) return;
@@ -498,9 +503,10 @@ public partial class CompilerHelper
 		{
 			key.AddTree(tree.GetRoot());
 			key.Add(tree.FilePath);
+			var symbols = tree.Options.PreprocessorSymbolNames.ToArray();
+			key.Add(symbols.Length.ToString(CultureInfo.InvariantCulture));
+			foreach (var symbol in symbols) key.Add(symbol);
 		}
-		key.Add(compilation.InlineDefines.Count.ToString(CultureInfo.InvariantCulture));
-		foreach (var define in compilation.InlineDefines) key.Add(define);
 	}
 
 	private static string ReferenceKey(IReadOnlyList<MetadataReference> references)

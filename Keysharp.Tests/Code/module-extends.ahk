@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 
 ; `extends` resolves a base class as any name resolves: a global built-in class and the module's own classes need
 ; no import, and any other class is reached through one, explicit, aliased, wildcard or a module object's member.

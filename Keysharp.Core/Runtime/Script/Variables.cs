@@ -1,4 +1,5 @@
 using Keysharp.Builtins;
+using Keysharp.Internals.Scripting;
 
 namespace Keysharp.Runtime
 {
@@ -66,17 +67,18 @@ namespace Keysharp.Runtime
 			private ModuleNames Build()
 			{
 				lock (sync)
-					return names ??= new ModuleNames(Type);
+					return names ??= new ModuleNames(Type, Script.TheScript?.Units?.ImportsOf(Type) ?? []);
 			}
 
 			/// <summary>
 			/// Adds the names a run-time import's sections reopening this module declare. The names are replaced as a whole,
 			/// keeping the variables the module has, so a reader sees them before or after.
 			/// </summary>
-			internal void Extend(Type extension)
+			internal void Extend(Type extension, CompiledImportTable.Entry[] imports)
 			{
 				lock (sync)
-					Volatile.Write(ref names, new ModuleNames(names ?? new ModuleNames(Type), new ModuleNames(extension)));
+					Volatile.Write(ref names, new ModuleNames(names ?? new ModuleNames(Type, Script.TheScript.Units.ImportsOf(Type)),
+						new ModuleNames(extension, imports)));
 			}
 		}
 
@@ -100,7 +102,7 @@ namespace Keysharp.Runtime
 				OriginalFields = [.. fields];
 			}
 
-			internal ModuleNames(Type type)
+			internal ModuleNames(Type type, CompiledImportTable.Entry[] imports)
 			{
 				var declared = GatherTypeVariables(type);
 				var builtin = type.Assembly == typeof(Module).Assembly;
@@ -143,8 +145,13 @@ namespace Keysharp.Runtime
 						if (string.IsNullOrEmpty(pairs[i]) || bindings.Owner == null)
 							throw new InvalidOperationException($"Invalid module binding on {type.FullName}.");
 						Variables[pairs[i]] = ResolveMember(bindings.Owner, pairs[i + 1], bindings.Kind);
-						if (!bindings.Declared) Imported.Add(pairs[i]);
 					}
+				}
+
+				foreach (var (name, owner, member, kind) in imports)
+				{
+					Variables[name] = ResolveMember(owner, member, kind);
+					Imported.Add(name);
 				}
 			}
 		}
@@ -251,12 +258,12 @@ namespace Keysharp.Runtime
 		/// Makes <paramref name="extension"/>, which holds a run-time import's sections reopening <paramref name="module"/>,
 		/// part of that module: its names join the module's, and its code runs in the module's scope and context.
 		/// </summary>
-		internal void Extend(Type extension, Type module)
+		internal void Extend(Type extension, Type module, CompiledImportTable.Entry[] imports)
 		{
 			var scope = GetModule(module);
 			modules[extension] = scope;
 			ModuleData.Alias(extension, module);
-			scope.Extend(extension);
+			scope.Extend(extension, imports);
 		}
 
 		// The one object of a module. Creating it can start the module's initializer, which a circular import leads back

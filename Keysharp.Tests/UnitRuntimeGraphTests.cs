@@ -12,7 +12,7 @@ namespace Keysharp.Tests;
 [TestFixture, Category("Internal"), Category("Module")]
 public class UnitRuntimeGraphTests : TestRunner
 {
-	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 	private string directory;
 
 	[SetUp]

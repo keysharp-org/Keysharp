@@ -492,7 +492,7 @@ public class DirectiveTests : TestRunner
 			{
 				var file = Path.Combine(root, name);
 				_ = Directory.CreateDirectory(Path.GetDirectoryName(file));
-				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n" + source);
+				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n" + source);
 			}
 			Environment.SetEnvironmentVariable("AhkLibPath", "Libraries");
 			var output = RunScript(Path.Combine(root, "main.ahk"), "include_search_paths", true, false);
@@ -521,7 +521,7 @@ public class DirectiveTests : TestRunner
 		_ = Directory.CreateDirectory(root);
 		try
 		{
-			const string header = "#Warn All, StdOut\n";
+			const string header = "#Warn All, StdOut\n#Warn StdOut\n";
 			var main = Path.Combine(root, "main.ahk");
 			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n" + header + $$"""
 				#Import Ks { A_MaxThreadsBuffer, A_MaxThreadsPerHotkey }
@@ -734,7 +734,7 @@ public class DirectiveTests : TestRunner
 	[Test, Category("Directives"), Category("Internal")]
 	public void SuspendExemptModuleOrder()
 	{
-		const string source = "#ErrorStdOut\n#Warn All, StdOut\n#NoTrayIcon\n#SuspendExempt true\n#HotIf true\nF1::return\n"
+		const string source = "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#NoTrayIcon\n#SuspendExempt true\n#HotIf true\nF1::return\n"
 			+ "#import \"module_suspend_exempt_target\"\n#Module Tail\nF3::return\n"
 			+ "#SuspendExempt true\n#HotIf true\nF5::return\n#Module __Main\nF6::return\n"
 			+ "#Module Tail\nF7::return\n#SuspendExempt false\n#HotIf\nF8::return\n";
@@ -1210,6 +1210,103 @@ public class DirectiveTests : TestRunner
 		{
 			try
 			{ Directory.Delete(dir, true); }
+			catch { }
+		}
+	}
+
+	// As in AutoHotkey, each module has its own #Warn settings: a file's first one starts from the defaults and a new
+	// #Module copies the module open before it, so neither a file before nor the importer changes another file's warnings.
+	[TestCase("Off", "Plain"), TestCase("Plain", "Off"), Category("Directives")]
+	public void WarnPerModule(string first, string second)
+	{
+		var root = Path.Combine(Path.GetTempPath(), "ks-warn-modules-" + Guid.NewGuid().ToString("N"));
+		_ = Directory.CreateDirectory(root);
+		try
+		{
+			var files = new Dictionary<string, string>
+			{
+				["main.ahk"] = $$"""
+					#NoTrayIcon
+					#ErrorStdOut
+					#Warn StdOut
+					#Warn All, StdOut
+					#Warn VarUnset, Off
+					#Import "{{first}}.ahk" as First
+					#Import "{{second}}.ahk" as Second
+					FnMain() {
+						return U_main
+					}
+					Module.Import("Late")
+					FileAppend "pass", "*"
+					#Module Copy
+					FnCopy() {
+						return U_copy
+					}
+					#Module Fresh
+					#Warn VarUnset
+					FnFresh() {
+						return U_fresh
+					}
+					""",
+				["Off.ahk"] = "#Warn VarUnset, Off\nFnOff() {\n\treturn U_off\n}\n",
+				["Plain.ahk"] = "FnPlain() {\n\treturn U_plain\n}\n#Module PlainInner\n#Warn VarUnset, Off\nFnInner() {\n\treturn U_inner\n}\n",
+				["Late.ahk"] = "FnLate() {\n\treturn U_late\n}\n",
+			};
+
+			foreach (var (name, text) in files)
+				File.WriteAllText(Path.Combine(root, name), text);
+
+			var output = RunScript(Path.Combine(root, "main.ahk"), "warn_per_module", true, false);
+			Assert.That(output, Does.Contain("pass"));
+
+			foreach (var warned in new[] { "U_plain", "U_fresh", "U_late" })
+				Assert.That(output, Does.Contain(warned));
+
+			foreach (var silent in new[] { "U_main", "U_copy", "U_off", "U_inner" })
+				Assert.That(output, Does.Not.Contain(silent));
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+	// #Include skips a file once per module within a file, and #StructPack starts at each module's default.
+	[Test, Category("Directives")]
+	public void IncludeAndStructPackPerModule()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "ks-include-modules-" + Guid.NewGuid().ToString("N"));
+		_ = Directory.CreateDirectory(root);
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "part.ahk"), "Part() => 1\nstruct Packed {\n\tA : Int8\n\tB : Int32\n}\n");
+			var main = Path.Combine(root, "main.ahk");
+			File.WriteAllText(main, """
+				#NoTrayIcon
+				#ErrorStdOut
+				#Warn StdOut
+				#Warn All, StdOut
+				#Import Other { Part as OtherPart, Packed as OtherPacked }
+				#StructPack 1
+				#Include part.ahk
+				#Include part.ahk
+				FileAppend(Part() OtherPart() " " Packed().Size " " OtherPacked().Size, "*")
+				#Module Other
+				#Include part.ahk
+				""");
+			Assert.That(RunScript(main, "include_per_module", true, false).Trim(), Is.EqualTo("11 5 8"));
+
+			// Each file includes for itself, so two of them contributing one file to __Main declare it twice.
+			File.WriteAllText(Path.Combine(root, "more.ahk"), "#Module __Main\n#Include part.ahk\n");
+			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Import \"more.ahk\" as More\n#Include part.ahk\n");
+			Assert.That(RunScript(main, "include_two_files", false, false), Does.Contain("conflicts with an existing"));
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(root, true); }
 			catch { }
 		}
 	}

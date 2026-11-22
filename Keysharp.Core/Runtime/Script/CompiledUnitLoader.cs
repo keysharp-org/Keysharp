@@ -338,6 +338,7 @@ public sealed class ScriptUnits
 		internal string[] Capabilities;
 		internal bool IsPersistent;
 		internal Type Entry;
+		internal string WarningMode;
 	}
 
 	private sealed class RegistryState
@@ -509,6 +510,7 @@ public sealed class ScriptUnits
 			Capabilities = [.. capabilities],
 			IsPersistent = isPersistent,
 			Entry = schedule.Entry is { } entered ? ModuleType(entered) : null,
+			WarningMode = graph.Application.WarningMode,
 		};
 
 		// Launch data is captured before any #Startup can change what it expands.
@@ -570,7 +572,7 @@ public sealed class ScriptUnits
 			// Readers can enter any published module at once, so it already has its owner's scope and its assembly
 			// identifies this script.
 			foreach (var (extension, extended) in addedExtensions)
-				Script.TheScript.Vars.Extend(extension, extended);
+				Script.TheScript.Vars.Extend(extension, extended, ImportsOf(next, extension));
 			CompiledUnitLoader.RegisterImport(this, created.Select(instance => instance.Assembly));
 		}
 		Volatile.Write(ref state, next);
@@ -661,6 +663,28 @@ public sealed class ScriptUnits
 	/// <summary>Whether <paramref name="type"/> is the generated holder of one of the graph's instances.</summary>
 	internal bool IsProgramType(Type type) => type != null && byAssembly.TryGetValue(type.Assembly, out var instance) && instance.Program == type;
 
+	/// <summary>The names <paramref name="module"/> imports, decoded from its instance's table.</summary>
+	internal CompiledImportTable.Entry[] ImportsOf(Type module) => ImportsOf(Current, module);
+
+	private static CompiledImportTable.Entry[] ImportsOf(RegistryState state, Type module)
+	{
+		if (!state.ByAssembly.TryGetValue(module.Assembly, out var instance))
+			return [];
+		var position = System.Array.IndexOf(instance.ModuleTypes, module);
+		if (position < 0)
+			return [];
+		var name = instance.Descriptor.Modules[position].Address.TypeName;
+		var table = System.Array.Find(instance.Source.ImportTables, entry => entry.TypeName == name);
+		return table == null ? [] : CompiledImportTable.Read(table.Data, (unit, slot) =>
+		{
+			var owner = unit < 0 ? instance : state.Instances[instance.Bindings[unit]];
+			for (var index = 0; index < owner.Descriptor.Modules.Length; index++)
+				if (owner.Descriptor.Modules[index].Address.ModuleSlot == slot)
+					return owner.ModuleTypes[index];
+			throw new InvalidDataException($"An import table names module slot {slot}, which its instance does not hold.");
+		});
+	}
+
 	public int GetSiteBase(Type owner) => GetInstance(owner).SiteBase;
 
 	/// <summary>
@@ -722,7 +746,7 @@ public sealed class ScriptUnits
 	internal void Start(Added added, bool launching = false)
 	{
 		var script = Script.TheScript;
-		EmitWarnings(added.Instances);
+		EmitWarnings(added.Instances, added.WarningMode);
 		RegisterOperators(added.Instances);
 		// Bootstrap runs in module context before native input or capability checks can need its providers.
 		if (launching && added.Startup.Length != 0 && application.ErrorStdOut) script.ErrorStdOut = true;
@@ -866,30 +890,33 @@ public sealed class ScriptUnits
 	}
 
 	/// <summary>Writes the load-time warnings of <paramref name="added"/>, the entry instance's first and then the others nearest first.</summary>
-	private void EmitWarnings(Instance[] added)
+	private void EmitWarnings(Instance[] added, string defaultMode)
 	{
 		// The entry instance's warnings come first, then the others from the last added back.
 		foreach (var instance in added)
 			if (instance == entry)
-				EmitWarnings(instance);
+				EmitWarnings(instance, defaultMode);
 		for (var i = added.Length - 1; i >= 0; i--)
 			if (added[i] != entry)
-				EmitWarnings(added[i]);
+				EmitWarnings(added[i], defaultMode);
 	}
 
-	private void EmitWarnings(Instance instance)
+	private void EmitWarnings(Instance instance, string defaultMode)
 	{
 		foreach (var warning in instance.Source.Warnings)
 		{
+			// One that is on follows the running program's default, also in an imported compiled file.
+			var mode = warning.Mode == "On" ? defaultMode : warning.Mode;
+			if (mode == "Off") continue;
 			var site = Resolve(instance, warning.Site);
 			// The application's own file is the one a warning need not name.
 			var isMainFile = site.FileIndex >= 0 && files[site.FileIndex].LineFile.Length == 0;
 			var file = site.FileIndex >= 0 && !isMainFile ? site.File : null;
 			var where = site.Line > 0 && file != null ? " of " + Path.GetFileName(file) : "";
-			if (warning.Mode == "StdOut")
+			if (mode == "StdOut")
 				Files.FileAppend((site.Line > 0 ? $"{(file != null ? file + " " : "")}({site.Line}) : ==> " : "")
 					+ "Warning: " + warning.Message + "\n", "*");
-			else if (warning.Mode == "OutputDebug")
+			else if (mode == "OutputDebug")
 				Keysharp.Builtins.Debug.OutputDebug("Warning: " + warning.Message
 					+ (site.Line > 0 ? $"\n\nLine: {site.Line}{where}" : ""));
 			else

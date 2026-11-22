@@ -75,7 +75,7 @@ public class UnitLoadContextTests : TestRunner
 			File.WriteAllText(Path.Combine(directory, "Left.ahk"), library);
 			File.WriteAllText(Path.Combine(directory, "Right.ahk"), library);
 			var main = Path.Combine(directory, "main.ahk");
-			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#NoTrayIcon\n#Import \"Left.ahk\" as Left\n#Import \"Right.ahk\" as Right\n");
+			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#NoTrayIcon\n#Import \"Left.ahk\" as Left\n#Import \"Right.ahk\" as Right\n");
 			var result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = main, Output = ScriptCompilationOutput.InMemory });
 			Assert.That(result.Success, Is.True, result.ErrorText);
 			var graph = result.CompiledGraph;

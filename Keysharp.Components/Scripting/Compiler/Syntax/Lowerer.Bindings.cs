@@ -16,9 +16,14 @@ namespace Keysharp.Compilation.Syntax
 			MemberDeclarationSyntax InlineDeclaration = null, CompiledClass SealedClass = null, string SealedClassType = null,
 			CompiledCallable SealedCallable = null);
 
+		// A member of a module, or the module object when Member is null, as an import binds it.
+		private readonly record struct ImportRef(ModuleSource Source, string Member, string Constant, string Name = null);
+
 		private sealed record ModuleImport(ImportRef Bound, ImportDirective Directive);
-		private ModuleInfo _boundModule;
+		private static Type BuiltinModuleType(ModuleSource source) => source.IsAhk ? typeof(Ahk) : source.BuiltinType;
+
 		private bool _bindingsSealed;
+		private bool _bindingsComplete;
 
 		private static string ModuleOwner(ModuleInfo module) => "Program." + module.CodeName;
 		// What a `{ * }` import of the module can supply.
@@ -30,63 +35,13 @@ namespace Keysharp.Compilation.Syntax
 				&& AhkMember(name) != null;
 		private static bool WildcardSupplies(ModuleSource source, string name) =>
 			source.Script is { } script ? ExportsMember(script, name) : BuiltinWildcardSupplies(source.BuiltinType, name);
-		private static ExpressionSyntax BindingKind(ModuleBindingKind kind) => Access("Keysharp.Runtime.ModuleBindingKind." + kind);
-		private static ExpressionSyntax BindingOwner(MemberBinding target) => SyntaxFactory.TypeOfExpression(Ty(target.Owner));
 
-		private ExpressionSyntax MemberRead(MemberBinding target) => target.Storage == ModuleBindingKind.Class ? TypeSingleton(target.Owner) : target.Inline
-			? MemberGet(target)
-			: IsBuiltinConstant(target) ? BuiltinFieldRef(target.Builtin)
-			: target.Builtin != null ? BindMember(target.Builtin) : Access(target.Owner + "." + target.Member);
-
-		private static ExpressionSyntax MemberGet(MemberBinding target) =>
-			Inv(Access("Keysharp.Builtins.Misc.MemberGet"), BindingOwner(target), target.Member == null ? Null : MemberLit(target.Member), BindingKind(target.Storage));
-
-		private static bool IsBuiltinConstant(MemberBinding target) =>
-			target is { Builtin: not null, Storage: ModuleBindingKind.Function or ModuleBindingKind.Module };
-
-		// What only a wildcard or inline C# reaches is read without a field, as one for each such member would cost them all
-		// at startup, read or not. A script's reference by name reads the field, through MemberRead.
-		private ExpressionSyntax FieldlessMemberRead(MemberBinding target)
-		{
-			if (!IsBuiltinConstant(target)) return MemberRead(target);
-			TrackRuntimeComponent(target.Builtin as System.Reflection.MethodInfo);
-			return MemberGet(target);
-		}
-
-		private ExpressionSyntax MemberWrite(MemberBinding target, ExpressionSyntax value) => target.Inline
-			? Inv(Access("Keysharp.Builtins.Misc.MemberSet"), BindingOwner(target), target.Member == null ? Null : MemberLit(target.Member), BindingKind(target.Storage), value)
-			: Assign(MemberRead(target), value);
-
-		private ExpressionSyntax MemberReference(MemberBinding target, bool naked = false)
-		{
-			var reference = Inv(Access("Keysharp.Builtins.Misc.MemberRef"), BindingOwner(target), target.Member == null ? Null : MemberLit(target.Member),
-				BindingKind(target.Storage));
-			return naked ? reference : Inv(Access("Keysharp.Builtins.Misc.MakeVarRef"), reference, Str(target.Name));
-		}
-
-		private void TrackBinding(MemberBinding target)
-		{
-			if (target.Builtin is Type type && type.IsDefined(typeof(ExperimentalAttribute), false))
-				_experimentalTypes.Add(type);
-			else if (target.Builtin is System.Reflection.MethodInfo method)
-				TrackRuntimeComponent(method);
-		}
 
 		private static MemberBinding BuiltinBindingTarget(System.Reflection.MemberInfo member)
 		{
-			var type = member as Type;
-			var module = Script.IsModule(type) ? type : null;
-			var kind = member switch
-			{
-				System.Reflection.PropertyInfo => ModuleBindingKind.BuiltinVariable,
-				Type => module != null ? ModuleBindingKind.Module : ModuleBindingKind.Class,
-				_ => ModuleBindingKind.Function
-			};
-			return new(type != null ? type.FullName.Replace('+', '.') : member.DeclaringType.FullName.Replace('+', '.'),
-				type != null ? null : member.Name, kind,
-				module != null ? ExportK.Module : type != null ? ExportK.Type : member is System.Reflection.PropertyInfo ? ExportK.Variable : ExportK.Function,
-				Script.GetUserDeclaredName(member) ?? member.Name, ConstantOf(member), Builtin: member,
-				ImportedModule: module != null ? new(BuiltinType: module) : null);
+			var built = DescribeBuiltinBinding(member);
+			return new(built.Owner, built.Member, built.Storage, built.Kind, built.Name, built.Constant, Builtin: member,
+				ImportedModule: built.Module != null ? new(BuiltinType: built.Module) : null);
 		}
 
 		private void ValidateModuleImports(List<ModuleInfo> modules)
@@ -131,7 +86,7 @@ namespace Keysharp.Compilation.Syntax
 
 			foreach (var module in modules)
 			{
-				var declarations = module.Body.Concat(NamedArrows(module.Body, null)).ToList();
+				var declarations = module.Body.Concat(NamedArrows(module.Body)).ToList();
 				var namedDeclarations = new Dictionary<string, Stmt>(StringComparer.OrdinalIgnoreCase);
 				foreach (var statement in declarations)
 				{
@@ -274,6 +229,12 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var name in module.ExportNames)
 					if (module.Bindings.TryGetValue(name, out var binding)) module.Exports[name] = binding.Kind;
 			}
+			// Every storage an import creates exists before a surface is built from the bindings, which then stay as they are.
+			foreach (var module in modules)
+				foreach (var import in module.AllImports)
+					foreach (var (name, _) in NamedImports(import.Named))
+						if (name != "*") ResolveMemberBinding(ImportSource(import), name, create: true, at: import);
+			_bindingsComplete = true;
 		}
 
 		private static bool SameImport(ImportRef left, ImportRef right)
@@ -331,7 +292,7 @@ namespace Keysharp.Compilation.Syntax
 				if (source.IsAhk && AhkMember(name) is { } ahk)
 					return BuiltinBindingTarget(ahk);
 				if (own != null) return own;
-				if (!create || !_bindingsSealed) return null;
+				if (!create || !_bindingsSealed || _bindingsComplete) return null;
 				TrackSourceCreatedStorage(module.Group);
 				var field = new MemberBinding(ModuleOwner(module), NameMangler.Global(name), ModuleBindingKind.Field, ExportK.Variable, name, Module: module);
 				module.OwnBindings[name] = field;
@@ -341,7 +302,7 @@ namespace Keysharp.Compilation.Syntax
 			finally { visiting.Remove(key); }
 			MemberBinding Remember(MemberBinding target)
 			{
-				if (_bindingsSealed) module.Bindings[name] = target;
+				if (_bindingsSealed && !_bindingsComplete) module.Bindings[name] = target;
 				return target;
 			}
 		}
@@ -396,93 +357,6 @@ namespace Keysharp.Compilation.Syntax
 					}
 				}
 			}
-		}
-
-		private List<MemberDeclarationSyntax> EmitBoundImports(ModuleInfo module)
-		{
-			_boundModule = module;
-			foreach (var import in module.ModuleBindings) RecordModuleImport(import);
-			// Every reference to a built-in module reads a whole-module import's field where the module has one, except `@this`,
-			// which would be read as a method's receiver.
-			foreach (var (name, import) in module.NamedBindings)
-				if (import.Bound.Member == null && BuiltinModuleType(import.Bound.Source) is { } type && NameMangler.Global(name) is var field and not "@this"
-					&& _fields.TryAdd(BuiltinFieldKey(type), field))
-					_functionFields.Add(field);
-			var bridges = new List<MemberDeclarationSyntax>();
-			foreach (var (name, target) in module.Bindings)
-			{
-				if (module.OwnBindings.ContainsKey(name)) continue;
-				var direct = module.NamedBindings.GetValueOrDefault(name);
-				if (direct != null) TrackBinding(target);
-				var bound = direct?.Bound ?? new ImportRef(target.Module == null ? AhkSource : new(target.Module), target.Name, target.Constant, name);
-				bound = bound with { Constant = target.Constant, Name = direct?.Bound.Name ?? name };
-				_importMembers[name] = bound;
-				var id = _fields[name] = NameMangler.Global(name);
-				if (direct?.Bound.Member == null && direct != null)
-				{
-					var source = direct.Bound.Source;
-					// A built-in module's comes first, as BuiltinField's does.
-					_fieldDecls.Insert(BuiltinModuleType(source) != null ? 0 : _fieldDecls.Count, Declared(ConstantField(id, ModuleObjectExpr(source)), name));
-					continue;
-				}
-				if (_inlineBlocks?.Any(block => block.Module == module.CodeName) == true)
-				{
-					var property = ObjArrowProp(id, FieldlessMemberRead(target));
-					if (target.Constant == null)
-						property = property.WithExpressionBody(null).WithSemicolonToken(default)
-							.WithAccessorList(SyntaxFactory.AccessorList(SyntaxFactory.List(new[]
-							{
-								SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithExpressionBody(SyntaxFactory.ArrowExpressionClause(MemberRead(target))).WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken)),
-								SyntaxFactory.AccessorDeclaration(SyntaxKind.SetAccessorDeclaration).WithExpressionBody(SyntaxFactory.ArrowExpressionClause(MemberWrite(target, Id("value")))).WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken))
-							})));
-					bridges.Add(property.AddAttributeLists(Attr("Keysharp.Runtime.PublicHiddenFromUser")));
-				}
-				// The name belongs to the import, as a conflicting declaration in the module is an error, so it can name the
-				// field. `@this` would be read as a method's receiver, and in a module with #CSharp blocks the bridge above has it.
-				else if (IsBuiltinConstant(target) && id != "@this")
-					_fields.TryAdd(BuiltinFieldKey(target.Builtin), id);
-			}
-			return bridges;
-		}
-
-		private ImportBinding ResolvedImportBinding(ModuleSource module, string member, string alias, ImportDirective directive = null)
-		{
-			var target = ResolveMemberBinding(module, member, create: true, at: directive);
-			if (target != null) TrackBinding(target);
-			return target == null ? null : new ImportBinding
-			{
-				Read = () => MemberRead(target),
-				Write = value => MemberWrite(target, value),
-				Target = target,
-				Bound = new(module, member, target.Constant, alias),
-				Directive = directive
-			};
-		}
-
-		private MemberBinding ImportedTarget(string name)
-		{
-			if (_boundModule?.Bindings.TryGetValue(name, out var target) == true) return target;
-			if (_boundModule?.DirectVariables.Contains(name) == true || _userFuncByLower.ContainsKey(name) || _userClassDeclByLower.ContainsKey(name))
-				return null;
-			return _ahkModule?.Bindings.GetValueOrDefault(name);
-		}
-
-		private MemberBinding ResolvedReferenceTarget(string name, NameBinding binding) => binding.Kind == NameKind.ScopedImport
-			? binding.Import.Target : binding.Kind == NameKind.BuiltinProperty ? BuiltinBindingTarget(binding.Builtin)
-			: binding.Kind == NameKind.ModuleField || binding is { Kind: NameKind.ScopeVariable, Variable.Storage: VarStorage.Global }
-				? ImportedTarget(name) : null;
-
-		private ClassDeclarationSyntax AddBindingMetadata(ClassDeclarationSyntax declaration, ModuleInfo module)
-		{
-			if (module == null) return declaration;
-			// What the module declares is its fields and properties, so only inline C#'s functions and classes need naming.
-			var groups = module.Bindings
-				.Select(binding => (Name: binding.Key, Target: binding.Value, Declared: module.OwnBindings.ContainsKey(binding.Key)))
-				.Where(binding => !binding.Declared || binding.Target is { Inline: true, Storage: ModuleBindingKind.Function or ModuleBindingKind.Class })
-				.GroupBy(binding => (binding.Target.Owner, binding.Target.Storage, binding.Declared));
-			return declaration.AddAttributeLists([.. groups.Select(group => Attr("Keysharp.Runtime.ModuleBindings",
-				[BindingOwner(group.First().Target), BindingKind(group.Key.Storage), BoolLit(group.Key.Declared),
-				.. group.SelectMany(binding => new[] { Str(binding.Name), binding.Target.Member == null ? Null : MemberLit(binding.Target.Member) })]))]);
 		}
 	}
 }

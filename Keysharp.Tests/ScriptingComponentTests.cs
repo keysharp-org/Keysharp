@@ -252,7 +252,7 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(Path.Combine(root, "Library.ahk"), "#ErrorStdOut\n#Warn All, StdOut\nWork() => 42\n");
 			var result = new CompilerComponent().Compile(new ScriptCompileRequest
 			{
-				SourceText = "#ErrorStdOut\n#Warn All, StdOut\n#Import \"Library.ahk\" as Library\nValue := Library.Work()\n",
+				SourceText = "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Import \"Library.ahk\" as Library\nValue := Library.Work()\n",
 				CompilationName = "generated-code-units",
 				IncludeDirectory = root,
 				Output = ScriptCompilationOutput.InMemory,

@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 #Import Ks { A_DefaultHotstringCaseSensitive, A_DefaultHotstringDetectWhenInsideWord }
 #Import Ks { A_DefaultHotstringDoBackspace, A_DefaultHotstringOmitEndChar }
 #Import Ks { A_DefaultHotstringNoMouse, A_DefaultHotstringEndChars }

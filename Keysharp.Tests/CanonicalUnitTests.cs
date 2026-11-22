@@ -12,7 +12,7 @@ namespace Keysharp.Tests;
 [TestFixture, Category("Internal"), Category("Curated")]
 public class CanonicalUnitTests : TestRunner
 {
-	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 	private const string Twin = "Calls := 0\nBump() {\n\tglobal Calls\n\tCalls += 1\n\treturn Dependency.Bump()\n}\nDependencyCount() => Dependency.Count\n";
 	private const string Counter = "Count := 0\nBump() {\n\tglobal Count\n\tCount += 1\n\treturn Count\n}\n";
 
@@ -275,7 +275,7 @@ public class CanonicalUnitTests : TestRunner
 		foreach (var policy in policies)
 		{
 			var directory = Path.Combine(root, "policy" + warnings.Count);
-			var main = WriteGraph(directory, [("main.ahk", "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn LocalSameAsGlobal, Off\n#Import \"Lib.ahk\" as Lib\n"
+			var main = WriteGraph(directory, [("main.ahk", "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Warn LocalSameAsGlobal, Off\n#Import \"Lib.ahk\" as Lib\n"
 				+ "FileAppend(\"line=\" Lib.Fails(), \"*\")\n"), ("Lib.ahk", policy + body), ("Lib.inc.ahk", "Included := Missing\n")]);
 			var result = Compile(main);
 			var lib = Instances(result.UnitReuseReport, directory)["lib.ahk"].CodeId;

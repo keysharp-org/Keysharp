@@ -407,6 +407,7 @@ public static partial class CompiledUnitFormat
 		writer.Write(application.ErrorStdOut);
 		writer.Write(application.CapabilityErrorStdOut);
 		writer.Write(application.LoadPackages);
+		WriteText(writer, application.WarningMode);
 		WriteBlob(writer, application.Manifest);
 	}
 
@@ -420,6 +421,7 @@ public static partial class CompiledUnitFormat
 		ErrorStdOut = reader.ReadBoolean(),
 		CapabilityErrorStdOut = reader.ReadBoolean(),
 		LoadPackages = reader.ReadBoolean(),
+		WarningMode = ReadText(reader),
 		Manifest = ReadBlob(reader),
 	};
 
@@ -433,6 +435,8 @@ public static partial class CompiledUnitFormat
 		WriteList(writer, source.Warnings, WriteWarning);
 		WriteList(writer, source.ModuleNames, WriteModuleName);
 		WriteList(writer, source.DllLoads, WriteDllLoad);
+		WriteList(writer, source.WarningSettings, WriteWarningSettings);
+		WriteList(writer, source.ImportTables, WriteImportTable);
 	}
 
 	private static SourceMetadata ReadSource(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
@@ -443,6 +447,8 @@ public static partial class CompiledUnitFormat
 		Warnings = ReadList(reader, ReadWarning),
 		ModuleNames = ReadList(reader, ReadModuleName),
 		DllLoads = ReadList(reader, ReadDllLoad),
+		WarningSettings = ReadList(reader, ReadWarningSettings),
+		ImportTables = ReadList(reader, ReadImportTable),
 	};
 
 	private static void WriteFile(BinaryWriter writer, SourceFile file)
@@ -473,6 +479,40 @@ public static partial class CompiledUnitFormat
 		Mode = ReadText(reader),
 		Message = ReadText(reader),
 		Site = reader.ReadInt32(),
+	};
+
+	private static void WriteWarningSettings(BinaryWriter writer, SourceWarningSettings settings)
+	{
+		if (!Present(writer, settings)) return;
+		WriteText(writer, settings.TypeName);
+		WriteText(writer, settings.VarUnset);
+		WriteText(writer, settings.Unreachable);
+		WriteText(writer, settings.LocalSameAsGlobal);
+		WriteText(writer, settings.NamedArg);
+		WriteText(writer, settings.Experimental);
+	}
+
+	private static SourceWarningSettings ReadWarningSettings(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		TypeName = ReadText(reader),
+		VarUnset = ReadText(reader),
+		Unreachable = ReadText(reader),
+		LocalSameAsGlobal = ReadText(reader),
+		NamedArg = ReadText(reader),
+		Experimental = ReadText(reader),
+	};
+
+	private static void WriteImportTable(BinaryWriter writer, SourceImportTable table)
+	{
+		if (!Present(writer, table)) return;
+		WriteText(writer, table.TypeName);
+		WriteBlob(writer, table.Data);
+	}
+
+	private static SourceImportTable ReadImportTable(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		TypeName = ReadText(reader),
+		Data = ReadBlob(reader),
 	};
 
 	private static void WriteModuleName(BinaryWriter writer, ModuleSourceName name)

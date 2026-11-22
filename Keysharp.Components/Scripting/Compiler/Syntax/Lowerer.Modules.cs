@@ -139,7 +139,9 @@ namespace Keysharp.Compilation.Syntax
 
 			ModuleInfo Create(string segment, ModuleInfo parent)
 			{
-				var owner = parent?.Group ?? group;
+				// AHK is the main script's, whichever file declares it, and so its imports are searched for from there. An
+				// import's is its declarer's, as the importing program's files are closed.
+				var owner = parent?.Group ?? (ModuleNames.IsAhk(segment) && !IsImport ? _mainGroup : group);
 				// The class is named once every module's members are known. A file's initial module declares its file's
 				// modules, the application's file as any other, so the file's code is the same whichever role it has.
 				var created = new ModuleInfo { Name = parent == null ? segment : parent.Name + ":" + segment,
@@ -157,7 +159,9 @@ namespace Keysharp.Compilation.Syntax
 				if (ModuleNames.IsAhk(segments[0]))
 				{
 					module.IsAhk = true;
-					module.Compat = DefaultCompatibilityVersion;   // it exists already, so its directive only reopens it
+					// It exists already, so its directive only reopens it and, as in AutoHotkey, no #Requires sets its mode.
+					(module.Compat, module.CompatSet) = (DefaultCompatibilityVersion, true);
+					module.Warn = WarnSettings.Default;
 					(module.ClassName, module.Enclosing) = ("AHK", null);
 					_ahkModule = module;
 				}
@@ -174,11 +178,13 @@ namespace Keysharp.Compilation.Syntax
 			return module;
 		}
 
-		private List<ModuleInfo> PartitionModules(List<Stmt> body, ModuleGroup group)
+		private List<ModuleInfo> PartitionModules(ProgramNode program, ModuleGroup group)
 		{
+			var body = program.Body;
 			var mods = new List<ModuleInfo> { group.Root };
 			var current = group.Root;
 			current.Compat = DefaultCompatibilityVersion;
+			current.Warn = WarnSettings.Default;
 			// The mode a definition takes, as AutoHotkey's load-time mBackCompatMode: a file starts in v2.0 mode whatever imports
 			// it, an #Include in the mode its includer had there, and the end of an #Include restores that. Only creating a module
 			// changes it, not reopening one.
@@ -190,43 +196,78 @@ namespace Keysharp.Compilation.Syntax
 			var modules = new Dictionary<int, ModuleInfo>();
 			ModuleInfo ModuleOf(int inclusion) => modules.TryGetValue(inclusion, out var module) ? module
 				: modules[inclusion] = _includeParents[inclusion] < 0 ? group.Root : ModuleOf(_includeParents[inclusion]);
+			// What one top-level statement of the source yields starts in one mode, and the directives in it that set the
+			// running mode apply after it. A function's own directives end with the function, so they are not among these.
+			// #Warn counts wherever it is, as in AutoHotkey.
+			var setting = new List<(DirectiveStmt Directive, int Inclusion, ModuleInfo Module)>();
+			void ApplySettings()
+			{
+				foreach (var (directive, inclusion, module) in setting.OrderBy(entry => entry.Directive.SourceOrder))
+				{
+					if (!directive.SetsModuleMode)
+					{
+						ApplyWarnDirective(directive, module);
+						continue;
+					}
+					var required = MapRequires(directive.Args);
+					modes[inclusion] = required;
+					// Only the file declaring a module sets the module's own mode, as IsFileMain has it.
+					if (!module.CompatSet && inclusion == module.MainInclusion) (module.Compat, module.CompatSet) = (required, true);
+				}
+				setting.Clear();
+			}
+			Stmt first = null;
+			Semver.SemVersion start = null;
 			foreach (var statement in body)
 			{
+				if (first == null || statement.Span != first.Span)
+				{
+					ApplySettings();
+					(first, start) = (statement, ModeOf(statement.Inclusion));
+				}
 				if (ModuleOf(statement.Inclusion) is var opened && opened != current)
 					current = opened;
 				if (statement is DirectiveStmt directive && StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "Module"))
 				{
 					var next = DeclareModule(directive, body, group, mods) ?? current;
+					// A new module starts from the settings of the module open before it.
+					next.Warn ??= WarningsOf(current);
 					current = next;
 					if (current.Group != group) _foreignReopens.Add((group, current.Group));
-					if (OwningFile(current) != group) current.OtherFiles.TryAdd(group, directive);
+					if (OwningFile(current) != group && current.OtherFiles.TryAdd(group, directive))
+						current.Stream.Add(new(null, 0, null, []));
 					modules[directive.Inclusion] = current;
 					if (current.Compat == null) modes[directive.Inclusion] = current.Compat = group.Root.Compat;
+					continue;
 				}
-				else if (statement is ImportDirective import)
+				current.Elements.Add(statement);
+				if (current.Stream.Count > 0 && current.Stream[^1] is var last && last.Program == program && last.Statement == statement.Span)
+					last.Elements.Add(statement);
+				else
+					current.Stream.Add(new(program, statement.Span, start, [statement]));
+				if (statement is ImportDirective import)
 				{
 					current.ModuleBindings.Add(import);
 					current.AllImports.Add(import);
 				}
 				else
 				{
-					AddModuleStatement(current, statement);
+					var directives = current.BodyDirectives.Count;
+					AddModuleStatement(current, statement, start);
 					CollectNestedImports(statement, current.ModuleBindings);
-					if (RequiresMode(statement) is { } required)
-					{
-						modes[statement.Inclusion] = required;
-						// Only the file declaring a module sets the module's own mode, as IsFileMain has it.
-						if (!current.CompatSet && statement.Inclusion == current.MainInclusion) (current.Compat, current.CompatSet) = (required, true);
-					}
-					else if (statement is FunctionDecl or ClassDecl or HotkeyDef or HotstringDef) _definitionCompat[statement] = ModeOf(statement.Inclusion);
+					for (var i = directives; i < current.BodyDirectives.Count; i++)
+						if (current.BodyDirectives[i] is var found && (found.SetsModuleMode || StringComparer.OrdinalIgnoreCase.Equals(found.Name, "Warn")))
+							setting.Add((found, first.Inclusion, current));
 				}
 			}
+			ApplySettings();
 			return mods;
 		}
 
-		private static void AddModuleStatement(ModuleInfo module, Stmt statement)
+		private static void AddModuleStatement(ModuleInfo module, Stmt statement, Semver.SemVersion mode)
 		{
 			module.Body.Add(statement);
+			module.BodyModes.Add(mode);
 			CollectModuleStatements(statement, module);
 		}
 
@@ -300,7 +341,7 @@ namespace Keysharp.Compilation.Syntax
 									AppendSourceOrder(program);
 									AddSourceTexts(file, text, program);
 									group.Root.MainInclusion = AppendInclusions(program);
-									var discoveredModules = PartitionModules(program.Body, group);
+									var discoveredModules = PartitionModules(program, group);
 									foreach (var discovered in discoveredModules)
 									{
 										if (!mods.Contains(discovered)) mods.Add(discovered);

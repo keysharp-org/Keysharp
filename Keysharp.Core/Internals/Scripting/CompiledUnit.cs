@@ -101,6 +101,8 @@ public sealed record ApplicationMetadata
 	public bool CapabilityErrorStdOut { get; init; }
 	/// <summary>The application declares packages, which load before auto-execution.</summary>
 	public bool LoadPackages { get; init; }
+	/// <summary>The mode of a warning that is "On": the last lone <c>#Warn Mode</c> the program loaded, or MsgBox.</summary>
+	public string WarningMode { get; init; } = "MsgBox";
 	/// <summary>The application's <c>#App</c> manifest in the binary form the runtime reads, or null without one.</summary>
 	public byte[] Manifest { get; init; }
 	[JsonIgnore]
@@ -160,6 +162,10 @@ public sealed record SourceMetadata
 	public SourceWarning[] Warnings { get; init; } = Array.Empty<SourceWarning>();
 	public ModuleSourceName[] ModuleNames { get; init; } = Array.Empty<ModuleSourceName>();
 	public SourceDllLoad[] DllLoads { get; init; } = Array.Empty<SourceDllLoad>();
+	/// <summary>The #Warn settings of the instance's modules that differ from the defaults.</summary>
+	public SourceWarningSettings[] WarningSettings { get; init; } = Array.Empty<SourceWarningSettings>();
+	/// <summary>The names each of the instance's modules imports, for dynamic lookup.</summary>
+	public SourceImportTable[] ImportTables { get; init; } = Array.Empty<SourceImportTable>();
 }
 
 public sealed record SourceFile
@@ -176,6 +182,24 @@ public sealed record SourceWarning
 	public string Mode { get; init; } = "";
 	public string Message { get; init; } = "";
 	public int Site { get; init; }
+}
+
+/// <summary>One module's #Warn settings, each "Off", "On" or a mode, which a run-time import that reopens it starts from.</summary>
+public sealed record SourceWarningSettings
+{
+	public string TypeName { get; init; } = "";
+	public string VarUnset { get; init; } = "";
+	public string Unreachable { get; init; } = "";
+	public string LocalSameAsGlobal { get; init; } = "";
+	public string NamedArg { get; init; } = "";
+	public string Experimental { get; init; } = "";
+}
+
+/// <summary>One module's import table, encoded as <c>CompiledImportTable</c> writes it.</summary>
+public sealed record SourceImportTable
+{
+	public string TypeName { get; init; } = "";
+	public byte[] Data { get; init; }
 }
 
 public sealed record ModuleSourceName

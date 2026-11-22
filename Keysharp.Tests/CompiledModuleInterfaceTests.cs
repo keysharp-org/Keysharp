@@ -33,6 +33,7 @@ public class CompiledModuleInterfaceTests : TestRunner
 			#NoTrayIcon
 			#ErrorStdOut
 			#Warn All, StdOut
+			#Warn StdOut
 			#Import Library { Sum }
 			#Startup FileAppend("startup", "{{markerPath.Replace('\\', '/')}}")
 			#Module Library

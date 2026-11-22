@@ -153,7 +153,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode.",
+                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode. A block sees the preprocessor symbols its C# names, and DEBUG and TRACE, where they are defined.",
                      "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; ProviderDeploymentTests.InlineNamesFromPackageConstants; DirectiveTests.CSharpNativeResolver"
                  },
                  {
@@ -305,8 +305,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Includes the specified file at this position. Library lookup keeps module-root/Lib and main-script/Lib first, followed by AhkLibPath or the default libraries. v2.1 library includes search the directive file directory first, try exact filenames before suffixes and have no underscore fallback; v2.0 uses suffixes and repeated last-underscore fallback. Backslash path separators work on all platforms.",
-                     "tested-by":  "directive-include.ahk; DirectiveTests.IncludeSearchPaths"
+                     "notes":  "Includes the specified file at this position. A file is included once per module within a file. Library lookup keeps module-root/Lib and main-script/Lib first, followed by AhkLibPath or the default libraries. v2.1 library includes search the directive file directory first, try exact filenames before suffixes and have no underscore fallback; v2.0 uses suffixes and repeated last-underscore fallback. Backslash path separators work on all platforms.",
+                     "tested-by":  "directive-include.ahk; DirectiveTests.IncludeSearchPaths; DirectiveTests.IncludeAndStructPackPerModule"
                  },
                  {
                      "category":  "Environment/System",
@@ -477,7 +477,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #Requires directive displays an error and quits if a version requirement is not met. A version requirement also sets the compatibility mode of the definitions after it, and a module's first one outside functions and classes, in the file that declares the module, sets the module's. The capability form requests permissions at startup and exits if one is denied or unsupported. During Module.Import, a failed capability check stops the remaining import phases even if OnError continues reporting. On Linux a foreground controlling terminal can authenticate through polkit\u0027s terminal agent.",
+                     "notes":  "The #Requires directive displays an error and quits if a version requirement is not met. A version requirement also sets, positionally, the compatibility mode of the definitions after it until the end of its function or file, and a module's first one outside functions, in the file that declares the module, sets the module's. The capability form requests permissions at startup and exits if one is denied or unsupported. During Module.Import, a failed capability check stops the remaining import phases even if OnError continues reporting. On Linux a foreground controlling terminal can authenticate through polkit\u0027s terminal agent.",
                      "tested-by":  "module-compatibility-mode.ahk; DirectiveTests.RequiresCapability; RuntimeImportLifecycleTests.ContinuedRequirementErrorStopsImportedStartup; LinuxServiceSessionTests; LinuxTerminalAuthenticationTests"
                  },
                  {
@@ -510,7 +510,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the maximum alignment for subsequent typed struct fields."
+                     "notes":  "Sets the maximum alignment for subsequent typed struct fields in its class, or, outside a class, in the open module."
                  },
                  {
                      "category":  "Environment/System",
@@ -564,8 +564,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental); VarUnset, Unreachable and NamedArg are on by default. Experimental reports resolved experimental class imports once per compilation; off by default and included in #Warn All. Dynamic object access is not checked.",
-                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal"
+                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental) per module, with a program-wide default mode; VarUnset, Unreachable and NamedArg are on by default. Experimental reports resolved experimental class imports once per compilation; off by default and included in #Warn All. Dynamic object access is not checked.",
+                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; DirectiveTests.WarnPerModule"
                  },
                  {
                      "category":  "Environment/System",

@@ -769,12 +769,13 @@ public class DaemonCompilationTests
 		finally { Stop(process); }
 	}
 
-	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 
 	private const string ParentSource = """
 		#NoTrayIcon
 		#ErrorStdOut
 		#Warn All, StdOut
+		#Warn StdOut
 		#Import Ks { RunScript, CompileScript }
 		#CSharp
 		public static string CompilationAssemblies() => string.Join(",", System.Linq.Enumerable.Select(
@@ -807,7 +808,7 @@ public class DaemonCompilationTests
 		parentSourceFile := A_LineFile
 		parentSourceLine := A_LineNumber
 		expectLocal := EnvGet("KEYSHARP_TEST_EXPECT_LOCAL") == "1"
-		headless := "#NoTrayIcon`n#ErrorStdOut`n#Warn All, StdOut`n"
+		headless := "#NoTrayIcon`n#ErrorStdOut`n#Warn All, StdOut`n#Warn StdOut`n"
 		child := headless '
 		(
 			#if DAEMON_TEST

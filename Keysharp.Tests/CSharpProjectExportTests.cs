@@ -6,7 +6,7 @@ namespace Keysharp.Tests;
 
 public class CSharpProjectExportTests : TestRunner
 {
-	private const string Directives = "#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 
 	// Lines matter: the expected output names the line of Fail's throw.
 	private const string Library = Directives
@@ -43,7 +43,7 @@ public class CSharpProjectExportTests : TestRunner
 		+ "#Module AHK\nAhkValue() => \"ahk\"\n";
 
 	private const string Expected = "startup-lib,startup-main,auto-lib,auto-main,from-lib,1,2,2,square:shape,inline-cs,3,aBc,extra,inner,ahk,"
-		+ "resource-data,resource-code-data,resource-resx-data,resource-license-data,resource-culture-data,compiled,19";
+		+ "resource-data,resource-code-data,resource-resx-data,resource-license-data,resource-culture-data,compiled,20";
 
 	private const string Package = OwnedPackageFeed.Directive
 		+ OwnedPackageFeed.InlineValue

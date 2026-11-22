@@ -24,6 +24,8 @@ namespace Keysharp.Parsing.Syntax
 		public long SourceOrder;
 		// The #Include splice a top-level statement came from (see Token.Inclusion).
 		public int Inclusion;
+		// The number of the top-level statement of the source that yielded this one.
+		public int Span;
 	}
 
 	internal enum LiteralKind { Number, String }
@@ -44,6 +46,10 @@ namespace Keysharp.Parsing.Syntax
 		public IReadOnlyList<int> IncludeParents = [];
 		/// <summary>The location of each site the parse numbered: entry i is site i plus the first site's number less one, and entry 0 is none.</summary>
 		public IReadOnlyList<ParsedSourceSite> SourceSites = [];
+		/// <summary>The preprocessed tokens the parse read, which a statement's token stream is written from.</summary>
+		public IReadOnlyList<Keysharp.Parsing.Lexing.Token> Tokens = [];
+		/// <summary>Each top-level statement's tokens: entry i is the statement numbered i + 1 (see Stmt.Span).</summary>
+		public IReadOnlyList<SourceStatement> Statements = [];
 		public ProgramNode(List<Stmt> body) => Body = body;
 	}
 
@@ -206,6 +212,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Expr Body;        // `=> expr` body (null when a block body is used)
 		public readonly Block BlockBody;  // `{ … }` body for anonymous block functions (null for arrow body)
 		public string Name;               // optional name of a `name(params) => …` expression — lets the body recurse by name
+		public bool? BackCompat;          // see FunctionDecl.BackCompat
 		public FatArrowExpr(List<Param> ps, Expr body) { Params = ps; Body = body; }
 		public FatArrowExpr(List<Param> ps, Block block) { Params = ps; BlockBody = block; }
 	}
@@ -341,6 +348,10 @@ namespace Keysharp.Parsing.Syntax
 		public readonly string Name;
 		public readonly string Args;
 		public Expr Condition;
+		public bool? BackCompat;   // the mode of a #HotIf's function, see FunctionDecl.BackCompat
+		// Whether a #Requires changes the module's running mode after its top-level statement, which one in a function or
+		// in an #Include within the statement does not.
+		public bool SetsModuleMode;
 		public DirectiveStmt(string name, string args) { Name = name; Args = args; }
 	}
 
@@ -409,6 +420,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly List<string> Triggers;   // raw trigger text, without the `::` separator
 		public readonly Stmt Body;               // block/statement action (null if Func)
 		public readonly FunctionDecl Func;       // named-function body form (null otherwise)
+		public bool? BackCompat;                 // see FunctionDecl.BackCompat
 		public HotkeyDef(List<string> triggers, Stmt body, FunctionDecl func) { Triggers = triggers; Body = body; Func = func; }
 	}
 
@@ -428,6 +440,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly string Expansion;        // replacement text (null if a code body is used)
 		public readonly Stmt Body;               // code body (null if Expansion)
 		public readonly FunctionDecl Func;       // named-function body form
+		public bool? BackCompat;                 // see FunctionDecl.BackCompat
 		public HotstringDef(List<string> triggers, string expansion, Stmt body, FunctionDecl func)
 		{ Triggers = triggers; Expansion = expansion; Body = body; Func = func; }
 	}
@@ -452,6 +465,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Expr ArrowBody;
 		public readonly bool Static;
 		public readonly bool IsOperator;
+		public bool? BackCompat;   // see FunctionDecl.BackCompat
 		public ClassMethod(string name, List<Param> ps, Block body, Expr arrowBody, bool isStatic, bool isOperator = false)
 		{ Name = name; Params = ps; Body = body; ArrowBody = arrowBody; Static = isStatic; IsOperator = isOperator; }
 	}
@@ -465,6 +479,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Block SetBody;     // set { ... }
 		public readonly Expr SetArrow;     // set => expr
 		public readonly bool Static;
+		public bool? GetBackCompat, SetBackCompat;   // see FunctionDecl.BackCompat
 		public ClassProperty(string name, List<Param> ps, Block getBody, Expr getArrow, Block setBody, Expr setArrow, bool isStatic)
 		{ Name = name; Params = ps; GetBody = getBody; GetArrow = getArrow; SetBody = setBody; SetArrow = setArrow; Static = isStatic; }
 		public bool HasGet => GetBody != null || GetArrow != null;
@@ -480,7 +495,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly List<ClassProperty> Properties;
 		public readonly List<ClassDecl> Nested;   // nested class declarations
 		public readonly bool IsStruct;   // `struct Name { … }` — base is Struct; instance fields are typed
-		public string Requires;          // a `#Requires` directive in the class body (its args) → per-class compat mode
+		public bool? StaticBackCompat, InstanceBackCompat;   // the modes of the two __Init, see FunctionDecl.BackCompat
 		public List<ImportDirective> Imports = new();   // `#import` directives in the class body → class-scoped bindings
 		public List<CSharpDirective> CSharpBlocks;
 		public List<Stmt> StaticInit = new();     // `static x.y := z` member/index-target static initializers (run in static __Init)
@@ -497,6 +512,9 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Block Body;        // block form
 		public readonly Expr ArrowBody;    // => expr form
 		public readonly bool Static;       // `static name(){…}` — a non-capturing (module-level) nested function
+		// Whether the function is in v2.0 mode, where a #Requires earlier in its top-level statement decides that. Null is
+		// the mode at the start of that statement.
+		public bool? BackCompat;
 		public FunctionDecl(string name, List<Param> ps, Block body, Expr arrowBody, bool isStatic = false)
 		{ Name = name; Params = ps; Body = body; ArrowBody = arrowBody; Static = isStatic; }
 	}

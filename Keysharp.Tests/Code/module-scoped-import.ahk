@@ -1,5 +1,6 @@
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 #NoTrayIcon
 
 ; Function and class imports, shadowing, and write-through.

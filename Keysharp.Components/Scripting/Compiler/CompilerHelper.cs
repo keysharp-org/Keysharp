@@ -356,7 +356,7 @@ namespace Keysharp.Compilation
 				return $"{desc} failed.\n\n{sbe}\n{sbw}" + (message != "" ? "\n" + message : "");//Needed to break this up so the AStyle formatter doesn't misformat it.
 			}
 
-			return DefaultObject;
+			return "";
 		}
 
 
@@ -433,15 +433,14 @@ namespace Keysharp.Compilation
 			return $"{compilation.ScriptPath ?? "inline"}.inline.{index}.{module}.cs";
 		}
 
-		/// <summary>Builds one inline tree per script module with distinct diagnostic paths.</summary>
+		/// <summary>Builds one inline tree per script module with distinct diagnostic paths, each with the symbols its C# names.</summary>
 		private static IReadOnlyList<SyntaxTree> BuildInlineTrees(ScriptCompilationResult compilation, CSharpParseOptions parseOptions)
 		{
 			if (compilation.InlineSources.Count == 0)
 				return [];
 
-			var options = parseOptions.WithPreprocessorSymbols(compilation.InlineDefines);
 			return [.. compilation.InlineSources.Select((source, index) =>
-				SyntaxFactory.SyntaxTree(source.Unit, options, path: InlineTreePath(compilation, source, index)))];
+				SyntaxFactory.SyntaxTree(source.Unit, parseOptions.WithPreprocessorSymbols(source.Symbols), path: InlineTreePath(compilation, source, index)))];
 		}
 
 

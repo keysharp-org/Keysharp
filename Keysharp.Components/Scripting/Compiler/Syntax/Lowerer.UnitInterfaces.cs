@@ -13,8 +13,10 @@ namespace Keysharp.Compilation.Syntax
 	{
 		// Set by the build once module bindings are final, and the bases LowerClass resolved.
 		private List<ModuleInfo> _boundModules;
-		private readonly Dictionary<ClassDecl, NameTarget> _classBases = new(ReferenceEqualityComparer.Instance);
-		private readonly Dictionary<ClassMethod, string> _classMethodImplementations = new(ReferenceEqualityComparer.Instance);
+		private readonly Dictionary<ClassDecl, ClassBase> _classBases = new(ReferenceEqualityComparer.Instance);
+		// A class's base as binding resolved it: a built-in, or the script, inline or compiled class of a type path.
+		private sealed record ClassBase(Type Builtin = null, string Type = null, ModuleInfo Module = null, ClassDecl Decl = null,
+			TypeDeclarationSyntax InlineDeclaration = null);
 
 
 		/// <summary>
@@ -133,7 +135,7 @@ namespace Keysharp.Compilation.Syntax
 				var members = new List<CompiledClassMember>();
 				foreach (var method in type.Methods.Where(method => !method.IsOperator))
 					members.Add(new() { Name = method.Name, IsStatic = method.Static,
-						Call = Callable(method.Params, MethodImplementation(method)) });
+						Call = Callable(method.Params, MethodImplementation(type, method)) });
 				foreach (var property in type.Properties)
 					members.Add(new()
 					{
@@ -149,14 +151,13 @@ namespace Keysharp.Compilation.Syntax
 					TypePath = path,
 					IsStruct = type.IsStruct,
 					Base = type.Base == null ? null : BaseTarget(type),
-					Constructor = constructor == null ? null : Callable(constructor.Params, MethodImplementation(constructor)),
+					Constructor = constructor == null ? null : Callable(constructor.Params, MethodImplementation(type, constructor)),
 					Members = [.. members],
 					NestedClasses = [.. type.Nested.Select(nested => ClassShape(nested, path + "+" + NameMangler.ClassType(nested.Name)))],
 				};
 			}
 
-			private string MethodImplementation(ClassMethod method) => lowerer._classMethodImplementations.TryGetValue(method, out var implementation)
-				? implementation : throw new InvalidOperationException($"Method {method.Name} has no emitted implementation.");
+			private static string MethodImplementation(ClassDecl type, ClassMethod method) => MethodImplementationName(type, method);
 
 			private static CompiledCallable Setter(ClassProperty property)
 			{
@@ -169,7 +170,7 @@ namespace Keysharp.Compilation.Syntax
 				if (!lowerer._classBases.TryGetValue(type, out var resolved) || resolved == null)
 					throw new InvalidOperationException($"The base of class {type.Name} was not resolved.");
 				return resolved.Builtin is Type builtin ? External(builtin, null)
-					: Script(resolved.Type, null, resolved.Decl is ClassDecl declaration ? declaration.Name : null);
+					: Script(resolved.Type, null, resolved.Decl?.Name);
 			}
 
 			// What inline C# declares is read from the compilation that emits it, so its members and nested classes are unset here.

@@ -88,7 +88,7 @@ public class SourceUnitPlanTests : TestRunner
 		try
 		{
 			foreach (var (file, source) in files)
-				File.WriteAllText(Path.Combine(directory, file), "#ErrorStdOut\n#Warn All, StdOut\n" + source);
+				File.WriteAllText(Path.Combine(directory, file), "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n" + source);
 			var result = new CompilerHelper().CreateCompilationUnitFromFile(Path.Combine(directory, "main.ks"), sourceIsFile: true);
 			Assert.That(result.Errors.HasErrors, Is.False, string.Join(Environment.NewLine, result.Errors.Cast<CompilerError>().Select(error => error.ErrorText)));
 			Assert.That(result.UnitPlan, Is.Not.Null);

@@ -26,7 +26,7 @@ public partial class ModuleTests : TestRunner
 		Assert.That(s.Vars.GetVariable(type, "SecondAlias"), Is.EqualTo(22L));
 		Assert.That(s.Vars.GetVariable(type, "PropertyAlias"), Is.EqualTo(33L));
 		Assert.IsTrue(s.Vars.HasVariable(type, "ClassAlias"));
-		Assert.That(s.Vars.DeclaredNames(type), Is.EqualTo(new[] { "DeclaredAlias" }));
+		Assert.That(s.Vars.DeclaredNames(type), Is.EqualTo(new[] { "ClassAlias", "DeclaredAlias", "FirstAlias", "PropertyAlias", "SecondAlias" }));
 
 		s.Vars.SetVariable(type, "FirstAlias", 44L);
 		Assert.That(BindingMetadataSource.first, Is.EqualTo(44L));
@@ -41,11 +41,11 @@ public partial class ModuleTests : TestRunner
 		public static object Value { get; set; }
 	}
 
-	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field, false,
+	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field,
 		"FirstAlias", nameof(BindingMetadataSource.first), "SecondAlias", nameof(BindingMetadataSource.second))]
-	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Property, false, "PropertyAlias", nameof(BindingMetadataSource.Value))]
-	[ModuleBindings(typeof(Array), ModuleBindingKind.Class, false, "ClassAlias", null)]
-	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field, true, "DeclaredAlias", nameof(BindingMetadataSource.second))]
+	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Property, "PropertyAlias", nameof(BindingMetadataSource.Value))]
+	[ModuleBindings(typeof(Array), ModuleBindingKind.Class, "ClassAlias", null)]
+	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field, "DeclaredAlias", nameof(BindingMetadataSource.second))]
 	private sealed class BindingMetadataModule : Keysharp.Runtime.Module { }
 
 	[Test, Category("Module")]
@@ -134,6 +134,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 
 				#Import "Left/Outer" as Left
@@ -343,6 +344,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Hotstring C0
 				#Import "RootFirst"
 				Hotstring(":C0:ksimportnested", , "Off")
@@ -378,6 +380,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Requires AutoHotkey v2.1-alpha
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 				#Import "Lib"
@@ -467,6 +470,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 				#Import 7zip as Seven
 				#Import 7zip
@@ -496,6 +500,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 				#Import "Package/Outer" as Outer
 				#Import "Package/Outer:Named" as Named
@@ -574,7 +579,7 @@ public partial class ModuleTests : TestRunner
 			{
 				var file = Path.Combine(root, name);
 				_ = Directory.CreateDirectory(Path.GetDirectoryName(file));
-				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n" + source);
+				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n" + source);
 			}
 			Environment.SetEnvironmentVariable("AhkLibPath", "Missing;Libraries;MissingAgain;Libraries;%A_LineFile%\\..\\LineLibraries");
 			var output = RunScript(Path.Combine(root, "main.ahk"), "module_search_paths", true, false);
@@ -777,6 +782,7 @@ public partial class ModuleTests : TestRunner
 			#NoTrayIcon
 			#ErrorStdOut
 			#Warn All, StdOut
+			#Warn StdOut
 			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 			lib := Module.Import("Lib")
 			AssertEq(lib.Six(), 6, A_LineNumber)
@@ -786,10 +792,11 @@ public partial class ModuleTests : TestRunner
 
 			#Module AHK
 			#Warn All, StdOut
+			#Warn StdOut
 			Double(n) => n * 2
 			"""),
-		("Lib.ahk", "#Warn All, StdOut\nSix() => Double(3)\n#Module AHK\n#Warn All, StdOut\nHalf(n) => n // 2\n"),
-		("Later.ahk", "#Warn All, StdOut\nBoth() => Double(Half(6)) + 1\n"),
+		("Lib.ahk", "#Warn All, StdOut\n#Warn StdOut\nSix() => Double(3)\n#Module AHK\n#Warn All, StdOut\n#Warn StdOut\nHalf(n) => n // 2\n"),
+		("Later.ahk", "#Warn All, StdOut\n#Warn StdOut\nBoth() => Double(Half(6)) + 1\n"),
 	]);
 
 	[Test, Category("Module")]
@@ -799,6 +806,7 @@ public partial class ModuleTests : TestRunner
 			#NoTrayIcon
 			#ErrorStdOut
 			#Warn All, StdOut
+			#Warn StdOut
 			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 			#Import "mods/Lib.ahk" as Alias
 			#Import "mods/Lib.ahk:Inner" as Nested
@@ -836,6 +844,7 @@ public partial class ModuleTests : TestRunner
 			#NoTrayIcon
 			#ErrorStdOut
 			#Warn All, StdOut
+			#Warn StdOut
 			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 			#Import Ks as OwnKs
 			#Import Parent:Child as Nested
@@ -868,6 +877,7 @@ public partial class ModuleTests : TestRunner
 			#NoTrayIcon
 			#ErrorStdOut
 			#Warn All, StdOut
+			#Warn StdOut
 			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 			#Import Shared
 
@@ -952,6 +962,7 @@ public partial class ModuleTests : TestRunner
 		("Shared.ahk", "Log := []\nCounter := 0\n"),
 		("mods/Lib.ahk", """
 			#Warn All, StdOut
+			#Warn StdOut
 			#Import Shared
 			#Import Dep
 			#Import __Main as Main
@@ -967,18 +978,18 @@ public partial class ModuleTests : TestRunner
 			#Module Inner
 			Value := 9
 			"""),
-		("mods/Dep.ahk", "#Warn All, StdOut\n#Import Shared\nShared.Log.Push(\"Dep\")\n"),
+		("mods/Dep.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nShared.Log.Push(\"Dep\")\n"),
 		("mods/Sibling.ahk", "Value := 11\n"),
-		("Other.ahk", "#Warn All, StdOut\n#Import \"mods/Lib\" as Lib\nReadLib() => Lib.Value\n"),
-		("Exits.ahk", "#Warn All, StdOut\n#Import Shared\nStop() {\n\tExit\n}\nShared.Log.Push(\"before exit\")\nStop()\nShared.Log.Push(\"after exit\")\n"),
-		("Throws.ahk", "#Warn All, StdOut\n#Import Shared\nReached := \"start\"\nShared.Log.Push(\"throws\")\nthrow ValueError(\"boom\")\n"),
-		("Reopens.ahk", "#Warn All, StdOut\n#Module __Main\n#Warn All, StdOut\nMainValue := 10\nAdded() => MainValue + Shared.Counter\nShared.Log.Push(\"reopened\")\n"),
-		("UsesAdded.ahk", "#Warn All, StdOut\n#Import __Main { Added }\nTwice() => Added() * 2\n"),
+		("Other.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import \"mods/Lib\" as Lib\nReadLib() => Lib.Value\n"),
+		("Exits.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nStop() {\n\tExit\n}\nShared.Log.Push(\"before exit\")\nStop()\nShared.Log.Push(\"after exit\")\n"),
+		("Throws.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nReached := \"start\"\nShared.Log.Push(\"throws\")\nthrow ValueError(\"boom\")\n"),
+		("Reopens.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Module __Main\n#Warn All, StdOut\n#Warn StdOut\nMainValue := 10\nAdded() => MainValue + Shared.Counter\nShared.Log.Push(\"reopened\")\n"),
+		("UsesAdded.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import __Main { Added }\nTwice() => Added() * 2\n"),
 		("Duplicates.ahk", "#Module __Main\nImportError(name) => name\n"),
 		("NewChild.ahk", "#Module __Main:Brand\nValue := 1\n"),
-		("AhkFirst.ahk", "#Warn All, StdOut\n#Module AHK\n#Warn All, StdOut\nTriple(n) => n * 3\n"),
-		("UsesTriple.ahk", "#Warn All, StdOut\nNine() => Triple(3)\n"),
-		("AhkSecond.ahk", "#Warn All, StdOut\n#Module AHK\n#Warn All, StdOut\nQuad(n) => n * 4\n"),
+		("AhkFirst.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Module AHK\n#Warn All, StdOut\n#Warn StdOut\nTriple(n) => n * 3\n"),
+		("UsesTriple.ahk", "#Warn All, StdOut\n#Warn StdOut\nNine() => Triple(3)\n"),
+		("AhkSecond.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Module AHK\n#Warn All, StdOut\n#Warn StdOut\nQuad(n) => n * 4\n"),
 		("Broken.ahk", "x := (\n"),
 	]);
 
@@ -1310,7 +1321,7 @@ public partial class ModuleTests : TestRunner
 	[Category("Module")]
 	public void OwnKsModule(string modules)
 	{
-		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Include <assert>\n#Import Ks\n#Import Ks:DotNet\n"
+		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Include <assert>\n#Import Ks\n#Import Ks:DotNet\n"
 			+ "AssertEq(Ks.Value, \"parent\", A_LineNumber)\nAssertEq(DotNet.Value, \"child\", A_LineNumber)\n"
 			+ "Throws(() => Ks.Cosh, A_LineNumber, PropertyError)\nFileAppend \"pass\", \"*\"\n" + modules, "module_own_ks", true, false);
 		Assert.That(output.Trim(), Is.EqualTo("pass"), output);
@@ -1320,7 +1331,7 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void ListVarsNamesModules()
 	{
-		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import AHK\n#Import Ks:DotNet\n#Import Other:Nested\nFileAppend \"pass\", \"*\"\n#Module Other:Nested\n",
+		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Import AHK\n#Import Ks:DotNet\n#Import Other:Nested\nFileAppend \"pass\", \"*\"\n#Module Other:Nested\n",
 			"module_listvars", true, false);
 		Assert.That(output.Trim(), Is.EqualTo("pass"), output);
 		var listed = Keysharp.Builtins.Debug.GetVars(false);

@@ -162,15 +162,14 @@ namespace Keysharp.Runtime
 	}
 
 	/// <summary>
-	/// Module names bound to members of one owner and kind, without introducing storage, as name/member pairs. Declared
-	/// bindings name inline C# functions or classes the module declares itself, and the others are imports.
+	/// The names of inline C# functions or classes that a module declares itself, bound to members of one owner and kind
+	/// without introducing storage, as name/member pairs. What it imports is in its unit's import tables.
 	/// </summary>
 	[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-	public sealed class ModuleBindingsAttribute(Type owner, ModuleBindingKind kind, bool declared, params string[] nameMemberPairs) : Attribute
+	public sealed class ModuleBindingsAttribute(Type owner, ModuleBindingKind kind, params string[] nameMemberPairs) : Attribute
 	{
 		public Type Owner { get; } = owner;
 		public ModuleBindingKind Kind { get; } = kind;
-		public bool Declared { get; } = declared;
 		public string[] NameMemberPairs { get; } = nameMemberPairs;
 	}
 

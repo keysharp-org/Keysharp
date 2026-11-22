@@ -290,7 +290,8 @@ public static partial class CompiledUnitFormat
 			throw new InvalidDataException("The compiled graph contains a unit no instance uses.");
 		ValidateSchedule(graph, units);
 		var application = graph.Application ?? throw new InvalidDataException("The compiled graph has no application metadata.");
-		if (application.Name == null || !IsResourceTable(application.Resources))
+		if (application.Name == null || application.WarningMode is not ("Off" or "StdOut" or "OutputDebug" or "MsgBox")
+			|| !IsResourceTable(application.Resources))
 			throw new InvalidDataException("Invalid compiled-graph application metadata.");
 		if (graph.AssetScopes == null || !graph.AssetScopes.All(IsResourceTable)
 			|| graph.Instances.Any(instance => instance.AssetScope < -1 || instance.AssetScope >= graph.AssetScopes.Count))
@@ -377,7 +378,7 @@ public static partial class CompiledUnitFormat
 		if (source == null || source.CodeId != descriptor.CodeId)
 			throw new InvalidDataException("The source metadata belongs to another compiled unit.");
 		if (source.Files == null || source.Sites is not { Length: > 0 } || source.Sites[0] != default || source.GroupFiles == null
-			|| source.Sites.Length < descriptor.SourceSiteCount || source.Warnings == null || source.ModuleNames == null
+			|| source.Sites.Length < descriptor.SourceSiteCount || source.Warnings == null || source.WarningSettings == null || source.ImportTables == null || source.ModuleNames == null
 			|| source.DllLoads == null)
 			throw new InvalidDataException("The source metadata does not match its compiled unit's site layout.");
 		foreach (var site in source.Sites.AsSpan(1))
@@ -396,8 +397,16 @@ public static partial class CompiledUnitFormat
 				throw new InvalidDataException("Invalid compiled-unit module name.");
 		foreach (var warning in source.Warnings)
 			if (warning == null || (uint)warning.Site >= (uint)source.Sites.Length || warning.Message == null
-				|| warning.Mode is not ("StdOut" or "OutputDebug" or "MsgBox"))
+				|| warning.Mode is not ("On" or "StdOut" or "OutputDebug" or "MsgBox"))
 				throw new InvalidDataException("Invalid compiled-unit warning.");
+		static bool IsWarningMode(string mode) => mode is "Off" or "On" or "StdOut" or "OutputDebug" or "MsgBox";
+		foreach (var settings in source.WarningSettings)
+			if (settings == null || !moduleTypes.Contains(settings.TypeName ?? "") || !IsWarningMode(settings.VarUnset) || !IsWarningMode(settings.Unreachable)
+				|| !IsWarningMode(settings.LocalSameAsGlobal) || !IsWarningMode(settings.NamedArg) || !IsWarningMode(settings.Experimental))
+				throw new InvalidDataException("Invalid compiled-unit warning settings.");
+		foreach (var table in source.ImportTables)
+			if (table == null || !moduleTypes.Contains(table.TypeName ?? "") || table.Data == null)
+				throw new InvalidDataException("Invalid compiled-unit import table.");
 		// The code finds each load by its directive's site.
 		var loadSites = new HashSet<int>();
 		foreach (var load in source.DllLoads)

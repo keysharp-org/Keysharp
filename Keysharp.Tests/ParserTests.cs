@@ -357,6 +357,10 @@ public class ParserTests : TestRunner
 		AssertCompileError("for, k, v in Map()\n{\n}\n", expected);
 	}
 
+	// A name, a blank and [ starts a call statement, as in AutoHotkey, so it assigns no element.
+	[Test, Category("Parser")]
+	public void SpacedBracketIsACall() => AssertCompileError("a := [1]\na [ 1] := 5\n", "unsupported assignment target");
+
 	// The same rule's exemptions: whitespace before the comma omits the first argument, and a chain that indexes
 	// or calls ends its leading word at the '[' or '(', leaving an ordinary comma sequence.
 	[Test, Category("Parser")]
@@ -853,7 +857,7 @@ public class ParserTests : TestRunner
 			var module = Path.Combine(second, "SearchTarget.ahk");
 			var main = Path.Combine(root, "main.ahk");
 			File.WriteAllText(module, "Value := 1\n");
-			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Import SearchTarget { Value }\nanswer := Value\n");
+			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Import SearchTarget { Value }\nanswer := Value\n");
 			Environment.SetEnvironmentVariable("AhkLibPath", first + ";" + second);
 			var (_, _, files, _) = CompileFile(main);
 			Assert.That(files, Has.Member(module));

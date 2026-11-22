@@ -4,7 +4,7 @@ using Keysharp.Internals.ExtensionMethods;
 
 namespace Keysharp.Compilation.Syntax
 {
-	internal sealed partial class Lowerer
+	internal sealed partial class ModuleLowerer
 	{
 		private int _boxCounter;
 		private static readonly TypeSyntax BoxType = Ty("Keysharp.Builtins.VarRef");
@@ -16,7 +16,7 @@ namespace Keysharp.Compilation.Syntax
 		{
 			public string Box;
 			private ExpressionSyntax value, boxedValue;
-			public ExpressionSyntax Read(Lowerer lowerer, string name) => Box != null
+			public ExpressionSyntax Read(ModuleLowerer lowerer, string name) => Box != null
 				? boxedValue ??= Member(Id(Box), "__Value")
 				: value ??= lowerer.Unsettled(Id(NameMangler.Local(name)), () => Box != null, _ => Member(Id(Box), "__Value"));
 		}

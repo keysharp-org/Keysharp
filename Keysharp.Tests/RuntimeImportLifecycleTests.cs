@@ -3,7 +3,7 @@ namespace Keysharp.Tests;
 [TestFixture, Category("Module")]
 public class RuntimeImportLifecycleTests : TestRunner
 {
-	private const string Directives = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 	private string directory;
 
 	[SetUp]

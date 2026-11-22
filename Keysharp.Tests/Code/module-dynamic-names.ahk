@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 
 ; A dynamic reference (%"Name"%) resolves what the same name written in the module resolves: a class or function of
 ; another module only through an import, and every name a wildcard import of the Ks module brings in.

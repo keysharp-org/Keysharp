@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Keysharp.Compilation
 {
-	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit);
+	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit, IReadOnlyList<string> Symbols);
 
 	/// <summary>What a project export needs beside a lowered unit's tree: its inline C# as it is compiled with the unit and
 	/// the source file of each tree, and each scope's unit-local class name and source file in the order of the tree's
