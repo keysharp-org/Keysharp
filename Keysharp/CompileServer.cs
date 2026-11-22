@@ -54,7 +54,11 @@ internal static class CompileServer
 #endif
 		if (!CompileDaemonClient.IsPermitted)
 		{
+#if WINDOWS
 			Log("a compile daemon does not run above medium integrity, where scripts compile in the requesting process; exiting.");
+#else
+			Log($"a compile daemon does not run where another user could replace its files ('{RuntimeDirectory}'), and scripts compile in the requesting process there; exiting.");
+#endif
 			return 1;
 		}
 

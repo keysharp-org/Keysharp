@@ -285,6 +285,17 @@ namespace Keysharp.Internals
 				}
 			}
 
+			/// <summary>The effective user id of a process, also of another user's, or null when it cannot be read.</summary>
+			internal static unsafe uint? GetEffectiveUserId(int pid)
+			{
+				const int shortBsdInfo = 13, effectiveUserOffset = 36;
+				Span<byte> info = stackalloc byte[64];
+
+				fixed (byte* buffer = info)
+					return ProcPidInfo(pid, shortBsdInfo, 0, buffer, info.Length) == info.Length
+						? BitConverter.ToUInt32(info.Slice(effectiveUserOffset, 4)) : null;
+			}
+
 			[LibraryImport("libproc.dylib", EntryPoint = "proc_listallpids")]
 			private static unsafe partial int ProcListAllPids(int* buffer, int bufferSize);
 
@@ -332,6 +343,21 @@ namespace Keysharp.Internals
 				catch (DirectoryNotFoundException) { return null; }
 
 				throw new InvalidDataException("The process status has no parent process ID.");
+			}
+
+			/// <summary>The effective user id of a process, also of another user's, or null when it cannot be read.</summary>
+			internal static uint? GetEffectiveUserId(int pid)
+			{
+				try
+				{
+					// The owner of /proc/<pid> is no substitute: it is root for a process that cannot be dumped.
+					foreach (var line in File.ReadLines($"/proc/{pid}/status"))
+						if (line.StartsWith("Uid:", StringComparison.Ordinal)) // real, effective, saved and file-system
+							return uint.Parse(line[4..].Split('\t', StringSplitOptions.RemoveEmptyEntries)[1], CultureInfo.InvariantCulture);
+				}
+				catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+				return null;
 			}
 
 			[LibraryImport("libc", EntryPoint = "readlink", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]

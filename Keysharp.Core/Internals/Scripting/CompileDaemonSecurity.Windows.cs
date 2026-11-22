@@ -14,6 +14,8 @@ internal static class CompileDaemonSecurity
 	private const uint GenericWrite = 0x40000000;
 	private const int KernelObject = 6;
 	private const int LabelSecurityInformation = 0x10;
+	private const int OwnerSecurityInformation = 1;
+	private const uint PersistentAcls = 8;
 	private const byte InheritOnlyAce = 8;
 	private const byte MandatoryLabelAce = 0x11;
 	private const int TokenIntegrityLevel = 25;
@@ -123,12 +125,34 @@ internal static class CompileDaemonSecurity
 	}
 
 	/// <summary>
-	/// Replaces a file with one labelled at this process's level from its creation. Writing over it would keep the old
-	/// label, and a new file without one of its own inherits the folder's, either of which can be lower.
+	/// Whether a file is this user's. A volume without persistent ACLs keeps no owner, so every file on one counts.
+	/// </summary>
+	internal static bool IsOwnFile(SafeFileHandle file)
+	{
+		if (GetSecurityInfo(file, KernelObject, OwnerSecurityInformation, out var owner, 0, 0, out _, out var descriptor) == 0)
+		{
+			try
+			{
+				if (owner != 0 && new SecurityIdentifier(owner).Value == AccountId)
+					return true;
+			}
+			finally
+			{
+				_ = LocalFree(descriptor);
+			}
+		}
+
+		return GetVolumeInformationByHandleW(file, 0, 0, 0, 0, out var flags, 0, 0) && (flags & PersistentAcls) == 0;
+	}
+
+	/// <summary>
+	/// Replaces a file with one of this user's, labelled at this process's level from its creation. Writing over it would
+	/// keep the old owner and label. A new file without its own gets the token's default owner, which can be a group such
+	/// as Administrators, and can inherit a lower label from the folder.
 	/// </summary>
 	internal static unsafe void ReplaceAtOwnLevel(string path, string text)
 	{
-		var descriptor = new RawSecurityDescriptor($"S:(ML;;NW;;;S-1-16-{ownLevel})");
+		var descriptor = new RawSecurityDescriptor($"O:{AccountId}S:(ML;;NW;;;S-1-16-{ownLevel})");
 		var binary = new byte[descriptor.BinaryLength];
 		descriptor.GetBinaryForm(binary, 0);
 		if (File.Exists(path))
@@ -156,7 +180,7 @@ internal static class CompileDaemonSecurity
 	/// </summary>
 	internal static unsafe uint? GetLabelLevel(SafeHandle handle)
 	{
-		if (GetSecurityInfo(handle, KernelObject, LabelSecurityInformation, 0, 0, 0, out var sacl, out var descriptor) != 0)
+		if (GetSecurityInfo(handle, KernelObject, LabelSecurityInformation, out _, 0, 0, out var sacl, out var descriptor) != 0)
 			return null;
 		try
 		{
@@ -196,7 +220,11 @@ internal static class CompileDaemonSecurity
 
 	[DllImport("advapi32.dll")]
 	private static extern uint GetSecurityInfo(SafeHandle handle, int objectType, int information,
-		nint owner, nint group, nint dacl, out nint sacl, out nint descriptor);
+		out nint owner, nint group, nint dacl, out nint sacl, out nint descriptor);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, nint name, int nameLength, nint serial,
+		nint componentLength, out uint flags, nint fileSystem, int fileSystemLength);
 
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool GetProcessTimes(nint process, out long creation, out long exit, out long kernel, out long user);

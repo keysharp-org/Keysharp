@@ -523,6 +523,81 @@ public class RunnerTests : TestRunner
 	[DllImport("advapi32.dll")]
 	private static extern bool SetTokenInformation(Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token, int informationClass,
 		ref TokenLabel information, int length);
+
+	// A volume without persistent ACLs cannot be had in a test. On NTFS the owner decides.
+	[Test, Category("Internal"), Category("Curated")]
+	public void DaemonRecordOwner()
+	{
+		var path = Path.Combine(Path.GetTempPath(), "keysharp-owner-" + Guid.NewGuid().ToString("N"));
+		try
+		{
+			CompileDaemonSecurity.ReplaceAtOwnLevel(path, "record");
+			using (var own = File.OpenHandle(path))
+				Assert.That(CompileDaemonSecurity.IsOwnFile(own), Is.True);
+			using (var identity = WindowsIdentity.GetCurrent())
+				Assert.That(new FileInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier)), Is.EqualTo(identity.User));
+			// A file of the system's stands in for another user's.
+			using (var other = File.OpenHandle(Path.Combine(Environment.SystemDirectory, "kernel32.dll")))
+				Assert.That(CompileDaemonSecurity.IsOwnFile(other), Is.False);
+			using (var unreadable = new Microsoft.Win32.SafeHandles.SafeFileHandle(0, false))
+				Assert.That(CompileDaemonSecurity.IsOwnFile(unreadable), Is.False, "an owner and volume that cannot be read are a refusal");
+		}
+		finally { File.Delete(path); }
+	}
+#else
+	[Test, Category("Internal"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void DaemonRecordOwner()
+	{
+		const UnixFileMode privateFolder = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+		var directory = Path.Combine("/tmp", "ks-owner-" + Guid.NewGuid().ToString("N")[..8]);
+		Directory.CreateDirectory(directory, privateFolder);
+		try
+		{
+			bool Opens(string path)
+			{
+				using var file = CompileDaemonSecurity.OpenRecord(path);
+				return file != null;
+			}
+
+			var own = Path.Combine(directory, "own");
+			CompileDaemonSecurity.ReplaceRecord(own, "record");
+			Assert.That(Opens(own), Is.True);
+			Assert.That(File.GetUnixFileMode(own), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
+			Assert.That(Opens(directory), Is.False, "a directory is no record");
+			Assert.That(Opens(Path.Combine(directory, "none")), Is.False);
+			var link = Path.Combine(directory, "link");
+			File.CreateSymbolicLink(link, own);
+			Assert.That(Opens(link), Is.False, "a link is no record, whatever it names");
+
+			using var self = System.Diagnostics.Process.GetCurrentProcess();
+			Assert.That(CompileDaemonSecurity.IsOwnProcess(self.Id), Is.True);
+			Assert.That(CompileDaemonSecurity.IsOwnProcess(int.MaxValue), Is.False, "a user that cannot be read is a refusal");
+			if (Platform.Process.EffectiveUserId() != 0)
+			{
+				// Root's stand in for another user's. In a container the first process can be this user's.
+				Assert.That(Opens("/etc/passwd"), Is.False, "another user's file is no record");
+				if (Platform.Process.GetEffectiveUserId(1) == 0)
+					Assert.That(CompileDaemonSecurity.IsOwnProcess(1), Is.False, "another user's process is not this user's");
+			}
+
+			Assert.That(CompileDaemonSecurity.IsSafeFolder("/tmp"), Is.True, "a sticky folder of root's");
+			var folder = Path.Combine(directory, "folder");
+			Directory.CreateDirectory(folder, privateFolder);
+			var folderLink = Path.Combine(directory, "folder-link");
+			File.CreateSymbolicLink(folderLink, "./link-name/../folder");
+			Assert.That(CompileDaemonSecurity.IsSafeFolder(folderLink), Is.False, "'..' does not skip a component that is missing");
+			File.Delete(folderLink);
+			File.CreateSymbolicLink(folderLink, "./folder");
+			Assert.That(CompileDaemonSecurity.IsSafeFolder(folderLink), Is.True, "this user's link to a safe folder");
+			File.SetUnixFileMode(folder, privateFolder | UnixFileMode.GroupWrite);
+			Assert.That(CompileDaemonSecurity.IsSafeFolder(folderLink), Is.False, "the folder a link names counts");
+			var loop = Path.Combine(directory, "loop");
+			File.CreateSymbolicLink(loop, loop);
+			Assert.That(CompileDaemonSecurity.IsSafeFolder(loop), Is.False);
+		}
+		finally { Directory.Delete(directory, true); }
+	}
 #endif
 
 	[Test, Category("Internal"), Category("Curated")]

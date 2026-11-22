@@ -45,6 +45,15 @@ internal static class DaemonCoordinator
 
 	internal static void StopOwner()
 	{
+#if !WINDOWS
+		// No record counts there, and a delete would follow whatever link another user puts in the path. So would the
+		// mutex, which .NET keeps in the same folder.
+		if (!CompileDaemonClient.IsPermitted)
+		{
+			CompileServer.Log($"stopped nothing, as another user could replace the daemon's files ('{CompileDaemonProtocol.RuntimeDirectory}').");
+			return;
+		}
+#endif
 		using var mutex = new Mutex(false, MutexName);
 
 		if (!TryAcquire(mutex, TimeSpan.FromSeconds(5), out var acquired))
@@ -186,8 +195,8 @@ internal static class DaemonCoordinator
 	}
 
 	/// <summary>
-	/// Kills the process the record names. Whoever can write the lock file chooses that process, so on Windows it must be
-	/// this user's and at or below the file's label. Returns whether the record is spent: its process is gone or refused.
+	/// Kills the process the record names. Whoever can write the lock file chooses that process, so it must be this user's
+	/// and, on Windows, at or below the file's label. Returns whether the record is spent: its process is gone or refused.
 	/// </summary>
 	private static bool TryKill(CompileDaemonOwner owner)
 	{
@@ -197,6 +206,13 @@ internal static class DaemonCoordinator
 #if WINDOWS
 			// Opened before the checks, the handle keeps the pid from being reused, and p does the rest through it.
 			var process = p.Handle;
+#elif LINUX
+			// Opened before the checks, so that the signal cannot reach a process which reused the pid.
+			using var process = CompileDaemonSecurity.PinProcess(owner.Pid);
+#endif
+#if !WINDOWS
+			// Read before the identity check, which is then the last one: macOS can only kill by pid.
+			var isOwnUsers = CompileDaemonSecurity.IsOwnProcess(owner.Pid);
 #endif
 			if (!IsRecordedProcess(p, owner))
 				return true;
@@ -206,8 +222,18 @@ internal static class DaemonCoordinator
 				CompileServer.Log($"left pid {owner.Pid} running: the lock file may only stop this user's processes at or below its integrity level.");
 				return true;
 			}
+#else
+			if (!isOwnUsers)
+			{
+				CompileServer.Log($"left pid {owner.Pid} running: the lock file may only stop this user's processes.");
+				return true;
+			}
 #endif
+#if LINUX
+			CompileDaemonSecurity.Kill(p, process);
+#else
 			p.Kill();
+#endif
 			var exited = p.WaitForExit(5000);
 			CompileServer.Log($"killed older compile daemon (pid {owner.Pid}).");
 			return exited;
@@ -228,7 +254,7 @@ internal static class DaemonCoordinator
 #if WINDOWS
 			CompileDaemonSecurity.ReplaceAtOwnLevel(LockFile, record);
 #else
-			File.WriteAllText(LockFile, record);
+			CompileDaemonSecurity.ReplaceRecord(LockFile, record);
 #endif
 			return true;
 		}

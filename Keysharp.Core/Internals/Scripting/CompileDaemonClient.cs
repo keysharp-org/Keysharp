@@ -12,13 +12,14 @@ internal static class CompileDaemonClient
 
 	/// <summary>
 	/// Whether this process may use, start or be a daemon. On Windows none above medium integrity may, elevated or not:
-	/// a client runs the code a daemon returns, and other processes of the user can write a medium one's memory.
+	/// a client runs the code a daemon returns, and other processes of the user can write a medium one's memory. On Linux
+	/// and macOS none may where another user can replace the daemon's lock file or socket, as with sudo -E.
 	/// </summary>
 	internal static bool IsPermitted =>
 #if WINDOWS
 		!CompileDaemonSecurity.IsAboveMedium;
 #else
-		true;
+		CompileDaemonSecurity.IsSafeFolder(CompileDaemonProtocol.RuntimeDirectory);
 #endif
 
 	private static bool IsRequested => Conversions.ParseBoolish(Environment.GetEnvironmentVariable("KEYSHARP_DAEMON")?.Trim())
@@ -158,9 +159,10 @@ internal static class CompileDaemonProtocol
 		"XDG_CONFIG_DIRS", "XDG_CONFIG_HOME", "XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR"
 	];
 	internal static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(60);
-	internal static readonly string RuntimeDirectory =
+	// A full path: file functions drop a ".." before any link is resolved, where the socket's bind would follow the link.
+	internal static readonly string RuntimeDirectory = Path.GetFullPath(
 		Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } directory && Directory.Exists(directory)
-		? directory : Path.GetTempPath();
+		? directory : Path.GetTempPath());
 	internal static readonly string UserKey = unchecked((uint)CompileDaemonFingerprint.Hash(Encoding.UTF8.GetBytes(
 #if WINDOWS
 		CompileDaemonSecurity.AccountId
@@ -335,20 +337,32 @@ internal sealed record DaemonReply(CompileDaemonStatus Status, CompiledUnitLoade
 /// <param name="LabelLevel">On Windows, the level of the lock file's label, or null when it cannot be read.</param>
 internal sealed record CompileDaemonOwner(int Pid, string ProcName, long StartStamp, string Pipe, uint? LabelLevel)
 {
+	private const int MaximumRecordLength = 4096;
+
+	/// <summary>The record in the lock file, or null without one. A file that is not this user's holds none.</summary>
 	internal static CompileDaemonOwner Read()
 	{
 		try
 		{
+			uint? label = null;
+#if WINDOWS
 			if (!File.Exists(CompileDaemonProtocol.LockFile))
 				return null;
 			using var file = new FileStream(CompileDaemonProtocol.LockFile, FileMode.Open, FileAccess.Read, FileShare.Read);
-			uint? label = null;
-#if WINDOWS
-			// From the handle the content is read from, as another file can take this one's place at the path.
+			// Owner and label from the handle the content is read from, as another file can take this one's place at the path.
+			if (!CompileDaemonSecurity.IsOwnFile(file.SafeFileHandle))
+				return null;
 			label = CompileDaemonSecurity.GetLabelLevel(file.SafeFileHandle);
+#else
+			using var handle = CompileDaemonSecurity.OpenRecord(CompileDaemonProtocol.LockFile);
+			if (handle == null)
+				return null;
+			using var file = new FileStream(handle, FileAccess.Read);
 #endif
 			using var reader = new StreamReader(file);
-			var parts = reader.ReadToEnd().Split('|');
+			// Whatever is at the path can be of any size.
+			var text = new char[MaximumRecordLength];
+			var parts = new string(text, 0, reader.ReadBlock(text)).Split('|');
 			if (parts.Length >= 4 && int.TryParse(parts[0], out var pid) && long.TryParse(parts[2], out var stamp))
 				return new(pid, parts[1], stamp, parts[3], label);
 		}
