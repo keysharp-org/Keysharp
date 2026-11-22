@@ -20,6 +20,9 @@ namespace Keysharp.Runtime
 		}
 
 		internal static ModuleData GetOrCreate(System.Type moduleType) => cache.GetOrAdd(moduleType, static t => new ModuleData(t));
+
+		// Sections a run-time import reopens run in the context of the module they reopen.
+		internal static void Alias(System.Type extension, System.Type module) => cache[extension] = GetOrCreate(module);
 	}
 
 	public sealed class ModuleVars

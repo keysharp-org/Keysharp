@@ -97,7 +97,7 @@ namespace Keysharp.Internals.Os
 
 			var root = Path.GetDirectoryName(descriptorPath);
 			var descriptor = ReadDescriptor(descriptorPath, name);
-			var files = descriptor.Files.Select(file => SafePath(root, file)).Prepend(descriptorPath)
+			var files = descriptor.Files.Select(file => DeploymentPaths.ExistingPath(root, file)).Prepend(descriptorPath)
 				.Distinct(PathComparer).OrderBy(p => p, PathComparer).ToArray();
 			payload = new Payload(root, descriptorPath, files);
 			return true;
@@ -143,9 +143,9 @@ namespace Keysharp.Internals.Os
 			var root = Path.GetDirectoryName(descriptorPath);
 
 			foreach (var file in descriptor.Files)
-				_ = SafePath(root, file);
+				_ = DeploymentPaths.ExistingPath(root, file);
 
-			var assemblyPath = SafePath(root, descriptor.Assembly);
+			var assemblyPath = DeploymentPaths.ExistingPath(root, descriptor.Assembly);
 			var loadContext = new ProviderLoadContext(assemblyPath);
 			var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
 			var type = assembly.GetType(descriptor.Type, throwOnError: true);
@@ -199,20 +199,12 @@ namespace Keysharp.Internals.Os
 			return added.Concat(new[]
 			{
 				AppContext.BaseDirectory,
+				// A single-file executable's base directory is where it extracted itself; a provider it does not carry is
+				// installed beside the executable.
+				Path.GetDirectoryName(Environment.ProcessPath ?? ""),
 				Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location ?? ""),
 				Path.GetDirectoryName(typeof(PackageProviderRegistry).Assembly.Location)
 			}).Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).Distinct(PathComparer);
-		}
-
-		private static string SafePath(string root, string relative)
-		{
-			var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
-			var full = Path.GetFullPath(Path.Combine(root, relative));
-
-			if (!full.StartsWith(fullRoot, PathComparison) || !File.Exists(full))
-				throw new InvalidDataException($"provider payload path '{relative}' is missing or escapes its directory");
-
-			return full;
 		}
 
 		private static Exception Unwrap(Exception e) =>
@@ -243,10 +235,8 @@ namespace Keysharp.Internals.Os
 		}
 
 #if WINDOWS
-		private const StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
 		private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 #else
-		private const StringComparison PathComparison = StringComparison.Ordinal;
 		private static readonly StringComparer PathComparer = StringComparer.Ordinal;
 #endif
 	}

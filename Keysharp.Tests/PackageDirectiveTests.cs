@@ -20,6 +20,7 @@ public class PackageDirectiveTests : TestRunner
 	/// translation, the batching and the order, none of which moved.
 	/// </summary>
 	private static IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef> lastPackages;
+	private static bool lastLoadsPackages;
 
 	/// <summary>
 	/// However many packages a script declares, the COMPILER resolves them as ONE graph, exactly once — the
@@ -73,9 +74,9 @@ public class PackageDirectiveTests : TestRunner
 	}
 
 	/// <summary>
-	/// `--compile asm` (a `.cks` beside the script, run later by the installed launcher) deploys package assets
-	/// exactly as the full exe does: the launcher runs the `.cks` from the script's directory, so its packages
-	/// must sit in the private `.keysharp/packages` hierarchy beside it (Runner.CopyPackageAssemblies).
+	/// `--compile` (a `.cks` beside the script, run later by the installed launcher) deploys package assets
+	/// beside it: the launcher runs the `.cks` from the script's directory, so its packages
+	/// must sit in the private `.keysharp/packages` hierarchy beside it (CompiledScriptDeployment.Copy).
 	/// </summary>
 	[Test, Category("NuGet"), NonParallelizable]
 	public void CompiledCksPackages()
@@ -97,7 +98,7 @@ public class PackageDirectiveTests : TestRunner
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.Assembly,
 			});
 			Assert.IsTrue(result.Success, result.ErrorText);
-			Assert.IsNull(compiler.DeploySupportFiles(result, dir));
+			Assert.IsNull(CompiledScriptDeployment.Copy(() => result.SupportFiles, dir));
 			var deployed = Path.Combine(dir, ".keysharp", "packages");
 			Assert.IsTrue(Directory.Exists(deployed)
 						  && Directory.GetFiles(deployed, "*.dll", SearchOption.AllDirectories).Length != 0,
@@ -127,7 +128,7 @@ public class PackageDirectiveTests : TestRunner
 			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import Ks { Clr }\n"
 				+ "Clr.LoadPackage(\"nuget:Newtonsoft.Json\", \"v13.0.3\")\n"
 				+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([6, 7]), \"*\")\nExitApp()\n");
-			Assert.That(Run(launcher, $"--errorstdout --compile asm \"{script}\"", out _, out var error), Is.Zero, error);
+			Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error), Is.Zero, error);
 			var compiled = Path.ChangeExtension(script, ".cks");
 			Assert.IsTrue(File.Exists(compiled));
 			Assert.That(Directory.Exists(Path.Combine(dir, "components", "packages")),
@@ -148,61 +149,44 @@ public class PackageDirectiveTests : TestRunner
 	}
 
 	/// <summary>
-	/// Imperative package loading is the one compiled-script path which still needs a provider at runtime. A full
-	/// executable carries the provider as a loose subtree; exe-min authenticates an embedded copy and extracts it
-	/// lazily before the call. Neither form puts NuGet implementation assemblies in the application root.
+	/// Imperative package loading is the one compiled-script path which still needs a provider at run time, so the
+	/// executable carries the provider inside itself.
 	/// </summary>
-	[TestCase("exe"), TestCase("exe-min"), Category("NuGet"), NonParallelizable]
-	public void CompiledLoadPackageCarriesProvider(string mode)
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledLoadPackageCarriesProvider() => AssertSingleFileRun(nameof(CompiledLoadPackageCarriesProvider),
+		"#Import Ks { Clr }\nClr.LoadPackage(\"Newtonsoft.Json\", \"v13.0.3\")\n"
+		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([4, 5]), \"*\")\nExitApp()\n", "[4,5]");
+
+	/// <summary>The executable runs from the package graph pinned on the build machine, with every asset inside it.</summary>
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledPackages() => AssertSingleFileRun(nameof(CompiledPackages),
+		"#Package Newtonsoft.Json 13.0.3\n#import \"Ks\" { Clr }\n"
+		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n", "[1,2,3]");
+
+	// Compiles the script with --compile:exe into an empty folder, and runs the one file it writes there.
+	private static void AssertSingleFileRun(string name, string body, string expected)
 	{
+		// Driven through the real launcher: running the executable is the whole point here.
 		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
 
 		if (!File.Exists(launcher))
 			Assert.Ignore($"launcher not built at {launcher}");
 
-		var dir = FixedTestDirectory(nameof(CompiledLoadPackageCarriesProvider), mode);
+		var dir = FixedTestDirectory(name);
+		var output = Path.Combine(dir, "out");
 
 		try
 		{
-			var script = Path.Combine(dir, "runtime-provider.ks");
-			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import Ks { Clr }\n"
-				+ "Clr.LoadPackage(\"Newtonsoft.Json\", \"v13.0.3\")\n"
-				+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([4, 5]), \"*\")\nExitApp()\n");
-			Assert.That(Run(launcher, $"--errorstdout --compile {mode} \"{script}\"", out _, out var compileError), Is.Zero,
-				"compile failed: " + compileError);
-
-			var exe = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
-			var assembly = Assembly.Load(File.ReadAllBytes(Path.ChangeExtension(script, ".dll")));
-			var resources = assembly.GetManifestResourceNames();
-			Assert.That(Directory.GetFiles(dir, "NuGet*.dll", SearchOption.TopDirectoryOnly).Any(),
-				Is.False,
-				"NuGet implementation assemblies belong under components/packages/nuget, never beside the application");
-
-			if (mode == "exe")
-			{
-				var providerRoot = Path.Combine(dir, "components", "packages", "nuget");
-				Assert.IsTrue(File.Exists(Path.Combine(providerRoot, "provider.json")));
-				Assert.IsTrue(File.Exists(Path.Combine(providerRoot, "NuGet.Commands.dll")));
-				Assert.That(resources.Contains(Keysharp.Internals.Os.CompiledPackageProviderManifest.ResourceName),
-					Is.False,
-					"the full form deploys its provider and must not duplicate it in the script assembly");
-			}
-			else
-			{
-				Assert.That(Directory.Exists(Path.Combine(dir, "components", "packages")),
-					Is.False,
-					"exe-min must not require a provider sidecar");
-				Assert.IsTrue(resources.Contains(Keysharp.Internals.Os.CompiledPackageProviderManifest.ResourceName));
-				Assert.IsTrue(resources.Any(name => name.StartsWith(
-					Keysharp.Internals.Os.CompiledPackageProviderManifest.AssetResourcePrefix, StringComparison.Ordinal)));
-			}
-
-			Assert.That(Directory.Exists(Path.Combine(dir, "providers")),
-				Is.False,
-				"compiled artifacts must not recreate the legacy providers subtree");
-
+			var script = Path.Combine(dir, "compiled.ks");
+			// A console script, which is a bare executable on macOS too rather than an application bundle.
+			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n" + body);
+			_ = Directory.CreateDirectory(output);
+			Assert.That(Run(launcher, $"--errorstdout --compile:exe --dest \"{output}\" \"{script}\"", out _, out var compileError),
+				Is.Zero, "compile failed: " + compileError);
+			var exe = Path.Combine(output, OperatingSystem.IsWindows() ? "compiled.exe" : "compiled");
+			Assert.That(Directory.GetFileSystemEntries(output), Is.EqualTo(new[] { exe }), "the executable must be the only output");
 			Assert.That(Run(exe, "", out var stdout, out var stderr), Is.Zero, stderr);
-			Assert.That(stdout.Trim(), Is.EqualTo("[4,5]"), "stderr: " + stderr);
+			Assert.That(stdout.Trim(), Is.EqualTo(expected), "stderr: " + stderr);
 		}
 		finally
 		{
@@ -210,77 +194,6 @@ public class PackageDirectiveTests : TestRunner
 			{ Directory.Delete(dir, true); }
 			catch { }
 		}
-	}
-
-	/// <summary>
-	/// Both executable forms run from the graph pinned on the build machine. The full form deploys every package
-	/// asset under its package/version-scoped path; the minimal form embeds and extracts the same paths.
-	/// </summary>
-	[TestCase("exe"), TestCase("exe-min"), Category("NuGet")]
-	public void CompiledPackages(string mode)
-	{
-		// Driven through the real launcher rather than TestRunner's exeout: that path emits a bare assembly with
-		// no runtimeconfig.json (fine for the reflection AsmInfo does, not runnable), and running it is the whole
-		// point here.
-		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
-
-		if (!File.Exists(launcher))
-			Assert.Ignore($"launcher not built at {launcher}");
-
-		var dir = FixedTestDirectory(nameof(CompiledPackages), mode);
-		var script = Path.Combine(dir, "compiled.ks");
-		File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Package Newtonsoft.Json 13.0.3\n#import \"Ks\" { Clr }\n"
-								  + "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n");
-		Assert.That(Run(launcher, $"--errorstdout --compile {mode} \"{script}\"", out _, out var cerr), Is.Zero, "compile failed: " + cerr);
-		var exe = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
-		Assert.IsTrue(File.Exists(exe), $"compile produced no exe at {exe}");
-
-		// Each mode must work for its own reason: embedded resources versus private deployed assets.
-		var siblings = Directory.GetFiles(dir, "*.dll")
-								.Select(Path.GetFileName)
-								.Where(f => !f.Equals("Keysharp.Core.dll", StringComparison.OrdinalIgnoreCase)
-											&& !f.Equals(Path.GetFileName(Path.ChangeExtension(script, ".dll")), StringComparison.OrdinalIgnoreCase))
-								.ToArray();
-
-		var scriptAssembly = Assembly.Load(File.ReadAllBytes(Path.ChangeExtension(script, ".dll")));
-		var manifest = Keysharp.Internals.Os.PackageManifest.FromAssembly(scriptAssembly);
-		Assert.That(manifest, Is.Not.Null, "the generated assembly must carry its pinned package manifest");
-		var embeddedPackages = scriptAssembly.GetManifestResourceNames()
-									 .Where(n => n.StartsWith(Keysharp.Internals.Os.PackageManifest.AssetResourcePrefix, StringComparison.Ordinal))
-									 .ToArray();
-		var deployedRoot = Path.Combine(dir, ".keysharp", "packages");
-
-		if (mode == "exe-min")
-		{
-			Assert.IsEmpty(siblings, "exe-min should embed its dependencies, but these were copied alongside: " + string.Join(", ", siblings));
-			Assert.IsNotEmpty(embeddedPackages, "exe-min must embed its resolved package assets");
-			Assert.That(Directory.Exists(deployedRoot), Is.False, "exe-min must not need a package sidecar directory");
-			Assert.IsTrue(manifest.TryLocate(scriptAssembly, out var located, out var missing), missing);
-			// The cache lives under the PER-USER profile, never the world-writable temp directory: TryExtract's
-			// pre-existing-file fast path trusts what it finds, which in a shared directory another local user
-			// could have planted.
-			var extractRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-										   "Keysharp", "embedded-packages");
-			Assert.IsTrue(located.SelectMany(p => p.Managed.Concat(p.Native)).All(path =>
-				path.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)),
-				"exe-min must resolve every package asset from its per-user embedded cache");
-		}
-		else
-		{
-			Assert.IsNotEmpty(siblings, "exe should copy its dependencies alongside the executable");
-			Assert.IsEmpty(embeddedPackages, "the full executable should deploy package assets rather than duplicate them as resources");
-			Assert.IsTrue(Directory.Exists(deployedRoot)
-							&& Directory.GetFiles(deployedRoot, "*.dll", SearchOption.AllDirectories).Length != 0,
-						  "the full executable must carry package assets in its private hierarchy");
-			Assert.IsTrue(manifest.Assets.All(asset => File.Exists(Path.Combine(dir, asset.Deployed))),
-				"every manifest asset must be present at its collision-free deployed path");
-		}
-
-		Assert.That(Run(exe, "", out var stdout, out var stderr), Is.Zero, stderr);
-		Assert.That(stdout.Trim(), Is.EqualTo("[1,2,3]"), "stderr: " + stderr);
-		try
-		{ Directory.Delete(dir, true); }
-		catch { }
 	}
 
 	[Test, Category("Directives")]
@@ -672,29 +585,18 @@ public class PackageDirectiveTests : TestRunner
 	}
 
 	/// <summary>
-	/// Packages are program-wide, so they load from ONE fixed position: generated Main, before RunMainWindow
-	/// starts the auto-exec — not at the position of the directive that happened to declare them (modules execute
-	/// in dependency order, so an imported module's top-level code could run against packages not loaded yet),
-	/// and not at the top of the outer auto-exec either: JITting that method resolves the module classes it calls
-	/// into, and a `static` field of a package STRUCT type in a `#CSharp` block forces the package assembly to
-	/// resolve before the method's own first statement has run.
+	/// Packages are the application's, so they load from ONE fixed position: when the runtime launches the application,
+	/// before it starts the auto-exec — not at the position of the directive that happened to declare them (modules
+	/// execute in dependency order, so an imported module's top-level code could run against packages not loaded yet).
+	/// No module's code calls the load; the application metadata asks for it.
 	/// </summary>
 	[Test, Category("Directives")]
 	public void PackageLoadOrder()
 	{
 		var (code, diags) = Lower("#Package Newtonsoft.Json 13.0.3\nx := 1\n#Module Helper\ny := 2\n");
 		Assert.IsEmpty(diags, string.Join("; ", diags));
-		Assert.That(CountCalls(code), Is.EqualTo(1));
-		var load = code.IndexOf("LoadPackages(", StringComparison.Ordinal);
-		// Before the call that starts (and therefore JITs) the auto-exec…
-		var runWindow = code.IndexOf("RunMainWindow", StringComparison.Ordinal);
-		Assert.IsTrue(runWindow >= 0, "expected Main to start the script via RunMainWindow; generated:\n" + code);
-		Assert.Less(load, runWindow, "packages must load before RunMainWindow JITs the auto-exec; generated:\n" + code);
-		// …and so before any module's own auto-exec statements.
-		var firstAutoExec = System.Text.RegularExpressions.Regex.Match(code, @"Program\.\w+\.AutoExecSection\b");
-		Assert.IsTrue(firstAutoExec.Success, "expected the outer auto-exec to drive each module; generated:\n" + code);
-		Assert.Less(load, firstAutoExec.Index,
-					"packages must load before the first module auto-exec; generated:\n" + code);
+		Assert.That(lastLoadsPackages, Is.True);
+		Assert.That(CountCalls(code), Is.Zero, "no module's code loads the packages; generated:\n" + code);
 	}
 
 	/// <summary>
@@ -1058,7 +960,7 @@ public class PackageDirectiveTests : TestRunner
 		{
 			var (c, d) = Lower(other);
 			Assert.IsEmpty(d, other + " -> " + string.Join("; ", d));
-			Assert.That(CountCalls(c), Is.Zero, other + " must not load a package");
+			Assert.That(lastLoadsPackages, Is.False, other + " must not load a package");
 		}
 	}
 
@@ -1107,7 +1009,7 @@ public class PackageDirectiveTests : TestRunner
 	{
 		var (code, diags) = Lower("#Package Newtonsoft.Json 13.0.3\n#Package *i Serilog >=4.0 <5\n#Package A.B\n");
 		Assert.IsEmpty(diags, string.Join("; ", diags));
-		Assert.That(CountCalls(code), Is.EqualTo(1), "expected exactly one batched call");
+		Assert.That(lastLoadsPackages, Is.True, "the application loads its packages in one batch");
 		AssertEmits(Packages(), "LoadPackages((\"Newtonsoft.Json\", \"[13.0.3]\", false), (\"Serilog\", \"[4.0,5)\", true), (\"A.B\", \"*\", false))");
 	}
 
@@ -1262,8 +1164,9 @@ public class PackageDirectiveTests : TestRunner
 		var (prog, parseDiags) = KP.Parser.ParseWithDiagnostics(src);
 		Assert.IsEmpty(parseDiags, "unexpected parse diagnostics: " + string.Join("; ", parseDiags));
 		var lowerer = new KC.Lowerer();
-		var unit = lowerer.Build(prog, "nugettest");
+		var unit = lowerer.Build(prog, "nugettest").Tree();
 		lastPackages = lowerer.Packages;
+		lastLoadsPackages = unit != null && lowerer.Application.LoadPackages;
 		return (unit?.ToFullString() ?? "", lowerer.Diagnostics);
 	}
 

@@ -10,32 +10,35 @@ namespace Keysharp.Compilation.Syntax
 		private sealed class ModuleGroup
 		{
 			public string Path;
-			public ModInfo Root;
+			public ModuleInfo Root;
 			public List<string> SearchPath;
-			public readonly Dictionary<string, ModInfo> Names = new(StringComparer.OrdinalIgnoreCase);
+			// The artifact instance whose modules a sealed group holds.
+			public SealedInstance Sealed;
+			// An imported file's parse: the sites it numbered and, when units may be reused, its consumed inputs.
+			public int FirstSite, SiteCount;
+			public string ParseWitness;
+			public readonly Dictionary<string, ModuleInfo> Names = new(StringComparer.OrdinalIgnoreCase);
 		}
 
-		private sealed record ModuleSource(ModInfo Script = null, Type BuiltinType = null)
+		private sealed record ModuleSource(ModuleInfo Script = null, Type BuiltinType = null)
 		{
 			public bool IsAhk => Script?.IsAhk ?? BuiltinType == typeof(Ahk);
 		}
 
 		private ModuleGroup _mainGroup;
-		private ModInfo _ahkModule;
+		private ModuleDeclarationContext _declarationContext;
+		private ModuleInfo _ahkModule;
 		private readonly Dictionary<string, ModuleGroup> _moduleFiles = new(SourcePathComparer);
+		/// <summary>The compiled artifact path beside each imported source file, which may seed the unit code cache.</summary>
+		internal List<string> ArtifactCandidates { get; } = [];
 		private readonly Dictionary<ImportDirective, ModuleSource> _importModules = new();
 		private readonly List<int> _includeParents = [];   // by inclusion, see AppendInclusions
 		private long _lastSourceOrder;
+		private int _fileModuleNumber;
 
-		// An imported file's initial module is named for its file, numbered only when another file has taken the name. A
-		// file's group joins _moduleFiles once it is named.
-		private string FileModuleClass(string file)
-		{
-			var name = NameMangler.FileModuleClass(System.IO.Path.GetFileNameWithoutExtension(file));
-			var unique = name;
-			for (var number = 2; _moduleFiles.Values.Any(group => group.Root.ClassName == unique); number++) unique = name + "_" + number;
-			return unique;
-		}
+		// File slots keep generated names independent of the paths used to resolve imports. No unit declares this prefix,
+		// so a reference that bypassed a scope's aliases fails to compile instead of binding a unit's own class.
+		private string FileModuleClass(string file) => "__KSGroup_" + _fileModuleNumber++;
 
 		private void AppendSourceOrder(ProgramNode program)
 		{
@@ -70,11 +73,14 @@ namespace Keysharp.Compilation.Syntax
 		private ModuleSource ImportSource(ImportDirective directive) => _importModules.GetValueOrDefault(directive);
 		private ModuleSource AhkSource => new(_ahkModule, _ahkModule == null ? typeof(Ahk) : null);
 
+		// The module __Main names.
+		private ModuleInfo MainRoot => IsImport ? _hostEntry : _mainGroup.Root;
+
 		private ModuleSource FindNamedModule(ModuleGroup group, string name)
 		{
-			if (StringComparer.OrdinalIgnoreCase.Equals(name, "__Main")) return new(_mainGroup.Root);
-			if (StringComparer.OrdinalIgnoreCase.Equals(name, "__Init") || name.Length == 0) return new(group.Root);
-			if (StringComparer.OrdinalIgnoreCase.Equals(name, "AHK")) return AhkSource;
+			if (ModuleNames.IsMain(name)) return new(MainRoot);
+			if (ModuleNames.IsInitial(name) || name.Length == 0) return new(group.Root);
+			if (ModuleNames.IsAhk(name)) return AhkSource;
 			if (group.Names.TryGetValue(name, out var module)) return new(module);
 			return Script.TheScript.ReflectionsData.stringToTypes.TryGetValue(name, out var type)
 				&& Script.IsModule(type) ? new(BuiltinType: type) : null;
@@ -101,7 +107,7 @@ namespace Keysharp.Compilation.Syntax
 
 		// The module a #Module directive names, reopened or created with any parent it lacks, or null when the name is
 		// rejected. A nested module belongs to its parent's group but is not one of its names: only its parent finds it.
-		private ModInfo DeclareModule(DirectiveStmt directive, List<Stmt> body, ModuleGroup group, List<ModInfo> mods)
+		private ModuleInfo DeclareModule(DirectiveStmt directive, List<Stmt> body, ModuleGroup group, List<ModuleInfo> mods)
 		{
 			var name = (directive.Args ?? "").Trim();
 			var segments = name.Split(':');
@@ -109,13 +115,23 @@ namespace Keysharp.Compilation.Syntax
 				: segments.Length > 1 && segments.Any(segment => segment.Length == 0 || segment[0] == ' ' || segment[^1] == ' ')
 					? "a nested module name is written A:B, with no spaces around the colon"
 				: segments.Select(ModuleNameError).FirstOrDefault(message => message != null);
+			var fileGroup = group;
 			// A file's initial module holds the file's modules, so `__Init:Name` and `__Main:Name` are that file's module Name,
 			// as "Path:Name" is from another file.
-			while (error == null && segments.Length > 1 && FindNamedModule(group, segments[0])?.Script is { } root && root == root.Group.Root)
-				(group, segments) = (root.Group, segments[1..]);
+			if (error == null)
+			{
+				var start = ModuleNames.SkipInitialQualifiers(segments, out var main);
+				if (main) group = MainRoot.Group;
+				segments = segments[start..];
+			}
 			var first = FindNamedModule(group, segments[0]);
 			error ??= segments.Length > 1 && (first is { IsAhk: true } || first is { Script: null } && !DeclaresModule(body, segments[0]))
 				? "a built-in module cannot be a parent: " + segments[0] : null;
+			// A compiled module's nesting is its class's, so only a module it has can be reopened.
+			var compiled = first?.Script is { Group.Sealed: not null } sealedModule
+				? segments.Skip(1).Aggregate(sealedModule, (parent, segment) => parent?.Nested.GetValueOrDefault(segment)) : null;
+			error ??= compiled == null && (group.Sealed != null || first?.Script?.Group.Sealed != null)
+				? "a compiled module cannot gain a nested module: " + name : null;
 			if (error != null)
 			{
 				ActivateErrorStdOutBefore(FirstErrorStdOut(body), directive.SourceOrder);
@@ -123,31 +139,32 @@ namespace Keysharp.Compilation.Syntax
 				return null;
 			}
 
-			ModInfo Create(string segment, ModInfo parent)
+			ModuleInfo Create(string segment, ModuleInfo parent)
 			{
 				var owner = parent?.Group ?? group;
-				// The class is named once every module's members are known.
-				var created = new ModInfo { Name = parent == null ? segment : parent.Name + ":" + segment,
-					Enclosing = parent ?? (owner == _mainGroup ? null : owner.Root), Group = owner,
+				// The class is named once every module's members are known. A file's initial module declares its file's
+				// modules, the application's file as any other, so the file's code is the same whichever role it has.
+				var created = new ModuleInfo { Name = parent == null ? segment : parent.Name + ":" + segment,
+					Enclosing = parent ?? owner.Root, Group = owner,
 					Dir = System.IO.Path.GetDirectoryName(owner.Path) ?? _includeDir };
 				mods.Add(created);
 				return created;
 			}
 
-			var module = first?.Script;
+			var module = compiled != null ? Reopen(compiled, fileGroup, mods) : first?.Script;
 			if (module == null)
 			{
 				module = Create(segments[0], null);
 				group.Names.Add(segments[0], module);
-				if (StringComparer.OrdinalIgnoreCase.Equals(segments[0], "AHK"))
+				if (ModuleNames.IsAhk(segments[0]))
 				{
 					module.IsAhk = true;
-					module.Compat = Script.DefaultCompatibilityVersion;   // it exists already, so its directive only reopens it
+					module.Compat = DefaultCompatibilityVersion;   // it exists already, so its directive only reopens it
 					(module.ClassName, module.Enclosing) = ("AHK", null);
 					_ahkModule = module;
 				}
 			}
-			foreach (var segment in segments.Skip(1))
+			foreach (var segment in compiled != null ? [] : segments.Skip(1))
 			{
 				if (!module.Nested.TryGetValue(segment, out var child))
 					module.Nested.Add(segment, child = Create(segment, module));
@@ -159,39 +176,31 @@ namespace Keysharp.Compilation.Syntax
 			return module;
 		}
 
-		private List<ModInfo> PartitionModules(List<Stmt> body, ModuleGroup group)
+		private List<ModuleInfo> PartitionModules(List<Stmt> body, ModuleGroup group)
 		{
-			var mods = new List<ModInfo> { group.Root };
+			var mods = new List<ModuleInfo> { group.Root };
 			var current = group.Root;
-			current.Compat = Script.DefaultCompatibilityVersion;
+			current.Compat = DefaultCompatibilityVersion;
 			// The mode a definition takes, as AutoHotkey's load-time mBackCompatMode: a file starts in v2.0 mode whatever imports
 			// it, an #Include in the mode its includer had there, and the end of an #Include restores that. Only creating a module
 			// changes it, not reopening one.
 			var modes = new Dictionary<int, Semver.SemVersion>();
 			Semver.SemVersion ModeOf(int inclusion) => modes.TryGetValue(inclusion, out var mode) ? mode
-				: modes[inclusion] = _includeParents[inclusion] < 0 ? Script.DefaultCompatibilityVersion : ModeOf(_includeParents[inclusion]);
+				: modes[inclusion] = _includeParents[inclusion] < 0 ? DefaultCompatibilityVersion : ModeOf(_includeParents[inclusion]);
 			// The module each #Include is in: it starts in its includer's, and its end returns there, as AutoHotkey reopens the
 			// module that was open before the file.
-			var modules = new Dictionary<int, ModInfo>();
-			ModInfo ModuleOf(int inclusion) => modules.TryGetValue(inclusion, out var module) ? module
+			var modules = new Dictionary<int, ModuleInfo>();
+			ModuleInfo ModuleOf(int inclusion) => modules.TryGetValue(inclusion, out var module) ? module
 				: modules[inclusion] = _includeParents[inclusion] < 0 ? group.Root : ModuleOf(_includeParents[inclusion]);
-			// Each change of module clears the criterion, as AutoHotkey's CloseCurrentModule does, which also runs before an
-			// imported file loads. The reset takes the statement's place in load order, ahead of what the statement registers.
-			static void ClearHotIf(ModInfo module, Stmt at) => AddModuleStatement(module, new DirectiveStmt("HotIf", "")
-			{
-				Line = at.Line, Column = at.Column, File = at.File, SourceOrder = at.SourceOrder, Inclusion = at.Inclusion
-			});
-			if (group != _mainGroup && body.Count > 0) ClearHotIf(current, body[0]);
-
 			foreach (var statement in body)
 			{
 				if (ModuleOf(statement.Inclusion) is var opened && opened != current)
-					ClearHotIf(current = opened, statement);
+					current = opened;
 				if (statement is DirectiveStmt directive && StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "Module"))
 				{
 					var next = DeclareModule(directive, body, group, mods) ?? current;
-					if (next != current)
-						ClearHotIf(current = next, directive);
+					current = next;
+					if (current.Group != group) _foreignReopens.Add((group, current.Group));
 					modules[directive.Inclusion] = current;
 					if (current.Compat == null) modes[directive.Inclusion] = current.Compat = group.Root.Compat;
 				}
@@ -216,13 +225,13 @@ namespace Keysharp.Compilation.Syntax
 			return mods;
 		}
 
-		private static void AddModuleStatement(ModInfo module, Stmt statement)
+		private static void AddModuleStatement(ModuleInfo module, Stmt statement)
 		{
 			module.Body.Add(statement);
 			CollectModuleStatements(statement, module);
 		}
 
-		private static void CollectModuleStatements(Node node, ModInfo module)
+		private static void CollectModuleStatements(Node node, ModuleInfo module)
 		{
 			if (node == null) return;
 			if (node is DirectiveStmt directive)
@@ -238,7 +247,7 @@ namespace Keysharp.Compilation.Syntax
 			foreach (var child in AstChildren.Of(node)) CollectModuleStatements(child, module);
 		}
 
-		private void LoadFileModules(List<ModInfo> mods, List<ModInfo> pending = null)
+		private void LoadFileModules(List<ModuleInfo> mods, List<ModuleInfo> pending = null)
 		{
 			// AutoHotkey resolves the last declared module first, finishing each file's imports before the next import.
 			foreach (var module in (pending ?? mods).AsEnumerable().Reverse())
@@ -256,19 +265,37 @@ namespace Keysharp.Compilation.Syntax
 						if (path.Length > 0)
 						{
 							var localDir = (import.File == null ? module.Dir : System.IO.Path.GetDirectoryName(import.File)) ?? _includeDir;
-							var file = ResolveModuleFile(path, localDir, module.Group);
+							// Source wins for a name; its compiled form is used only where no source is found.
+							var file = ResolveModuleFile(path, localDir, module.Group)
+								?? (IsCompiledArtifact(path) ? null : ResolveModuleFile(path + CompiledArtifactExtension, localDir, module.Group));
 							if (file == null) { _importModules[import] = null; continue; }
 							file = System.IO.Path.GetFullPath(file);
+							// A file the running application loaded is its module as loaded, whatever the file holds now.
+							if (HostModule(file) is { } loaded)
+							{
+								_importModules[import] = segments.Aggregate(new ModuleSource(loaded), NestedChild);
+								continue;
+							}
+							if (IsCompiledArtifact(file))
+							{
+								var root = LoadSealedArtifact(file, import.Module, import);
+								_importModules[import] = root == null ? null : segments.Aggregate(new ModuleSource(root), NestedChild);
+								continue;
+							}
 							if (!_moduleFiles.TryGetValue(file, out group))
 							{
 								group = new ModuleGroup { Path = file };
-								group.Root = new ModInfo { Name = path, ClassName = FileModuleClass(file), Group = group,
+								group.Root = new ModuleInfo { Name = path, ClassName = FileModuleClass(file), Group = group,
 									Dir = System.IO.Path.GetDirectoryName(file) };
 								_moduleFiles.Add(file, group);
+								// Its compiled form beside it may hold matching units; the code cache reads it only on a miss.
+								ArtifactCandidates.Add(System.IO.Path.ChangeExtension(file, ".cks"));
 								try
 								{
 									var text = System.IO.File.ReadAllText(file);
-									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath, scriptDir: _includeDir);
+									group.FirstSite = _sourceSites.Count;
+									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath,
+										scriptDir: _includeDir, declarationContext: _declarationContext, firstSite: group.FirstSite, captureHashInputs: ReuseSourceUnits);
 									_errorStdOutActive |= program.ErrorStdOut;
 									var fileName = System.IO.Path.GetFileName(file);
 									foreach (var diagnostic in diagnostics)
@@ -276,6 +303,8 @@ namespace Keysharp.Compilation.Syntax
 									if (diagnostics.Count > 0) continue;
 									AppendSourceOrder(program);
 									AddSourceTexts(file, text, program);
+									group.SiteCount = program.SourceSites.Count - 1;
+									group.ParseWitness = program.ParseWitness;
 									group.Root.MainInclusion = AppendInclusions(program);
 									var discoveredModules = PartitionModules(program.Body, group);
 									foreach (var discovered in discoveredModules)
@@ -298,17 +327,8 @@ namespace Keysharp.Compilation.Syntax
 		// Splits a specifier into the head and the module names after it: colons are taken from the right while the text
 		// after each is an identifier, or nothing after a trailing colon, as AutoHotkey takes its one. The rest is the head,
 		// whatever files exist, so a path ending in `:name` is written with its extension ("C:Lib.ahk:Sub").
-		private static (string Head, string[] Segments) SplitModuleSpecifier(string specifier)
-		{
-			var head = specifier.Length;
-			for (var colon = specifier.LastIndexOf(':'); colon >= 0; colon = colon > 0 ? specifier.LastIndexOf(':', colon - 1) : -1)
-			{
-				var text = specifier.AsSpan(colon + 1, head - colon - 1);
-				if (!IsIdentifierText(text) && !(text.IsEmpty && head == specifier.Length)) break;
-				head = colon;
-			}
-			return head == specifier.Length ? (specifier, []) : (specifier[..head], specifier[(head + 1)..].Split(':'));
-		}
+		private static (string Head, string[] Segments) SplitModuleSpecifier(string specifier) =>
+			Keysharp.Internals.Scripting.ModulePaths.SplitSpecifier(specifier);
 
 		private static bool IsIdentifierText(System.ReadOnlySpan<char> name)
 		{
@@ -318,17 +338,30 @@ namespace Keysharp.Compilation.Syntax
 			return true;
 		}
 
-		private List<string> ComputeExecOrder(List<ModInfo> modules)
+		private List<string> ComputeExecOrder(List<ModuleInfo> modules)
 		{
 			var order = new List<string>();
-			var visited = new HashSet<ModInfo>();
-			void Visit(ModInfo module)
+			var visited = new HashSet<ModuleInfo>();
+			void Visit(ModuleInfo module)
 			{
+				if (module.Group.Sealed is { } instance)
+				{
+					if (visited.Contains(module)) return;
+					// A closed artifact's modules stay together in its own execution order.
+					foreach (var entry in instance.Artifact.Graph.Schedule.AutoExecute)
+					{
+						var sealedModule = SealedModule(instance.Artifact, entry);
+						if (visited.Add(sealedModule)) order.Add(sealedModule.CodeName);
+					}
+					return;
+				}
 				if (!visited.Add(module)) return;
 				foreach (var import in module.AllImports)
 					if (ImportSource(import)?.Script is { } dependency) Visit(dependency);
 				order.Add(module.CodeName);
 			}
+			// An import's canonical graph keeps the host's whole schedule even when its new code references none of it.
+			if (IsImport) Visit(_hostEntry);
 			// Every module uses the AHK module's names, so its body, which sets the defaults the others start from, is first.
 			if (_ahkModule != null) Visit(_ahkModule);
 			for (var index = modules.Count - 1; index >= 0; index--) Visit(modules[index]);

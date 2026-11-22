@@ -177,7 +177,9 @@ public enum ScriptCompilationOutput
 	InMemory,
 	Assembly,
 	Executable,
-	MinimalExecutable,
+	/// <summary>A buildable C# project, in <see cref="IScriptCompilationResult.ProjectFiles"/>, whose source groups are
+	/// lowered into one assembly. It runs as an executable does.</summary>
+	CSharpProject,
 }
 
 public enum ScriptDiagnosticSeverity
@@ -217,6 +219,8 @@ public sealed class ScriptCompileRequest
 	public string SourceText { get; init; }
 	public string ScriptPath { get; init; }
 	public string CompilationName { get; init; }
+	/// <summary>The Keysharp installation an executable or project deploys, when the folder of the loaded Keysharp.Core cannot
+	/// be found; that folder is used otherwise, as it is for compile references.</summary>
 	public string RuntimeDirectory { get; init; }
 	public string IncludeDirectory { get; init; }
 	public IReadOnlyCollection<string> Defines { get; init; } = Array.Empty<string>();
@@ -231,12 +235,60 @@ public sealed class ScriptCompileRequest
 	public string OutputDirectory { get; init; }
 	public bool EmitGeneratedCode { get; init; }
 	public bool AllowPackageRestore { get; init; } = true;
+	/// <summary>Allows reuse of canonical code when its bound inputs match. Source metadata and diagnostics are
+	/// produced for each request. Shared code-image arrays must not be modified.</summary>
+	public bool ReuseUnchangedUnits { get; init; }
+	/// <summary>Asks for <see cref="IScriptCompilationResult.UnitReuseReport"/>.</summary>
+	public bool ReportUnitReuse { get; init; }
+	/// <summary>
+	/// Compiles a module into a running application instead, with neither <see cref="SourceText"/> nor
+	/// <see cref="ScriptPath"/>. The result's graph is canonical: the application's instances first and unchanged, then
+	/// the new ones, entering the imported module.
+	/// </summary>
+	public ScriptImportRequest Import { get; init; }
 }
+
+/// <summary>A file deployed with an artifact, at <paramref name="RelativePath"/> below it.</summary>
+public sealed record ScriptSupportFile(string Source, string RelativePath);
+
+/// <summary>
+/// A run-time import. The running application is <see cref="Host"/>, the canonical graph of everything it loaded, or,
+/// when it has none, <see cref="Application"/>, the request it was compiled from, compiled again.
+/// </summary>
+public sealed class ScriptImportRequest
+{
+	/// <summary>The module name, path or specifier, resolved as an <c>#Import</c> in <see cref="Importer"/> would be.</summary>
+	public string ModuleName { get; init; }
+	/// <summary>The file of the code that asked for the import, or null when it has none.</summary>
+	public string Importer { get; init; }
+	/// <summary>The application's script, as A_ScriptFullPath reports it, or null for one read from stdin.</summary>
+	public string ScriptPath { get; init; }
+	/// <summary>The canonical graph of everything the application loaded, entering the application's entry module.</summary>
+	public CompiledUnitGraph Host { get; init; }
+	/// <summary>The application's own AHK module, or null. An import graph gives the application's code an asset scope as
+	/// it does an artifact's, so the graph alone cannot tell the application's AHK from an artifact's.</summary>
+	public GraphModuleReference Ahk { get; init; }
+	/// <summary>The request the application was compiled from, compiled again when there is no <see cref="Host"/>.</summary>
+	public ScriptCompileRequest Application { get; init; }
+}
+
+/// <summary>A file of an exported C# project, by its path relative to the project directory: its content, or null for
+/// a copy of the file at <paramref name="SourcePath"/>, which a large asset is.</summary>
+public sealed record ScriptProjectFile(string RelativePath, byte[] Content, string SourcePath = null);
 
 public interface IScriptCompilationResult
 {
 	bool Success { get; }
 	byte[] AssemblyBytes { get; }
+	/// <summary>The support files the caller deploys beside this output.</summary>
+	ScriptSupportFile[] SupportFiles => Array.Empty<ScriptSupportFile>();
+	/// <summary>The files of a successful <see cref="ScriptCompilationOutput.CSharpProject"/> request; otherwise empty.</summary>
+	ScriptProjectFile[] ProjectFiles => Array.Empty<ScriptProjectFile>();
+	/// <summary>The reusable code and this request's source metadata, or null when compilation failed.</summary>
+	CompiledUnitGraph CompiledGraph { get; }
+	/// <summary>Writes this request's graph for execution. Export interfaces remain in its canonical artifact, except for an
+	/// import, whose graph describes the application to the next import.</summary>
+	void WriteRuntimeGraph(System.IO.Stream stream);
 
 	/// <summary>The lowered C#, without the location stamps the compiler adds to every statement for Error.Stack, when the
 	/// request asked for it through <see cref="ScriptCompileRequest.EmitGeneratedCode"/>, also when the C# failed to
@@ -265,6 +317,10 @@ public interface IScriptCompilationResult
 	/// with this additive contract member.
 	/// </summary>
 	bool PackageRestoreNeeded => false;
+
+	/// <summary>Which canonical unit images the compile emitted or reused and which instances bind them, when the
+	/// request set <see cref="ScriptCompileRequest.ReportUnitReuse"/> and compilation succeeded; otherwise null.</summary>
+	UnitReuseReport UnitReuseReport => null;
 
 	/// <summary>
 	/// True when the script's `#App` block sets `ConsoleApp: true`, asking for a console (CUI) executable
@@ -300,5 +356,4 @@ public interface IScriptTokenizer : IScriptingComponent
 public interface IScriptCompiler : IScriptingComponent
 {
 	IScriptCompilationResult Compile(ScriptCompileRequest request);
-	string DeploySupportFiles(IScriptCompilationResult result, string destinationDirectory);
 }

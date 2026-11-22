@@ -68,6 +68,9 @@ public sealed class OperatorManifest
 		}
 	}
 
+	/// <summary>A compiled unit's manifest: the declarations each of its module classes holds, in order.</summary>
+	public static OperatorManifest Join(params OperatorDeclaration[][] scopes) => new([.. scopes.SelectMany(scope => scope)]);
+
 	internal bool TryGet(Type type, out OperatorDeclaration declaration) => byType.TryGetValue(type, out declaration);
 }
 
@@ -159,18 +162,19 @@ public sealed class OperatorRegistry
 	};
 	private Dictionary<Type, ClassOperators> tables = builtinTables;
 	private readonly object registrationLock = new();
-	private OperatorManifest registeredManifest;
+	private readonly HashSet<OperatorManifest> registeredManifests = new(ReferenceEqualityComparer.Instance);
 
-	/// <summary>Registers the compiled script's complete operator manifest.</summary>
+	/// <summary>
+	/// Registers one compiled unit's operator manifest. Each unit registers its own, after those of the units it depends
+	/// on, so a class inherits what its base class's unit registered.
+	/// </summary>
 	public void Register(OperatorManifest manifest)
 	{
 		ArgumentNullException.ThrowIfNull(manifest);
 
 		lock (registrationLock)
 		{
-			if (ReferenceEquals(registeredManifest, manifest)) return;
-			if (registeredManifest != null)
-				throw new InvalidOperationException("A script's operator manifest is already registered.");
+			if (registeredManifests.Contains(manifest)) return;
 
 			var current = tables;
 			foreach (var declaration in manifest.Declarations)
@@ -213,7 +217,7 @@ public sealed class OperatorRegistry
 				updated.Add(declaration.Type, entry);
 			}
 
-			registeredManifest = manifest;
+			_ = registeredManifests.Add(manifest);
 			if (updated != null) Volatile.Write(ref tables, updated);
 		}
 	}

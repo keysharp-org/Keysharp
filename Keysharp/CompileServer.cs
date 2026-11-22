@@ -6,8 +6,8 @@ namespace Keysharp.Main;
 /// <summary>
 /// Compile daemon ("--daemon" mode). Holds one warm compiler component and one reused
 /// parse-context <see cref="Script"/>, accepts compile requests over a per-build/per-user named pipe, and
-/// returns compiled assembly bytes so a thin launcher can run them in a lean process that never loads
-/// the parser/Roslyn (see <see cref="CompileClient"/> and Program.RunCompiledBytes).
+/// returns compiled units so a thin launcher can run them in a lean process that never loads
+/// the parser/Roslyn (see <see cref="CompileClient"/> and Program.RunCompiledResult).
 ///
 /// Compiles are serialized on the Script's original STA thread because its state is process-global.
 /// Parsing only needs built-in reflection data and thread variables, so the parse context can be reused.
@@ -96,12 +96,13 @@ internal static class CompileServer
 #endif
 
 	// Wire format (length-prefixed, BinaryReader/Writer):
-	//   request : bool fromStdin, string path/source, string workingDirectory, bool hasCompilationName + optional name,
-	//             string includeDirectory ("" when none), string[] defines, string[] additionalComponents, string[] excludedComponents,
-	//             int32 codePage, string includeFile ("" when none), string[] the caller's value of each
-	//             CompileEnvironment variable ("" when unset); a string[] is an int32 count, then the strings
+	//   request : the request as CompileDaemonProtocol.WriteRequest writes it, an import's application nested in it, then
+	//             string workingDirectory and string[] the caller's value of each CompileEnvironment variable ("" when
+	//             unset); a string[] is an int32 count, then the strings
 	//   response: byte CompileDaemonStatus, then
-	//             Compiled                  -> int32 byteLen, byte[] assemblyBytes, string warnings ("" when none)
+	//             Compiled                  -> execution graph, canonical graph for an import, or packaged artifact and support-file plan,
+	//                                          string warnings ("" when none), string unit reuse
+	//                                          report JSON ("" when not requested)
 	//             CompileFailed/
 	//             PackageRestoreNeeded      -> string errorMessage, bool errorStdOut, string warnings
 	//             Unavailable               -> string reason: the daemon itself failed, so the client compiles
@@ -119,32 +120,13 @@ internal static class CompileServer
 		}, null, RequestDeadline, Timeout.InfiniteTimeSpan);
 		using var reader = new BinaryReader(server, Encoding.UTF8, leaveOpen: true);
 		using var writer = new BinaryWriter(server, Encoding.UTF8, leaveOpen: true);
-		var fromStdin = reader.ReadBoolean();
-		var script = reader.ReadString();
+		var request = ReadRequest(reader, exeDir);
 		var workingDirectory = reader.ReadString();
-		var compilationName = reader.ReadBoolean() ? reader.ReadString() : null;
-		var includeDirectory = reader.ReadString();
-		var logName = fromStdin ? "<stdin>" : script;
-		var request = new ScriptCompileRequest
-		{
-			ScriptPath = fromStdin ? null : script,
-			SourceText = fromStdin ? script : null,
-			CompilationName = compilationName,
-			IncludeDirectory = string.IsNullOrEmpty(includeDirectory) ? null : includeDirectory,
-			Defines = ReadStrings(reader),
-			AdditionalComponents = ReadStrings(reader),
-			ExcludedComponents = ReadStrings(reader),
-			CodePage = reader.ReadInt32(),
-			IncludeFile = reader.ReadString(),
-			RuntimeDirectory = exeDir,
-			Output = ScriptCompilationOutput.InMemory,
-			// A shared background process does no network I/O for a caller it cannot see: an unrestored
-			// #Package fails here, and the client recompiles in-process.
-			AllowPackageRestore = false,
-		};
+		var logName = request.Import != null ? "import of '" + request.Import.ModuleName + "'" : request.SourceText != null ? "<stdin>" : request.ScriptPath;
 		var callerValues = ReadStrings(reader);
 		var sw = Stopwatch.StartNew();
 		IScriptCompilationResult compilation = null;
+		CompiledScriptArtifact artifact = null;
 		string fault = null;
 
 		try
@@ -160,6 +142,8 @@ internal static class CompileServer
 				Directory.SetCurrentDirectory(workingDirectory);
 
 			compilation = ch.Compile(request);
+			if (compilation.Success && request.Output != ScriptCompilationOutput.InMemory)
+				artifact = CompiledScriptArtifact.From(compilation);
 		}
 		catch (Exception ex)
 		{
@@ -181,19 +165,25 @@ internal static class CompileServer
 			writer.Write((byte)CompileDaemonStatus.Unavailable);
 			writer.Write(fault);
 		}
-		else if (compilation.AssemblyBytes is { } bytes)
+		else if (compilation.CompiledGraph is { } graph && artifact is not { Bytes: null })
 		{
-			Log($"compiled '{logName}' ({bytes.Length} bytes) in {sw.ElapsedMilliseconds} ms.");
+			Log($"compiled '{logName}' ({graph.Units.Sum(unit => unit.CodeImage.Length)} code bytes) in {sw.ElapsedMilliseconds} ms.");
 			writer.Write((byte)CompileDaemonStatus.Compiled);
-			writer.Write(bytes.Length);
-			writer.Write(bytes);
+			writer.Flush();
+			if (artifact == null)
+				compilation.WriteRuntimeGraph(server);
+			else
+				WriteArtifact(writer, artifact);
 			writer.Write(compilation.WarningText ?? "");
+			writer.Write(compilation.UnitReuseReport?.ToJson() ?? "");
 		}
+		// A packaging failure, such as a missing package asset, is the script's error like a compile error: a local
+		// compile would only repeat it.
 		else
 		{
 			Log($"compile error for '{logName}' in {sw.ElapsedMilliseconds} ms.");
 			writer.Write((byte)(compilation.PackageRestoreNeeded ? CompileDaemonStatus.PackageRestoreNeeded : CompileDaemonStatus.CompileFailed));
-			writer.Write(compilation.ErrorText ?? "Unknown compile error.");
+			writer.Write(artifact?.ErrorText ?? compilation.ErrorText ?? "Unknown compile error.");
 			writer.Write(compilation.ErrorStdOut);
 			writer.Write(compilation.WarningText ?? "");
 		}

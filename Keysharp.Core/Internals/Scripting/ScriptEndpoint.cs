@@ -125,7 +125,9 @@ namespace Keysharp.Internals.Scripting
 				socket.Bind(new UnixDomainSocketEndPoint(path));
 				socket.Listen();
 				var endpoint = new ScriptEndpoint(script, socket, path);
-				_ = endpoint.AcceptAsync();
+				// A blocking accept on a thread of its own needs none of the asynchronous socket machinery, which takes about 9 ms
+				// to start; connections wait in the listen backlog until it takes them.
+				new Thread(endpoint.Accept) { IsBackground = true, Name = "Keysharp script endpoint" }.Start();
 				return endpoint;
 			}
 			catch (Exception ex) when (ex is IOException or SocketException or UnauthorizedAccessException or ArgumentException)
@@ -152,14 +154,14 @@ namespace Keysharp.Internals.Scripting
 
 		// ---- serving ---------------------------------------------------------------------------------------
 
-		private async Task AcceptAsync()
+		private void Accept()
 		{
 			try
 			{
 				while (true)
-					_ = ServeAsync(await listener.AcceptAsync(stopping.Token).ConfigureAwait(false));
+					_ = ServeAsync(listener.Accept());
 			}
-			catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException)
+			catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
 			{
 				// Disposed: this script is exiting.
 			}

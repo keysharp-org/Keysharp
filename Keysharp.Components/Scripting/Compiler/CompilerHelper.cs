@@ -1,4 +1,4 @@
-﻿using Keysharp.Builtins;
+using Keysharp.Builtins;
 using Keysharp.Components.Scripting;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,7 +9,7 @@ using Keysharp.Parsing.Syntax;
 namespace Keysharp.Compilation
 {
 	[PublicHiddenFromUser]
-	public class CompilerHelper
+	public partial class CompilerHelper
 	{
 		public static readonly string[] requiredManagedDependencies = new[]
 		{
@@ -27,12 +27,14 @@ namespace Keysharp.Compilation
 		};
 		public static readonly string[] requiredNativeDependencies = new[]
 		{
-			"PCRE.NET.Native" + EmbeddedDependencyLoader.dllExt,
+#if WINDOWS
+			"PCRE.NET.Native.dll",
+#elif OSX
+			"PCRE.NET.Native.dylib",
+#else
+			"PCRE.NET.Native.so",
+#endif
 		};
-
-		// Cache of parsed deps.json results, keyed by the deps.json path. Instance-scoped (not static) so a
-		// long-lived compiler serving multiple scripts from different deps contexts can't return stale results.
-		private readonly Dictionary<string, HashSet<string>> _compiledScriptDependencies = new (StringComparer.OrdinalIgnoreCase);
 
 		// Framework metadata is immutable and expensive to remap on every compile.
 		private static PortableExecutableReference[] frameworkReferences;
@@ -96,7 +98,8 @@ namespace Keysharp.Compilation
 					}
 				}
 
-				return frameworkReferences = [.. list];
+				// Reference order enters unit identity and must agree across the compiling and executing hosts.
+				return frameworkReferences = [.. list.OrderBy(reference => reference.FilePath, StringComparer.Ordinal)];
 			}
 		}
 
@@ -114,9 +117,10 @@ namespace Keysharp.Compilation
 			return File.Exists(rootPath) ? rootPath : ridNativePath;
 		}
 
+		// A deps.json asset path is relative to the deps.json, never to the process's working directory.
 		private static string ResolveDependencyAssetPath(string depsDir, string assetPath)
 		{
-			if (File.Exists(assetPath))
+			if (Path.IsPathRooted(assetPath) && File.Exists(assetPath))
 				return assetPath;
 
 			var relativePath = assetPath.Replace('/', Path.DirectorySeparatorChar);
@@ -128,79 +132,122 @@ namespace Keysharp.Compilation
 			return Path.Combine(depsDir, Path.GetFileName(assetPath));
 		}
 
-		public HashSet<string> GetCompiledScriptDependencies(string depsJson, string rootLibrary = null)
+		/// <summary>The runtime and native assets the manifest at <paramref name="depsJson"/> records for this platform, of
+		/// <paramref name="rootLibrary"/>'s dependency closure.</summary>
+		private static HashSet<string> ReadDependencies(string depsJson, string rootLibrary)
 		{
-			if (rootLibrary != null || !_compiledScriptDependencies.TryGetValue(depsJson, out var deps))
+			var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			using var doc = JsonDocument.Parse(File.ReadAllText(depsJson));
+			var dir = Path.GetDirectoryName(depsJson);
+			// The host's RID fallback. A distribution's own .NET build reports its RID in a form such as ubuntu.24.04-x64,
+			// which no package uses, so the portable RIDs follow it.
+			var rid = RuntimeInformation.RuntimeIdentifier;
+			var arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+			var os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
+			var musl = rid.Contains("musl", StringComparison.Ordinal) || rid.StartsWith("alpine", StringComparison.Ordinal);
+			string[] ridFallback = [.. new[] { rid, musl ? $"linux-musl-{arch}" : null, musl ? "linux-musl" : null, $"{os}-{arch}", os }
+				.Where(candidate => candidate != null).Distinct(), .. OperatingSystem.IsWindows() ? [] : new[] { $"unix-{arch}", "unix" }, "any"];
+			var targets = doc.RootElement.GetProperty("targets");
+
+			foreach (var target in targets.EnumerateObject())
 			{
-				deps = new (StringComparer.OrdinalIgnoreCase);
-				if (rootLibrary == null)
-					_compiledScriptDependencies[depsJson] = deps;
-
-				// 2) load and parse
-				using var doc = JsonDocument.Parse(File.ReadAllText(depsJson));
-				var dir = Path.GetDirectoryName(depsJson);
-				var rid = RuntimeInformation.RuntimeIdentifier;
-				// 3) drill into the “libraries” section for runtime & native assets
-				var targets = doc.RootElement.GetProperty("targets");
-
-				foreach (var target in targets.EnumerateObject())
+				var included = new HashSet<string>(StringComparer.Ordinal);
+				var pending = new Stack<string>(target.Value.EnumerateObject()
+					.Where(library => library.Name.StartsWith(rootLibrary + "/", StringComparison.Ordinal)).Select(library => library.Name));
+				while (pending.TryPop(out var name))
 				{
-					HashSet<string> included = null;
-					if (rootLibrary != null)
+					if (!included.Add(name) || !target.Value.TryGetProperty(name, out var library)
+						|| !library.TryGetProperty("dependencies", out var dependencies))
+						continue;
+					foreach (var dependency in dependencies.EnumerateObject())
+						pending.Push(dependency.Name + "/" + dependency.Value.GetString());
+				}
+
+				foreach (var library in target.Value.EnumerateObject())
+				{
+					var name = library.Name;
+					if (!included.Contains(name))
+						continue;
+					var info = library.Value;
+					// A library's assets for the most specific RID of this process that it has any for, as the host selects
+					// them: a RID-specific managed asset replaces the portable one, which can be a stub that only throws.
+					var specific = info.TryGetProperty("runtimeTargets", out var runtimeTargets)
+						? runtimeTargets.EnumerateObject().Select(asset => (Path: asset.Name,
+							Rank: asset.Value.TryGetProperty("rid", out var assetRid) ? System.Array.IndexOf(ridFallback, assetRid.GetString()) : -1,
+							Type: asset.Value.TryGetProperty("assetType", out var type) ? type.GetString() : "")).Where(asset => asset.Rank >= 0).ToArray()
+						: [];
+					string[] Specific(string type)
 					{
-						included = new(StringComparer.Ordinal);
-						var pending = new Stack<string>(target.Value.EnumerateObject()
-							.Where(library => library.Name.StartsWith(rootLibrary + "/", StringComparison.Ordinal)).Select(library => library.Name));
-						while (pending.TryPop(out var name))
-						{
-							if (!included.Add(name) || !target.Value.TryGetProperty(name, out var library)
-								|| !library.TryGetProperty("dependencies", out var dependencies))
-								continue;
-							foreach (var dependency in dependencies.EnumerateObject())
-								pending.Push(dependency.Name + "/" + dependency.Value.GetString());
-						}
+						var rank = specific.Where(asset => asset.Type == type).Select(asset => asset.Rank).DefaultIfEmpty(-1).Min();
+						return [.. specific.Where(asset => asset.Type == type && asset.Rank == rank).Select(asset => asset.Path)];
 					}
+					string[] Portable(string group) => info.TryGetProperty(group, out var assets) ? [.. assets.EnumerateObject().Select(asset => asset.Name)] : [];
 
-					foreach (var library in target.Value.EnumerateObject())
-					{
-						var name = library.Name;
-						if (included != null && !included.Contains(name))
-							continue;
-						var info = library.Value;
-
-						// managed assemblies
-						// asmEntry.Name might be "lib/netstandard2.0/PCRE.NET.dll"
-						if (info.TryGetProperty("runtime", out var runTimeGroup))
-							foreach (var asmEntry in runTimeGroup.EnumerateObject())
-								switch (Path.GetFileName(asmEntry.Name).ToUpperInvariant())
-								{
-									// Don't include our entry assemblies
-									case "KEYSHARP.DLL":
-									case "KEYVIEW.DLL":
-									case "KEYSHARP.OUTPUTTEST.DLL":
-										break;
-
-									default:
-										_ = deps.Add(File.Exists(asmEntry.Name) ? asmEntry.Name : Path.Combine(dir, Path.GetFileName(asmEntry.Name)));
-										break;
-								}
-
-						// native libraries
-						// nativeEntry.Name might be "runtimes/win-x64/native/PCRE.NET.Native.dll"
-						if (info.TryGetProperty("native", out var nativeGroup))
-							foreach (var nativeEntry in nativeGroup.EnumerateObject())
-								_ = deps.Add(ResolveDependencyAssetPath(dir, nativeEntry.Name));
-
-						if (info.TryGetProperty("runtimeTargets", out var runtimeTargetsGroup))
-							foreach (var nativeEntry in runtimeTargetsGroup.EnumerateObject())
-								if (nativeEntry.Value.TryGetProperty("rid", out var targetRid) && targetRid.ValueEquals(rid))
-									_ = deps.Add(ResolveDependencyAssetPath(dir, nativeEntry.Name));
-					}
+					var managed = Specific("runtime");
+					foreach (var asset in managed.Length != 0 ? managed : Portable("runtime"))
+						// Not the entry assemblies of Keysharp's own applications.
+						if (Path.GetFileName(asset).ToUpperInvariant() is not ("KEYSHARP.DLL" or "KEYVIEW.DLL" or "KEYSHARP.OUTPUTTEST.DLL"))
+							_ = deps.Add(ResolveDependencyAssetPath(dir, asset));
+					// The RID-specific native first, so a flat deployment keeps it over a portable one of the same name.
+					foreach (var asset in Specific("native").Concat(Portable("native")))
+						_ = deps.Add(ResolveDependencyAssetPath(dir, asset));
 				}
 			}
-
 			return deps;
 		}
+
+		/// <summary>The folder an executable takes its runtime from: the one holding Keysharp.Core, which a macOS bundle keeps
+		/// apart from its executable, or else <paramref name="runtimeDirectory"/>.</summary>
+		internal static string RuntimeRoot(string runtimeDirectory) =>
+			Path.GetFullPath(RuntimeDependencyDirectory(runtimeDirectory) is { Length: > 0 } core ? core : runtimeDirectory);
+
+		/// <summary>The dependency manifest of the runtime in <paramref name="root"/>, or null when it has none.</summary>
+		internal static string RuntimeManifest(string root) =>
+			new[] { "Keysharp.Core.deps.json", "Keysharp.deps.json" }.Select(name => Path.Combine(root, name)).FirstOrDefault(File.Exists);
+
+		/// <summary>
+		/// The runtime files an executable deploys from <paramref name="root"/>, by path relative to it: Keysharp.Core's
+		/// dependency closure, which includes the GUI backend the compiler's references leave out.
+		/// </summary>
+		internal static IEnumerable<ScriptSupportFile> RuntimeFiles(string root)
+		{
+			var sources = requiredManagedDependencies.Select(dependency => Path.Combine(root, dependency))
+				.Concat(requiredNativeDependencies.Select(native => ResolveAppNativeDependencyPath(root, native)));
+			// The manifest's own asset paths, which a distribution's .NET, reporting its own RID, would not find by file name.
+			if (RuntimeManifest(root) is { } manifest)
+				sources = sources.Concat(ReadDependencies(manifest, "Keysharp.Core"));
+
+			foreach (var source in sources.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase))
+				if (File.Exists(source))
+					yield return new(source, Path.GetRelativePath(root, source));
+		}
+
+		/// <summary>The files of the package providers and scripting components a program loads at run time.</summary>
+		internal static IEnumerable<ScriptSupportFile> RequirementFiles(IReadOnlyCollection<string> providers, IReadOnlyCollection<string> components)
+		{
+			foreach (var name in (providers ?? []).Distinct(StringComparer.OrdinalIgnoreCase))
+			{
+				if (!PackageProviderRegistry.TryGetPayload(name, out var provider))
+					throw new InvalidOperationException($"Required package provider '{name}' was not found at '{PackageProviderRegistry.DescriptorRelativePath(name)}'.");
+
+				foreach (var file in PayloadFiles(provider.Root, provider.Files, PackageProviderRegistry.RelativeDirectory(name)))
+					yield return file;
+			}
+
+			foreach (var name in (components ?? []).Distinct(StringComparer.OrdinalIgnoreCase))
+			{
+				if (!ScriptingComponentRegistry.TryGetPayload(name, out var component))
+					throw new InvalidOperationException($"Required scripting component '{name}' was not found at '{ScriptingComponentRegistry.DescriptorRelativePath(name)}'.");
+
+				foreach (var file in PayloadFiles(component.Root, component.Files, ScriptingComponentRegistry.RelativeDirectory(component.Id)))
+					yield return file;
+			}
+		}
+
+		// A payload's files, which its registry has already checked are inside its folder, below the folder a compiled
+		// script deploys it to.
+		private static IEnumerable<ScriptSupportFile> PayloadFiles(string root, IEnumerable<string> files, string directory) =>
+			files.Select(source => new ScriptSupportFile(Path.GetFullPath(source), $"{directory}/{Path.GetRelativePath(root, source).Replace('\\', '/')}"));
 
 		public CompilerHelper()
 		{
@@ -249,29 +296,19 @@ namespace Keysharp.Compilation
 			}
 
 			foreach (CompilerError error in results)
-			{
-				var file = string.IsNullOrEmpty(error.FileName) ? filename : error.FileName;
-				file = Path.GetFileName(file);
-
-				if (file.Length == 0)
-					file = "*";
-
-				string lineinfo = "";
-				if (file != "*")
-					lineinfo += file;
-				if (error.Line != 0 || error.Column != 0)
-				{
-					if (lineinfo != "")
-						lineinfo += " ";
-					lineinfo += $"{error.Line}:{error.Column}";
-				}
-
-				_ = !error.IsWarning
-					? sbe.AppendLine($"\n{(lineinfo != "" ? lineinfo + ": " : "")}{error.ErrorText}")
-					: sbw.AppendLine($"\n{(lineinfo != "" ? lineinfo + ": " : "")}{error.ErrorText}");
-			}
+				_ = (error.IsWarning ? sbw : sbe).AppendLine("\n" + Describe(error, filename));
 
 			return (sbe.ToString(), sbw.ToString());
+		}
+
+		/// <summary>An error or warning as one line, after its file name and position when it has them.</summary>
+		private static string Describe(CompilerError error, string filename = "")
+		{
+			var file = Path.GetFileName(string.IsNullOrEmpty(error.FileName) ? filename : error.FileName);
+			var lineinfo = file is "" or "*" ? "" : file;
+			if (error.Line != 0 || error.Column != 0)
+				lineinfo += (lineinfo != "" ? " " : "") + $"{error.Line}:{error.Column}";
+			return (lineinfo != "" ? lineinfo + ": " : "") + error.ErrorText;
 		}
 
 		/// <summary>Formats a diagnostic with its source file and position.</summary>
@@ -321,26 +358,6 @@ namespace Keysharp.Compilation
 			return DefaultObject;
 		}
 
-		/// <summary>Emits one self-contained parsed script.</summary>
-		public (EmitResult, MemoryStream, Exception) Compile(ScriptCompilationResult compilation, string outputname, string currentDir, bool minimalexeout = false, List<Diagnostic> diagnoseSink = null, bool win32Resources = true)
-		{
-			try
-			{
-				var parseOptions = new CSharpParseOptions(
-					languageVersion: LanguageVersion.LatestMajor,
-					documentationMode: DocumentationMode.None,
-					kind: SourceCodeKind.Regular
-				);
-				var tree = SyntaxFactory.SyntaxTree(compilation.Unit, parseOptions);
-				return CompileFromTree(tree, outputname, currentDir, minimalexeout, BuildInlineTrees(compilation, parseOptions),
-					diagnoseSink, compilation.Packages, compilation.RequiredProviders, compilation.RequiredComponents,
-					compilation.Manifest, win32Resources, compilation.SourceTexts);
-			}
-			catch (Exception e)
-			{
-				return (null, null, e);
-			}
-		}
 
 		/// <summary>Resolves packages into a build-time manifest.</summary>
 		private static PackageManifest ResolvePackages(IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef> packages,
@@ -426,14 +443,6 @@ namespace Keysharp.Compilation
 				SyntaxFactory.SyntaxTree(source.Unit, options, path: InlineTreePath(compilation, source, index)))];
 		}
 
-		/// <summary>Binds with the production compilation configuration without emitting IL.</summary>
-		public (ImmutableArray<Diagnostic> Diagnostics, Exception Error) DiagnoseFromTree(ScriptCompilationResult compilation, string outputname, string currentDir)
-		{
-			var diags = new List<Diagnostic>();
-			var (_, ms, ex) = Compile(compilation, outputname, currentDir, diagnoseSink: diags);
-			ms?.Dispose();
-			return ([.. diags], ex);
-		}
 
 		private static string RuntimeDependencyDirectory(string currentDir)
 		{
@@ -494,59 +503,22 @@ namespace Keysharp.Compilation
 			// Do not load metadata from all dependencies, but just a select few. We need the metadata
 			// for only those dependencies which types an user script can have contact with. Loading
 			// metadata for unnecessary deps like Microsoft.CodeAnalysis leads to slowdowns because of huge file sizes.
-			var hasManagedDepsInKsCoreDir =
-				!string.IsNullOrWhiteSpace(ksCoreDir) &&
-				requiredManagedDependencies.All(dep => File.Exists(Path.Combine(ksCoreDir, dep)));
+			// ksCoreDir is the build output folder under a debugger, and the install folder in an installation.
+			if (string.IsNullOrWhiteSpace(ksCoreDir) || !requiredManagedDependencies.All(dep => File.Exists(Path.Combine(ksCoreDir, dep))))
+				throw new InvalidOperationException($"The Keysharp runtime assemblies a script is compiled against were not found in '{ksCoreDir}'.");
 
-			if (hasManagedDepsInKsCoreDir)
-			{
-				//This will be the build output folder when running from within the debugger, and the install folder when running from an installation.
-				//Note that Keysharp.Core.dll must remain in that location for a compiled executable to work.
-				var deps = curatedKsDeps;
+			var deps = curatedKsDeps;
 
-				if (deps == null || !string.Equals(deps.Dir, ksCoreDir, StringComparison.OrdinalIgnoreCase))
-					curatedKsDeps = deps = new(ksCoreDir, [.. requiredManagedDependencies.Select(dep =>
-						(MetadataReference)MetadataReference.CreateFromFile(Path.Combine(ksCoreDir, dep)))]);
+			if (deps == null || !string.Equals(deps.Dir, ksCoreDir, StringComparison.OrdinalIgnoreCase))
+				curatedKsDeps = deps = new(ksCoreDir, [.. requiredManagedDependencies.Select(dep =>
+					(MetadataReference)MetadataReference.CreateFromFile(Path.Combine(ksCoreDir, dep)))]);
 
-				references.AddRange(deps.Refs);
-			}
-			// A stream-created reference has no FilePath, so the dedup set below cannot learn its name from the
-			// reference itself; the logical names are recorded here instead.
-			List<string> streamRefNames = null;
-
-			if (!hasManagedDepsInKsCoreDir)
-			{
-				var asm = Assembly.GetExecutingAssembly();
-
-				if (!asm.GetManifestResourceNames().Any(s =>
-						requiredManagedDependencies.Any(dep =>
-							string.Equals(s, "Deps." + dep, StringComparison.OrdinalIgnoreCase))))
-					asm = Assembly.GetEntryAssembly();
-
-				var refs = requiredManagedDependencies.Select(logicalName =>
-				{
-					using var rs = asm.GetManifestResourceStream("Deps." + logicalName)!;
-					return MetadataReference.CreateFromStream(rs);
-				});
-				references.AddRange(refs);
-				streamRefNames = [.. requiredManagedDependencies];
-			}
+			references.AddRange(deps.Refs);
 
 			// Lazily share one file-name dedup set across package and framework additions.
 			HashSet<string> have = null;
-			HashSet<string> ByFileName()
-			{
-				if (have == null)
-				{
-					have = new HashSet<string>(references.OfType<PortableExecutableReference>()
-											   .Select(r => Path.GetFileName(r.FilePath ?? "")), StringComparer.OrdinalIgnoreCase);
-
-					if (streamRefNames != null)
-						have.UnionWith(streamRefNames);
-				}
-
-				return have;
-			}
+			HashSet<string> ByFileName() => have ??= new HashSet<string>(references.OfType<PortableExecutableReference>()
+				.Select(r => Path.GetFileName(r.FilePath ?? "")), StringComparer.OrdinalIgnoreCase);
 
 			// Inline C# can name package types. Add pinned package assets before same-named framework assemblies.
 			if (packages != null && hasInlineTrees)
@@ -566,73 +538,14 @@ namespace Keysharp.Compilation
 			return references;
 		}
 
-		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, bool minimalexeout = false, IReadOnlyList<SyntaxTree> inlineTrees = null, List<Diagnostic> diagnoseSink = null, PackageManifest packages = null, IReadOnlyCollection<string> requiredProviders = null, IReadOnlyCollection<string> requiredComponents = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, IReadOnlyList<string> sourceTexts = null)
+		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, IReadOnlyList<SyntaxTree> inlineTrees = null, PackageManifest packages = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, CompiledUnitGraph compiledGraph = null, IReadOnlyList<MetadataReference> referenceSnapshot = null, IReadOnlyDictionary<string, byte[]> resourceSnapshot = null, OutputKind outputKind = OutputKind.WindowsApplication, bool canonicalUnit = false, Action<CSharpCompilation> created = null, Stream metadataStream = null)
 		{
 			IEnumerable<ResourceDescription> resourceDescriptions = null;
-			HashSet<string> allDependencies = null;
-			CompiledPackageProviderManifest providerManifest = null;
-			CompiledScriptingComponentManifest componentManifest = null;
 			var hasInlineTrees = inlineTrees is { Count: > 0 };
-			var ksCoreDir = RuntimeDependencyDirectory(currentDir);
 
-			if (minimalexeout)
-			{
-				if (requiredComponents is { Count: > 0 }
-						&& !CompiledScriptingComponentManifest.TryBuild(requiredComponents, out componentManifest, out var componentFailure))
-					throw new InvalidOperationException(componentFailure);
-
-				if (requiredProviders is { Count: > 0 }
-						&& !CompiledPackageProviderManifest.TryBuild(requiredProviders, out providerManifest, out var providerFailure))
-					throw new InvalidOperationException(providerFailure);
-
-				var currentDepsConfigPath = Path.Combine(ksCoreDir ?? "", $"{Assembly.GetEntryAssembly().GetName().Name}.deps.json");
-
-				if (!File.Exists(currentDepsConfigPath))
-				{
-					currentDepsConfigPath = Path.Combine(currentDir, $"{Assembly.GetEntryAssembly().GetName().Name}.deps.json");
-
-					if (!File.Exists(currentDepsConfigPath))
-						currentDepsConfigPath = null;
-				}
-
-				if (currentDepsConfigPath != null)
-				{
-					allDependencies = GetCompiledScriptDependencies(currentDepsConfigPath);
-					resourceDescriptions = allDependencies
-											.Where(path =>
-					{
-						switch (Path.GetFileName(path).ToUpperInvariant())
-						{
-							// Keysharp.Core ships beside the executable, where it loads the other embedded assemblies and
-							// native libraries; an embedded compiler also reads it from these resources as a metadata reference.
-							case "KEYSHARP.CORE.DLL":
-								return requiredComponents?.Contains(ScriptingComponentIds.Compiler, StringComparer.OrdinalIgnoreCase) == true;
-
-							// The following would need to be included if dynamic compilation
-							// is desired by the resulting executable.
-							case "MICROSOFT.CODEANALYSIS.DLL":
-							case "MICROSOFT.CODEANALYSIS.CSHARP.DLL":
-							case "KEYSHARP.COMPONENTS.SCRIPTING.COMPILER.DLL":
-							case "KEYSHARP.COMPONENTS.SCRIPTING.PARSER.DLL":
-							case "MICROSOFT.NET.HOSTMODEL.DLL":
-								return false;
-
-							default:
-								return true;
-						}
-					})
-					.Select(path =>
-							new ResourceDescription(
-						// Prefix with Deps to avoid any naming conflicts. Not sure if this is needed.
-						resourceName: "Deps." + Path.GetFileName(path),
-						dataProvider: () => File.OpenRead(path),
-						isPublic: true
-					)
-							);
-				}
-			}
-
-			var references = CompilationReferences(currentDir, hasInlineTrees, packages);
+			var references = referenceSnapshot ?? CompilationReferences(currentDir, hasInlineTrees, packages);
+			Stream ResourceStream(string name, Func<Stream> open) => resourceSnapshot != null && resourceSnapshot.TryGetValue(name, out var bytes)
+				? new MemoryStream(bytes, writable: false) : open();
 
 			// Carried inside the assembly so the runtime binds what was compiled against, not what it re-decides —
 			// for EVERY script with packages, inline C# or not: the runtime's only source of truth is this manifest.
@@ -641,62 +554,25 @@ namespace Keysharp.Compilation
 				var json = packages.Write();
 				resourceDescriptions = (resourceDescriptions ?? []).Append(
 										   new ResourceDescription(PackageManifest.ResourceName,
-																   () => new MemoryStream(Encoding.UTF8.GetBytes(json)), true));
+																   () => ResourceStream(PackageManifest.ResourceName, () => new MemoryStream(Encoding.UTF8.GetBytes(json))), true));
 
-				if (minimalexeout)
-				{
-					var packageResources = packages.Assets.Select(asset =>
-					{
-						var source = asset.Source;
-						return new ResourceDescription(PackageManifest.AssetResourceName(asset), () => File.OpenRead(source), true);
-					});
-					resourceDescriptions = resourceDescriptions.Concat(packageResources);
-				}
 			}
 
-			if (providerManifest != null)
-			{
-				var json = providerManifest.Write();
-				resourceDescriptions = (resourceDescriptions ?? []).Append(
-					new ResourceDescription(CompiledPackageProviderManifest.ResourceName,
-						() => new MemoryStream(Encoding.UTF8.GetBytes(json)), true));
-				resourceDescriptions = resourceDescriptions.Concat(providerManifest.Assets.Select(asset =>
-				{
-					var source = asset.Source;
-					return new ResourceDescription(CompiledPackageProviderManifest.AssetResourceName(asset), () => File.OpenRead(source), true);
-				}));
-			}
-
-			if (componentManifest != null)
-			{
-				var json = componentManifest.Write();
-				resourceDescriptions = (resourceDescriptions ?? []).Append(
-					new ResourceDescription(CompiledScriptingComponentManifest.ResourceName,
-						() => new MemoryStream(Encoding.UTF8.GetBytes(json)), true));
-				resourceDescriptions = resourceDescriptions.Concat(componentManifest.Assets.Select(asset =>
-				{
-					var source = asset.Source;
-					return new ResourceDescription(CompiledScriptingComponentManifest.AssetResourceName(asset),
-						() => File.OpenRead(source), true);
-				}));
-			}
-
-			// The application startup handoff travels inside the assembly: the Script constructor reads it before any
-			// chrome exists (tray icon, theme, hook mutex, …), and external tools can inspect a compiled script
-			// without executing it. Declared `Files:` are embedded beside it for FileInstall to extract.
+			// The JSON copy of the application startup handoff lets external tools inspect a compiled script without executing
+			// it; the runtime reads the graph's binary copy. Declared `Files:` are embedded beside it for FileInstall to extract.
 			if (appManifest != null)
 			{
 				var appJson = appManifest.Write();
 				resourceDescriptions = (resourceDescriptions ?? []).Append(
 										   new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.ResourceName,
-																   () => new MemoryStream(Encoding.UTF8.GetBytes(appJson)), true));
+																   () => ResourceStream(Keysharp.Internals.Scripting.AppManifest.ResourceName, () => new MemoryStream(Encoding.UTF8.GetBytes(appJson))), true));
 
 				// The icons ride as managed resources too: the win32 copy below is Windows-only and unreadable
 				// from a byte-loaded assembly, while the tray needs the bytes on every platform.
 				if (appManifest.IconSourcePath is { } iconSource)
 					resourceDescriptions = resourceDescriptions.Append(
 						new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.IconResourceName,
-							() => File.OpenRead(iconSource), true));
+							() => ResourceStream(Keysharp.Internals.Scripting.AppManifest.IconResourceName, () => File.OpenRead(iconSource)), true));
 
 				if (appManifest.HasCustomTrayIcon)
 				{
@@ -705,19 +581,19 @@ namespace Keysharp.Compilation
 
 					resourceDescriptions = resourceDescriptions.Append(
 						new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.TrayIconResourceName,
-							() => new MemoryStream(trayIconBytes, writable: false), true));
+							() => ResourceStream(Keysharp.Internals.Scripting.AppManifest.TrayIconResourceName, () => new MemoryStream(trayIconBytes, writable: false)), true));
 				}
 
 				foreach (var (relative, source) in appManifest.FileSources)
 					resourceDescriptions = resourceDescriptions.Append(
 						new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.FileResourceName(relative),
-							() => File.OpenRead(source), true));
+							() => ResourceStream(Keysharp.Internals.Scripting.AppManifest.FileResourceName(relative), () => File.OpenRead(source)), true));
 			}
 
-			if (sourceTexts != null)
+			if (compiledGraph != null)
 				resourceDescriptions = (resourceDescriptions ?? []).Append(
-					new ResourceDescription(Keysharp.Runtime.SourceText.ResourceName,
-						() => new MemoryStream(Keysharp.Runtime.SourceText.Pack(sourceTexts), writable: false), true));
+					new ResourceDescription(CompiledUnitFormat.ResourceName,
+						() => new MemoryStream(CompiledUnitFormat.Pack(compiledGraph), writable: false), true));
 
 			var ms = new MemoryStream();
 			// AnyCpu, like the rest of Keysharp: the script assembly is loaded into this very process (or one
@@ -734,13 +610,13 @@ namespace Keysharp.Compilation
 								.WithOptions(
 									// No .WithUsings(): CSharpCompilationOptions.Usings applies only to
 									// SourceCodeKind.Script submissions, and this tree is Regular. The lowered code
-									// is fully qualified and needs no imports (see Lowerer.AssembleProgram).
-									new CSharpCompilationOptions(OutputKind.WindowsApplication)
+									// is fully qualified and needs no imports but its module aliases (see Lowerer.ScopeNamespace).
+									new CSharpCompilationOptions(outputKind)
 									.WithOptimizationLevel(OptimizationLevel.Release)
 									.WithPlatform(compiledPlatform)
 									// C#'s unsafe keyword is the opt-in; scripts already expose equivalent pointer operations.
 									.WithAllowUnsafe(hasInlineTrees)
-									// Stable MVIDs let unchanged scripts reuse embedded-payload extraction caches.
+									// An unchanged script gives the same bytes, so a rebuilt executable keeps its extraction folder.
 									.WithDeterministic(true)
 									.WithConcurrentBuild(true)
 								)
@@ -748,23 +624,43 @@ namespace Keysharp.Compilation
 								// Roslyn merges each module tree's partial counterparts with the lowered tree.
 								.AddSyntaxTrees(hasInlineTrees ? [tree, .. inlineTrees] : [tree])
 								;
-			// Validation binds without paying for emit and resource generation.
-			if (diagnoseSink != null)
-			{
-				diagnoseSink.AddRange(compilation.GetDiagnostics());
-				return (null, ms, null);
-			}
+			if (canonicalUnit)
+				compilation = CanonicalUnitIdentity(compilation);
+			created?.Invoke(compilation);
 
 			EmitResult compilationResult = null;
 #if WINDOWS
 			// Only a file on disk exposes Win32 resources; a byte-loaded assembly never reads them.
 			if (!win32Resources)
-				return (compilation.Emit(ms, manifestResources: resourceDescriptions), ms, null);
+				return (compilation.Emit(ms, metadataPEStream: metadataStream, manifestResources: resourceDescriptions), ms, null);
 
-			// Apparently there isn't a good way to read app.manifest contents from the running process,
-			// so instead we recreate it here.
-			// Any change in the manifest should be reflected here and in Keysharp app.manifest file.
-			var manifestContents =
+			using (var manifestStream = new MemoryStream())
+			{
+				var writer = new StreamWriter(manifestStream);
+				writer.Write(Win32ManifestText);
+				writer.Flush();
+				manifestStream.Position = 0;
+				// The #App icon becomes the assembly's win32 icon; CreateAppHost's resource copy then puts it on
+				// the compiled exe (along with the version info built from the assembly attributes).
+				using var msi = appManifest?.IconSourcePath is { } appIcon
+					? ResourceStream(Keysharp.Internals.Scripting.AppManifest.IconResourceName, () => File.OpenRead(appIcon))
+					: Assembly.GetEntryAssembly().GetManifestResourceStream("Keysharp.Keysharp.ico");
+				using var res = compilation.CreateDefaultWin32Resources(true, false, manifestStream, msi);//The first argument must be true to embed version/assembly information.
+				compilationResult = compilation.Emit(ms, win32Resources: res, manifestResources: resourceDescriptions);
+			}
+#else
+			// Win32 manifest/icon resources are not applicable outside Windows.
+			compilationResult = compilation.Emit(ms, metadataPEStream: metadataStream, manifestResources: resourceDescriptions);
+#endif
+
+			return (compilationResult, ms, null);
+		}
+
+#if WINDOWS
+		// Apparently there isn't a good way to read app.manifest contents from the running process,
+		// so instead we recreate it here.
+		// Any change in the manifest should be reflected here and in Keysharp app.manifest file.
+		internal const string Win32ManifestText =
 				@"<?xml version=""1.0"" encoding=""UTF-8"" standalone=""yes""?>
 				<assembly xmlns=""urn:schemas-microsoft-com:asm.v1"" manifestVersion=""1.0"">
 				    <trustInfo xmlns=""urn:schemas-microsoft-com:asm.v2"">
@@ -793,32 +689,40 @@ namespace Keysharp.Compilation
 						</application>
 					</compatibility>
 				</assembly>";
-
-			using (var manifestStream = new MemoryStream())
-			{
-				var writer = new StreamWriter(manifestStream);
-				writer.Write(manifestContents);
-				writer.Flush();
-				manifestStream.Position = 0;
-				// The #App icon becomes the assembly's win32 icon; CreateAppHost's resource copy then puts it on
-				// the compiled exe (along with the version info built from the assembly attributes).
-				using var msi = appManifest?.IconSourcePath is { } appIcon
-					? (Stream)File.OpenRead(appIcon)
-					: Assembly.GetEntryAssembly().GetManifestResourceStream("Keysharp.Keysharp.ico");
-				using var res = compilation.CreateDefaultWin32Resources(true, false, manifestStream, msi);//The first argument must be true to embed version/assembly information.
-				compilationResult = compilation.Emit(ms, win32Resources: res, manifestResources: resourceDescriptions);
-			}
-#else
-			// Win32 manifest/icon resources are not applicable outside Windows.
-			compilationResult = compilation.Emit(ms, manifestResources: resourceDescriptions);
 #endif
 
-			return (compilationResult, ms, null);
+		private static CSharpCompilation CanonicalUnitIdentity(CSharpCompilation compilation)
+		{
+			var versionAttribute = compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly
+				.GetTypeByMetadataName("System.Reflection.AssemblyVersionAttribute");
+			var declarations = compilation.Assembly.GetAttributes()
+				.Where(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, versionAttribute))
+				.Select(attribute => attribute.ApplicationSyntaxReference).Where(reference => reference != null)
+				.GroupBy(reference => reference.SyntaxTree).ToArray();
+			var arguments = SyntaxFactory.AttributeArgumentList(SyntaxFactory.SingletonSeparatedList(
+				SyntaxFactory.AttributeArgument(SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
+					SyntaxFactory.Literal(CompiledUnitIdentity.CanonicalVersion.ToString())))));
+			foreach (var group in declarations)
+			{
+				var original = group.Key;
+				var attributes = group.Select(reference => (AttributeSyntax)reference.GetSyntax()).ToArray();
+				var root = original.GetRoot().ReplaceNodes(attributes, (attribute, _) => attribute.WithArgumentList(arguments));
+				compilation = compilation.ReplaceSyntaxTree(original, original.WithRootAndOptions(root, original.Options));
+			}
+			if (declarations.Length == 0)
+				compilation = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(
+					$"[assembly: global::System.Reflection.AssemblyVersion(\"{CompiledUnitIdentity.CanonicalVersion}\")]"));
+			// The key gives a unit identity, not trust, so referencing the unsigned runtime is intended and CS8002 is noise.
+			return compilation.WithOptions(compilation.Options.WithCryptoPublicKey(CompiledUnitIdentity.PublicKey).WithPublicSign(true)
+				.WithSpecificDiagnosticOptions(compilation.Options.SpecificDiagnosticOptions.SetItem("CS8002", ReportDiagnostic.Suppress)));
 		}
 
-		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null)
+		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null) =>
+			CreateCompilationUnit(fileName, name, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile);
+
+		private ScriptCompilationResult CreateCompilationUnit(string fileName, string name, ScriptCompilationOutput output, string includeDirOverride, IEnumerable<string> defines, bool allowPackageRestore, bool? sourceIsFile, string outputDirectory, int codePage, string includeFile, bool reuseSource = false, bool lowerAll = false)
 		{
-			var compilation = new ScriptCompilationResult();
+			var compilation = new ScriptCompilationResult { ExportsProject = output == ScriptCompilationOutput.CSharpProject };
 			var errors = compilation.Errors;
 			var isFile = sourceIsFile ?? (fileName.IsNamedPipe() || File.Exists(fileName));
 			var scriptPath = isFile ? Path.GetFullPath(fileName) : "*";
@@ -845,7 +749,7 @@ namespace Keysharp.Compilation
 				var buildName = name ?? (isFile ? Path.GetFileNameWithoutExtension(scriptPath) : "*");
 
 				var mainScriptPath = isFile ? scriptPath : null;
-				var (prog, parseDiags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source, includeDir, mainScriptPath, defines, mainScriptPath, includeFile);
+				var (prog, parseDiags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source, includeDir, mainScriptPath, defines, mainScriptPath, includeFile, captureHashInputs: reuseSource);
 
 				if (parseDiags.Count > 0)
 				{
@@ -855,44 +759,8 @@ namespace Keysharp.Compilation
 				}
 				else
 				{
-					var packagesPrepared = false;
-					var lowerer = new Syntax.Lowerer
-					{
-						InlineReferenceProvider = packages =>
-						{
-							packagesPrepared = true;
-							compilation.Packages = ResolvePackages(packages, errors, scriptPath, allowPackageRestore);
-							compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && packages.Count > 0;
-							return errors.HasErrors ? null : CompilationReferences(includeDir, true, compilation.Packages);
-						}
-					};
-					compilation.Unit = lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory);
-					compilation.Manifest = lowerer.Manifest;
-					compilation.InlineSources = lowerer.InlineSources;
-					compilation.InlineDefines = lowerer.InlineDefines;
-					compilation.RequiredProviders = lowerer.RequiredProviders;
-					compilation.RequiredComponents = lowerer.RequiredComponents;
-					compilation.ErrorStdOut = lowerer.ErrorStdOut;
-					compilation.SourceTexts = lowerer.SourceTexts;
-
-					if (compilation.Unit == null || lowerer.Diagnostics.Count > 0)
-						foreach (var d in lowerer.Diagnostics)
-							_ = errors.Add(ToCompilerError(d, scriptPath));
-
-					// Report syntax errors before a potentially slow package restore.
-					if (!errors.HasErrors && !packagesPrepared)
-					{
-						compilation.Packages = ResolvePackages(lowerer.Packages, errors, scriptPath, allowPackageRestore);
-						compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && lowerer.Packages is { Count: > 0 };
-					}
-
-					// #Warning: same collection, flagged non-fatal so HasErrors stays false and the build proceeds.
-					foreach (var w in lowerer.CompileWarnings)
-					{
-						var warn = ToCompilerError(w, scriptPath);
-						warn.IsWarning = true;
-						_ = errors.Add(warn);
-					}
+					Lower(compilation, scriptPath, includeDir, allowPackageRestore, reuseSource, lowerAll,
+						lowerer => lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory));
 				}
 			}
 			catch (ParseException e)
@@ -900,12 +768,87 @@ namespace Keysharp.Compilation
 				_ = e.Line.TryCoerceInt(out var line);
 				_ = errors.Add(new CompilerError(e.File, line, e.Column, "0", e.Message));
 			}
-			catch (Exception e)
+			catch (Exception e) when (e is not Syntax.SourceReuseMismatchException)
 			{
 				_ = errors.Add(new CompilerError { ErrorText = e.Message + "\n\nStack trace:\n" + e.StackTrace.ToString() });
 			}
 
 			return compilation;
+		}
+
+		/// <summary>
+		/// Lowers a request with a new lowerer and takes what the lowering produced into <paramref name="compilation"/>. A
+		/// diagnostic that names no file is reported against <paramref name="errorFile"/>, or else <paramref name="scriptPath"/>.
+		/// </summary>
+		private static void Lower(ScriptCompilationResult compilation, string scriptPath, string includeDir, bool allowPackageRestore, bool reuseSource,
+			bool lowerAll, Func<Syntax.Lowerer, IReadOnlyDictionary<string, ClassDeclarationSyntax>> build, string errorFile = null)
+		{
+			var errors = compilation.Errors;
+			errorFile ??= scriptPath;
+			var packagesPrepared = false;
+			var lowerer = new Syntax.Lowerer
+			{
+				InlineReferenceProvider = packages =>
+				{
+					packagesPrepared = true;
+					compilation.Packages = ResolvePackages(packages, errors, scriptPath, allowPackageRestore);
+					compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && packages.Count > 0;
+					return errors.HasErrors ? null : CompilationReferences(includeDir, true, compilation.Packages);
+				},
+				ReuseSourceUnits = reuseSource,
+				LowerAllUnits = lowerAll,
+			};
+			compilation.ModuleClasses = build(lowerer);
+			compilation.SourceMetadata = lowerer.SourceMetadata;
+			compilation.ScopeSites = lowerer.ScopeSites;
+			compilation.ScopeAliases = lowerer.ScopeAliases;
+			compilation.WarningScopes = lowerer.WarningScopes;
+			compilation.UnitPlan = lowerer.UnitPlan;
+			compilation.ArtifactCandidates = lowerer.ArtifactCandidates;
+			compilation.SourceReuse = lowerer.SourceReuse;
+			if (compilation.ModuleClasses != null && lowerer.Diagnostics.Count == 0)
+				compilation.DescribeModules = lowerer.DescribeBoundModules;
+
+			compilation.Manifest = lowerer.Manifest;
+			if (compilation.ModuleClasses != null)
+			{
+				compilation.Application = lowerer.Application;
+				compilation.ApplicationAttributes = [.. lowerer.ApplicationAttributes()];
+			}
+			compilation.InlineSources = lowerer.InlineSources;
+			compilation.InlineDefines = lowerer.InlineDefines;
+			compilation.RequiredProviders = lowerer.RequiredProviders;
+			compilation.RequiredComponents = lowerer.RequiredComponents;
+			compilation.ErrorStdOut = lowerer.ErrorStdOut;
+
+			if (compilation.ModuleClasses == null || lowerer.Diagnostics.Count > 0)
+				foreach (var d in lowerer.Diagnostics)
+					_ = errors.Add(ToCompilerError(d, errorFile));
+
+			// Report syntax errors before a potentially slow package restore.
+			if (!errors.HasErrors && !packagesPrepared)
+			{
+				compilation.Packages = ResolvePackages(lowerer.Packages, errors, scriptPath, allowPackageRestore);
+				compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && lowerer.Packages is { Count: > 0 };
+			}
+
+			// A selected artifact's pinned packages belong to the application importing it, which deploys and loads them.
+			if (!errors.HasErrors && compilation.Application != null)
+				foreach (var (artifact, packages) in lowerer.SealedPackages)
+				{
+					compilation.Packages ??= new PackageManifest();
+					if (compilation.Packages.Join(packages, Path.GetDirectoryName(artifact)) is { } conflict)
+						_ = errors.Add(new CompilerError(scriptPath, 0, 0, "0", $"#Import: compiled module '{Path.GetFileName(artifact)}' was built with {conflict}."));
+					compilation.Application = compilation.Application with { LoadPackages = true };
+				}
+
+			// #Warning: same collection, flagged non-fatal so HasErrors stays false and the build proceeds.
+			foreach (var w in lowerer.CompileWarnings)
+			{
+				var warn = ToCompilerError(w, errorFile);
+				warn.IsWarning = true;
+				_ = errors.Add(warn);
+			}
 		}
 
 		// New-pipeline diagnostics are "line:col: message" strings (lex + parse + lowering). Tokens that originate in a
@@ -925,26 +868,56 @@ namespace Keysharp.Compilation
 
 		// `defines` are the preprocessor symbols for THIS compilation — from `--define:NAME`, or from a caller such as
 		// Ks.RunScript. They are per-compilation rather than ambient so a nested compile can choose its own.
-		public (byte[] Bytes, string Text, ScriptCompilationResult Compilation) CompileCodeToByteArray(string fileName, string nameNoExt, string exeDir = null, bool minimalexeout = false, bool emitCode = false, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, bool allowPackageRestore = true, IEnumerable<string> includeComponents = null, string includeDirOverride = null, IEnumerable<string> excludeComponents = null, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null)
+		public (byte[] Bytes, string Text, ScriptCompilationResult Compilation) CompileCodeToByteArray(string fileName, string nameNoExt, string exeDir = null, bool emitCode = false, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, bool allowPackageRestore = true, IEnumerable<string> includeComponents = null, string includeDirOverride = null, IEnumerable<string> excludeComponents = null, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null, bool reuseUnchanged = false, bool emitArtifact = true, bool reportUnitReuse = false, List<Diagnostic> diagnosticSink = null, bool reuseSource = true)
 		{
 			var asm = Assembly.GetExecutingAssembly();
 			exeDir ??= Path.GetFullPath(Path.GetDirectoryName(asm.Location.IsNullOrEmpty() ? Environment.ProcessPath : asm.Location));
 			var writesArtifact = output != ScriptCompilationOutput.InMemory;
-			var compilation = CreateCompilationUnitFromFile(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile);
-			if (includeComponents != null)
-				compilation.RequiredComponents = compilation.RequiredComponents.Concat(includeComponents)
-					.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-			if (excludeComponents != null)
-				compilation.RequiredComponents = compilation.RequiredComponents.Except(excludeComponents, StringComparer.OrdinalIgnoreCase).ToArray();
-			var unit = compilation.Unit;
+			// The request again, lowering every unit and recording them anew: where a reused unit's record cannot tell this
+			// request apart.
+			(byte[] Bytes, string Text, ScriptCompilationResult Compilation) Lowered(string reason = null)
+			{
+				if (reason != null && reportUnitReuse)
+					Console.Error.WriteLine("Keysharp source reuse: lowering all units: " + reason);
+				return CompileCodeToByteArray(fileName, nameNoExt, exeDir,
+					emitCode, output, defines, allowPackageRestore, includeComponents, includeDirOverride, excludeComponents, sourceIsFile, outputDirectory,
+					codePage, includeFile, reuseUnchanged, emitArtifact, reportUnitReuse, diagnosticSink, reuseSource: false);
+			}
+			ScriptCompilationResult compilation;
+			try
+			{
+				compilation = CreateCompilationUnit(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory,
+					codePage, includeFile, reuseUnchanged && !emitCode, lowerAll: !reuseSource);
+			}
+			catch (Syntax.SourceReuseMismatchException mismatch) when (reuseSource)
+			{
+				return Lowered(mismatch.Message);
+			}
+
+			return BuildLowered(compilation, nameNoExt, exeDir, emitCode, defines, includeComponents, excludeComponents,
+				reuseUnchanged, emitArtifact, reportUnitReuse, diagnosticSink, writesArtifact, reuseSource ? Lowered : null);
+		}
+
+		/// <summary>
+		/// Emits a lowered request's unit graph and, when <paramref name="emitArtifact"/> is set, the artifact around it.
+		/// <paramref name="lowered"/> compiles the request again lowering every unit, given why a reused unit turned out not to
+		/// match, or is null when no unit can be reused.
+		/// </summary>
+		private (byte[] Bytes, string Text, ScriptCompilationResult Compilation) BuildLowered(ScriptCompilationResult compilation, string nameNoExt,
+			string exeDir, bool emitCode, IEnumerable<string> defines, IEnumerable<string> includeComponents,
+			IEnumerable<string> excludeComponents, bool reuseUnchanged, bool emitArtifact, bool reportUnitReuse, List<Diagnostic> diagnosticSink,
+			bool writesArtifact, Func<string, (byte[] Bytes, string Text, ScriptCompilationResult Compilation)> lowered)
+		{
 			var errs = compilation.Errors;
 			var assemblyName = compilation.Manifest?.Name ?? nameNoExt ?? "*";
 			// Let each host route warnings to its own output surface.
 			if (errs.HasWarnings)
 				compilation.AppendWarnings(GetCompilerErrors(errs).Item2);
 
-			if (errs.HasErrors || unit == null)
+			if (errs.HasErrors || compilation.ModuleClasses == null)
 			{
+				compilation.DescribeModules = null;
+				compilation.SourceReuse = null;
 				var (errors, warnings) = GetCompilerErrors(errs);
 
 				var sb = new StringBuilder(1024);
@@ -959,65 +932,78 @@ namespace Keysharp.Compilation
 				return (null, sb.ToString(), compilation);
 			}
 
-			// PrettyPrinter.Print walks the whole syntax tree and is comparatively expensive, so only
-			// generate the C# source when a caller actually wants it (emitCode, e.g. --transpile). Debug test runs also
-			// validate PrettyPrinter against Roslyn's own normalizer, which walks the tree twice more: seconds on a large script.
-#if DEBUG
-			if (Script.IsTestHost)
-			{
-				var normalized = unit.NormalizeWhitespace("\t", Environment.NewLine).ToString();
-
-				if (PrettyPrinter.Print(unit, exact: true) != normalized)
-					throw new Exception("Code formatting mismatch");
-			}
-#endif
-
-			if (emitCode)
-				compilation.GeneratedCode = PrettyPrinter.Print(unit);
-
-			var (results, ms, compileexc) = Compile(compilation, assemblyName, exeDir, minimalexeout, win32Resources: writesArtifact);
-
 			try
 			{
-				if (results == null)
-				{
-					return (null, $"Error compiling C# code to executable: {(compileexc != null ? compileexc.Message : string.Empty)}", compilation);
-				}
-				else if (results.Success)
-				{
-					if (compilation.InlineSources.Count != 0)
-					{
-						var inlinePaths = compilation.InlineSources.Select((source, index) => InlineTreePath(compilation, source, index))
-										 .ToHashSet(StringComparer.Ordinal);
-						var userWarnings = results.Diagnostics.Where(d =>
-											   d.Severity == DiagnosticSeverity.Warning
-											   && inlinePaths.Contains(d.Location.SourceTree?.FilePath ?? ""))
-										   .ToImmutableArray();
+				SnapshotInputs(compilation, exeDir);
+			}
+			catch (Exception exception)
+			{
+				compilation.DescribeModules = null;
+				compilation.SourceReuse = null;
+				return (null, "Preparing compilation inputs failed: " + exception.Message, compilation);
+			}
 
-						if (userWarnings.Length != 0)
-						{
-							// HandleCompilerErrors intentionally returns no text for warning-only results.
-							var sbw = new StringBuilder();
-							_ = sbw.AppendLine("The following warnings occurred:");
-
-							foreach (var d in userWarnings)
-								_ = sbw.AppendLine($"\t{FormatDiagnostic(d, assemblyName)}");
-
-							compilation.AppendWarnings(sbw.ToString());
-						}
-					}
-
-					return (ms.ToArray(), compilation.GeneratedCode, compilation);
-				}
-				else
-				{
-					return (null, HandleCompilerErrors(results.Diagnostics, assemblyName, "Compiling C# code to executable", compileexc != null ? compileexc.Message : string.Empty), compilation);
-				}
+			compilation.DiagnosticSink = diagnosticSink;
+			var reusedSourceUnits = false;
+			try
+			{
+				var scope = new UnitEmissionScope(reuseUnchanged && !emitCode, reportUnitReuse);
+				foreach (var candidate in compilation.ArtifactCandidates)
+					scope.OfferArtifact(candidate);
+				if (BuildUnitGraph(compilation, exeDir, defines, assemblyName, scope, emitCode) is { } failure)
+					return (null, failure, compilation);
+				reusedSourceUnits = compilation.SourceReuse?.Reused.Count > 0;
+				// PrettyPrinter.Print walks a whole syntax tree and is comparatively expensive, so the C# is printed only when a
+				// caller wants it (emitCode, e.g. --transpile). Debug test runs also validate PrettyPrinter against Roslyn's own
+				// normalizer, which walks each unit's tree twice more: seconds on a large script.
+#if DEBUG
+				if (Script.IsTestHost)
+					foreach (var tree in compilation.UnitTrees.Where(tree => tree != null))
+						if (PrettyPrinter.Print(tree.Value, exact: true) != tree.Value.NormalizeWhitespace("\t", Environment.NewLine).ToString())
+							throw new Exception("Code formatting mismatch");
+#endif
+				// The application deploys what any unit of its graph needs, a selected artifact's included, then the caller's policy.
+				var units = compilation.CompiledGraph.Units;
+				compilation.RequiredProviders = [.. compilation.RequiredProviders.Concat(units.SelectMany(unit => unit.Descriptor.RequiredProviders))
+					.Distinct(StringComparer.OrdinalIgnoreCase)];
+				compilation.RequiredComponents = [.. compilation.RequiredComponents.Concat(units.SelectMany(unit => unit.Descriptor.RequiredComponents))
+					.Concat(includeComponents ?? []).Except(excludeComponents ?? [], StringComparer.OrdinalIgnoreCase).Distinct(StringComparer.OrdinalIgnoreCase)];
+				if (reportUnitReuse)
+					compilation.UnitReuseReport = UnitReuseReport.Create(compilation.CompiledGraph, scope.Images, compilation.SourceReuse?.ReusedInstances);
+			}
+			catch (Syntax.SourceReuseMismatchException mismatch) when (lowered != null)
+			{
+				return lowered(mismatch.Message);
+			}
+			catch (UnitEmitException failure)
+			{
+				return (null, failure.Message, compilation);
+			}
+			catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException or ArgumentException)
+			{
+				return (null, $"Error compiling C# code to executable: {exception.Message}", compilation);
 			}
 			finally
 			{
-				ms?.Dispose();
+				compilation.DescribeModules = null;
+				// Site conversion delegates capture the lowerer; only the graph and reuse report survive this request.
+				compilation.SourceReuse = null;
 			}
+
+			if (compilation.InlineWarnings is { Length: > 0 } inlineWarnings)
+			{
+				// HandleCompilerErrors intentionally returns no text for warning-only results.
+				var sbw = new StringBuilder();
+				_ = sbw.AppendLine("The following warnings occurred:");
+				foreach (var d in inlineWarnings)
+					_ = sbw.AppendLine($"\t{FormatDiagnostic(d, assemblyName)}");
+				compilation.AppendWarnings(sbw.ToString());
+			}
+
+			if (VerifySourceReuse && reusedSourceUnits && lowered != null)
+				CompareWithLowered(compilation, lowered(null));
+			return (emitArtifact ? BuildArtifact(compilation, assemblyName, exeDir, writesArtifact) : compilation.CompiledGraph.EntryUnit.CodeImage,
+				compilation.GeneratedCode, compilation);
 		}
 
 		internal object EvaluateCode(string code)

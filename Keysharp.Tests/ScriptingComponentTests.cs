@@ -9,17 +9,14 @@ public class ScriptingComponentTests : TestRunner
 	[TearDown]
 	public void ClearComponents() => ScriptingComponentRegistry.ResetForTests();
 
-	private const string embeddedCompilerSource = "#NoTrayIcon\n#ErrorStdOut\n#import \"Ks\" { IsComponentAvailable, RunScript }\nif IsComponentAvailable(\"compiler\")\n\tRunScript(\"x := 1\")\n";
-	private const string leanBody = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nFileAppend('lean-pass', '*')\nExitApp(0)\n";
+	private const string leanBody = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nFileAppend(RegExReplace('lean-fail', 'fail', 'pass') '|' A_ScriptFullPath '|' A_ScriptDir, '*')\nExitApp(0)\n";
 	private readonly string sharedRoot = Path.Combine(Path.GetTempPath(), "ks-component-shared-" + Guid.NewGuid().ToString("N"));
-	private readonly Lazy<IScriptCompilationResult> embeddedCompilerBuild;
 	private readonly Lazy<string> leanExecutable;
 	private readonly Lazy<(string Target, string HostRoot)> cksTarget;
 
 	// Artifacts that several tests only read are built on first use, so a filtered run pays only for what it needs.
 	public ScriptingComponentTests()
 	{
-		embeddedCompilerBuild = new(() => CompileEmbeddedCompiler("embedded-compiler"));
 		leanExecutable = new(BuildLeanExecutable);
 		cksTarget = new(BuildCksTarget);
 	}
@@ -220,7 +217,7 @@ public class ScriptingComponentTests : TestRunner
 		Assert.That(s.AccessorData.guiTheme, Is.EqualTo(hostTheme));
 	}
 
-	// Keyview's full view shows the code as compiled, while the readable lowering, which --transpile prints, leaves the
+	// Keyview's full view shows the code as compiled, while its readable view leaves the
 	// location stamps and global:: roots out and stays parseable as C#: names that are C# keywords end up inside
 	// generated identifiers (a nested function's FN_add_1, a label's KS_lbl_fixed), where '@' is not allowed.
 	[Test]
@@ -246,6 +243,45 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	[Test]
+	public void GeneratedCodeAcrossUnits()
+	{
+		var root = NewComponentRoot();
+		Directory.CreateDirectory(root);
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "Library.ahk"), "#ErrorStdOut\n#Warn All, StdOut\nWork() => 42\n");
+			var result = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				SourceText = "#ErrorStdOut\n#Warn All, StdOut\n#Import \"Library.ahk\" as Library\nValue := Library.Work()\n",
+				CompilationName = "generated-code-units",
+				IncludeDirectory = root,
+				Output = ScriptCompilationOutput.InMemory,
+				EmitGeneratedCode = true,
+			});
+
+			Assert.IsTrue(result.Success, result.ErrorText);
+			var header = @"(?m)^// Unit [0-9]+:.*\r?$";
+			var readableHeaders = System.Text.RegularExpressions.Regex.Matches(result.GeneratedCode, header).Select(match => match.Value).ToArray();
+			var exactHeaders = System.Text.RegularExpressions.Regex.Matches(result.CompiledCode, header).Select(match => match.Value).ToArray();
+			Assert.That(readableHeaders, Has.Length.EqualTo(2));
+			Assert.That(exactHeaders, Is.EqualTo(readableHeaders));
+
+			foreach (var code in new[] { result.GeneratedCode, result.CompiledCode })
+			{
+				Assert.That(code, Does.Contain("extern alias KSDep0;").And.Contain("KSDep0::"));
+				foreach (var unit in System.Text.RegularExpressions.Regex.Split(code, header).Where(unit => !string.IsNullOrWhiteSpace(unit)))
+				{
+					var errors = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(unit).GetDiagnostics()
+						.Where(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToArray();
+					Assert.That(errors, Is.Empty, string.Join("\n", errors.Select(error => error.ToString())));
+				}
+			}
+			Assert.That(result.GeneratedCode, Does.Not.Contain("global::"));
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
+	[Test]
 	public void NativeConstructors()
 	{
 		var result = new CompilerComponent().Compile(new ScriptCompileRequest
@@ -255,7 +291,7 @@ public class ScriptingComponentTests : TestRunner
 			Output = ScriptCompilationOutput.InMemory,
 		});
 		Assert.IsTrue(result.Success, result.ErrorText);
-		var types = Assembly.Load(result.AssemblyBytes).GetTypes();
+		var types = CompiledUnitLoader.Load(result.CompiledGraph, isCompiled: false).GetTypes();
 		var classes = types.Where(type => typeof(Keysharp.Builtins.Buffer).IsAssignableFrom(type) || typeof(Struct).IsAssignableFrom(type)).ToArray();
 		Assert.That(classes, Has.Length.EqualTo(3));
 		var callbacks = 0;
@@ -311,8 +347,24 @@ public class ScriptingComponentTests : TestRunner
 				Output = ScriptCompilationOutput.Executable,
 			});
 			Assert.IsTrue(result.Success, result.ErrorText);
-			Assert.IsNull(compiler.DeploySupportFiles(result, root));
-			Assert.IsTrue(File.Exists(Path.Combine(root, "Keysharp.Core.dll")));
+			// The runtime's files are deployed whatever the working directory holds, such as a checkout with a stray
+			// Keysharp.Core.dll that a launcher is started from.
+			var workingDirectory = Path.Combine(root, "working");
+			var output = Path.Combine(root, "output");
+			_ = Directory.CreateDirectory(workingDirectory);
+			File.WriteAllText(Path.Combine(workingDirectory, "Keysharp.Core.dll"), "decoy");
+			var previous = Environment.CurrentDirectory;
+			try
+			{
+				Environment.CurrentDirectory = workingDirectory;
+				Assert.IsNull(CompiledScriptDeployment.Copy(() => result.SupportFiles, output));
+			}
+			finally { Environment.CurrentDirectory = previous; }
+			Assert.That(File.ReadAllBytes(Path.Combine(output, "Keysharp.Core.dll")),
+				Is.EqualTo(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Keysharp.Core.dll"))));
+			Assert.That(Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+				.Where(file => !file.StartsWith(output + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToArray(), Has.Length.EqualTo(1),
+				"nothing is written outside the destination");
 		}
 		finally
 		{
@@ -359,7 +411,7 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(Path.Combine(malformed, "component.json"),
 				// Declares the parser's full capability set on purpose: anything else is rejected as an
 				// incomplete descriptor, and this fixture is meant to fail on its missing assembly instead.
-				"{\"schemaVersion\":1,\"contractVersion\":1,\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}");
+				"{\"schemaVersion\":1,\"contractVersion\":3,\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}");
 			ScriptingComponentRegistry.SetSearchRootsForTests(root);
 			Assert.That(ScriptingComponentRegistry.IsAvailable(ScriptingCapability.SyntaxValidation), Is.False);
 			Assert.That(ScriptingComponentRegistry.TryGetSyntaxValidator(out _, out failure), Is.False);
@@ -394,7 +446,7 @@ public class ScriptingComponentTests : TestRunner
 			CopyComponentPayload(root, "parser");
 			var descriptorPath = Path.Combine(ComponentDirectory(root, "parser"), "component.json");
 			File.WriteAllText(descriptorPath, File.ReadAllText(descriptorPath)
-				.Replace("\"contractVersion\":1", "\"contractVersion\":2", StringComparison.Ordinal));
+				.Replace("\"contractVersion\":3", "\"contractVersion\":4", StringComparison.Ordinal));
 			ScriptingComponentRegistry.SetSearchRootsForTests(root);
 			Assert.That(ScriptingComponentRegistry.IsAvailable(ScriptingCapability.SyntaxValidation), Is.False);
 			Assert.That(ScriptingComponentRegistry.TryGetSyntaxValidator(out _, out var failure), Is.False);
@@ -421,7 +473,7 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(Path.Combine(broken, "component.json"),
 				// Declares the parser's full capability set on purpose: anything else is rejected as an
 				// incomplete descriptor, and this fixture is meant to fail on its missing assembly instead.
-				"{\"schemaVersion\":1,\"contractVersion\":1,\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}");
+				"{\"schemaVersion\":1,\"contractVersion\":3,\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}");
 			CopyComponentPayload(validRoot, "parser");
 			var canonical = ComponentDirectory(validRoot, "parser");
 			var ignored = ComponentDirectory(validRoot, "unrelated");
@@ -476,7 +528,7 @@ public class ScriptingComponentTests : TestRunner
 		var syntax = Runner.Parse(["--validate-syntax", script]);
 		Assert.IsTrue(syntax.SyntaxOnly);
 
-		var policy = Runner.Parse(["--compile", "asm", "--with-parser", "--without-compiler", script]);
+		var policy = Runner.Parse(["--compile", "--with-parser", "--without-compiler", script]);
 		Assert.That(policy.IncludeComponents, Has.Member("parser"));
 		Assert.That(policy.ExcludeComponents, Has.Member("compiler"));
 
@@ -510,7 +562,7 @@ public class ScriptingComponentTests : TestRunner
 			});
 			Assert.IsTrue(automatic.Success, automatic.ErrorText);
 			Assert.That(automatic.RequiredComponents, Has.Member("compiler"), automatic.GeneratedCode);
-			Assert.IsNull(compiler.DeploySupportFiles(automatic, automaticRoot));
+			Assert.IsNull(CompiledScriptDeployment.Copy(() => automatic.SupportFiles, automaticRoot));
 			Assert.IsTrue(File.Exists(Path.Combine(automaticRoot, "components", "scripting", "compiler", "Microsoft.CodeAnalysis.CSharp.dll")));
 			ScriptingComponentRegistry.ResetForTests();
 			ScriptingComponentRegistry.AddSearchRoot(automaticRoot);
@@ -527,7 +579,7 @@ public class ScriptingComponentTests : TestRunner
 			});
 			Assert.IsTrue(parserOnly.Success, parserOnly.ErrorText);
 			Assert.That(parserOnly.RequiredComponents, Is.EquivalentTo(new[] { "parser" }));
-			Assert.IsNull(compiler.DeploySupportFiles(parserOnly, parserRoot));
+			Assert.IsNull(CompiledScriptDeployment.Copy(() => parserOnly.SupportFiles, parserRoot));
 			Assert.IsTrue(File.Exists(Path.Combine(parserRoot, "components", "scripting", "parser", "Keysharp.Components.Scripting.Parser.dll")));
 			Assert.That(Directory.GetFiles(parserRoot, "Microsoft.CodeAnalysis*.dll", SearchOption.AllDirectories).Any(), Is.False);
 			ScriptingComponentRegistry.ResetForTests();
@@ -576,60 +628,369 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	[Test]
-	public void EmbeddedCompiler()
+	public void UnchangedSourceReuse()
 	{
-		var extractedRoot = default(string);
-		var extractedRootExisted = false;
-		var staleRoot = default(string);
+		var root = NewComponentRoot();
+		_ = Directory.CreateDirectory(root);
+		var main = Path.Combine(root, "main.ahk");
+		var library = Path.Combine(root, "library.ahk");
+		var optional = Path.Combine(root, "optional.ahk");
+		var module = Path.Combine(root, "Shapes.ahk");
+		var compiler = new CompilerComponent();
+		Keysharp.Compilation.UnitCodeCache.Clear();
+
 		try
 		{
-			var result = embeddedCompilerBuild.Value;
-			Assert.IsTrue(result.Success, result.ErrorText);
-			var assembly = Assembly.Load(result.AssemblyBytes);
-			Assert.IsTrue(CompiledScriptingComponentManifest.HasCapability(assembly, ScriptingCapability.Compilation));
-			Assert.That(assembly.GetManifestResourceNames().Any(name =>
-				name.Equals("Deps.Keysharp.Components.Scripting.Compiler.dll", StringComparison.OrdinalIgnoreCase)
-				|| name.Equals("Deps.Keysharp.Components.Scripting.Parser.dll", StringComparison.OrdinalIgnoreCase)
-				|| name.StartsWith("Deps.Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase)),
-				Is.False,
-				"optional implementation assemblies must be component assets, not unconditional runtime dependencies");
+			IScriptCompilationResult Result(string script, bool reuse = true, params string[] defines)
+			{
+				var result = compiler.Compile(new ScriptCompileRequest
+				{
+					ScriptPath = script,
+					CompilationName = "unchanged-source",
+					Output = ScriptCompilationOutput.InMemory,
+					Defines = defines,
+					ReuseUnchangedUnits = reuse,
+				});
+				Assert.IsTrue(result.Success, result.ErrorText);
+				return result;
+			}
 
-			extractedRoot = CompiledScriptingComponentManifest.GetCacheDirectory(assembly, ScriptingCapability.Compilation);
-			extractedRootExisted = Directory.Exists(extractedRoot);
-			staleRoot = Path.Combine(Path.GetDirectoryName(extractedRoot), "stale-test-" + Guid.NewGuid().ToString("N"));
-			_ = Directory.CreateDirectory(staleRoot);
-			Directory.SetLastWriteTimeUtc(staleRoot, DateTime.UtcNow.AddDays(-31));
-			ScriptingComponentRegistry.ResetForTests();
-			Assert.IsTrue(CompiledScriptingComponentManifest.TryPrepare(assembly, ScriptingCapability.Compilation, out var failure), failure);
-			Assert.IsTrue(ScriptingComponentRegistry.TryGetCompiler(out var compiler, out failure), failure);
-			Assert.That(compiler.Id, Is.EqualTo(ScriptingComponentIds.Compiler));
-			Assert.That(Directory.Exists(staleRoot), Is.False, "stale component cache generations should be pruned");
+			static byte[] Image(IScriptCompilationResult result) => result.CompiledGraph.EntryUnit.CodeImage;
+			byte[] Compile(bool reuse = true, params string[] defines) => Image(Result(main, reuse, defines));
+
+			File.WriteAllText(main, "#Warning unchanged-source-warning\n#Include \"library.ahk\"\n#Include *i optional.ahk\n#Import \"Shapes\" { Area }\n#import \"Ks\" { CompileScript }\nvalue := Twice(Area(2))\n");
+			File.WriteAllText(library, "Twice(x) => x * 2\n");
+			File.WriteAllText(module, "Area(side) => side * side\n");
+
+			var compiled = Result(main);
+			var first = Image(compiled);
+			var again = Result(main);
+			Assert.That(Image(again), Is.SameAs(first));
+			Assert.That(compiled.WarningText, Does.Contain("unchanged-source-warning"));
+			Assert.That(again.WarningText, Is.EqualTo(compiled.WarningText));
+			Assert.That(again.RequiredComponents, Is.EquivalentTo(compiled.RequiredComponents));
+			Assert.That(compiled.RequiredComponents, Is.Not.Empty);
+
+			// What is handed back is what compiling again produces.
+			var compiledAgain = Compile(reuse: false);
+			Assert.That(compiledAgain, Is.Not.SameAs(first));
+			Assert.That(compiledAgain, Is.EqualTo(first));
+
+			Assert.That(Compile(true, "EXTRA"), Is.Not.SameAs(first));
+
+			File.WriteAllText(library, "Twice(x) => x + x\n");
+			Assert.That(Compile(), Is.Not.EqualTo(first));
+			File.WriteAllText(library, "Twice(x) => x * 2\n");
+			Assert.That(Compile(), Is.SameAs(first));
+
+			// An implementation edit to an import changes that unit, not its importer's code.
+			File.WriteAllText(module, "Area(side) => side * side * 1\n");
+			var edited = Result(main);
+			Assert.That(Image(edited), Is.SameAs(first));
+			Assert.That(edited.CompiledGraph.Units.Select(unit => unit.Descriptor.CodeId), Is.Not.EquivalentTo(compiled.CompiledGraph.Units.Select(unit => unit.Descriptor.CodeId)));
+			File.WriteAllText(module, "Area(side) => side * side\n");
+			Assert.That(Compile(), Is.SameAs(first));
+
+			// A file that starts to exist changes the program though no file read before has changed.
+			File.WriteAllText(optional, "extra := 1\n");
+			Assert.That(Compile(), Is.Not.EqualTo(first));
+			File.Delete(optional);
+			Assert.That(Compile(), Is.SameAs(first));
+
+			// A directory that starts to exist moves a later #Include though the same files are read with the same text.
+			var nested = Path.Combine(root, "nested");
+			_ = Directory.CreateDirectory(nested);
+			var ordered = Path.Combine(nested, "ordered.ahk");
+			File.WriteAllText(Path.Combine(nested, "part.ahk"), "order .= \"part\"\n");
+			File.WriteAllText(ordered, "order := \"\"\n#Include *i redirect\n#Include *i ..\\part.ahk\norder .= \"main\"\n#Include *i %A_ScriptDir%\\part.ahk\n");
+			var partLast = Image(Result(ordered));
+			Assert.That(Image(Result(ordered)), Is.SameAs(partLast));
+			_ = Directory.CreateDirectory(Path.Combine(nested, "redirect"));
+			Assert.That(Image(Result(ordered)), Is.Not.EqualTo(partLast));
+
+			// These inputs remain supported when their metadata comes from outside the script body.
+			foreach (var uncovered in new[]
+			{
+				"#CSharp\npublic static object One() => 1L;\n#EndCSharp\nvalue := One()\n",
+				"#App { Files: [\"library.ahk\"] }\nvalue := 1\n",
+				"#DllLoad \"*i %A_MyDocuments%\\unchanged-source-missing.dll\"\nvalue := 1\n",
+			})
+			{
+				File.WriteAllText(main, uncovered);
+				_ = Compile();
+				CompiledUnitFormat.Validate(Result(main).CompiledGraph);
+			}
+
+			// A path built from the script's own location is covered.
+			File.WriteAllText(main, "#DllLoad \"*i %A_ScriptDir%\\unchanged-source-missing.dll\"\nvalue := 1\n");
+			var local = Compile();
+			Assert.That(Compile(), Is.SameAs(local));
 		}
 		finally
 		{
-			try
-			{ if (staleRoot != null) Directory.Delete(staleRoot, true); }
-			catch { }
+			Keysharp.Compilation.UnitCodeCache.Clear();
 
 			try
-			{ if (!extractedRootExisted && extractedRoot != null) Directory.Delete(extractedRoot, true); }
+			{ Directory.Delete(root, true); }
 			catch { }
 		}
 	}
 
 	[Test]
-	public void ContentAddressedCache()
+	public void CodeImageIgnoresSourceCoordinates()
 	{
-		var first = embeddedCompilerBuild.Value;
-		var second = CompileEmbeddedCompiler("content-cache-b");
-		Assert.IsTrue(first.Success, first.ErrorText);
-		Assert.IsTrue(second.Success, second.ErrorText);
-		var firstAssembly = Assembly.Load(first.AssemblyBytes);
-		var secondAssembly = Assembly.Load(second.AssemblyBytes);
-		Assert.That(secondAssembly.ManifestModule.ModuleVersionId, Is.Not.EqualTo(firstAssembly.ManifestModule.ModuleVersionId));
-		Assert.That(
-			CompiledScriptingComponentManifest.GetCacheDirectory(secondAssembly, ScriptingCapability.Compilation),
-			Is.EqualTo(CompiledScriptingComponentManifest.GetCacheDirectory(firstAssembly, ScriptingCapability.Compilation)));
+		var root = NewComponentRoot();
+		var original = Path.Combine(root, "original");
+		var moved = Path.Combine(root, "moved");
+		Directory.CreateDirectory(original);
+		Directory.CreateDirectory(moved);
+		const string main = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warning unit-compile-warning\n#Include helper.ahk\ntry Fail()\ncatch as problem {\nFileAppend(\"ROOT=\" A_ScriptFullPath \"|LINE=\" A_LineNumber \"|HELPER=\" HelperFile() \"|ERRORFILE=\" problem.File \"|ERRORLINE=\" problem.Line \"|STACK=\" problem.Stack, \"*\")\n}\n";
+		const string helper = "NeverCalled() => UnitUnsetMarker\nHelperFile() => A_LineFile\nFail() {\nthrow Error(\"unit-location\")\n}\n";
+		const string prefix = "; harmless source metadata change\n\n";
+		var compiler = new CompilerComponent();
+		try
+		{
+			IScriptCompilationResult Compile(string directory, string padding)
+			{
+				File.WriteAllText(Path.Combine(directory, "main.ahk"), padding + main);
+				File.WriteAllText(Path.Combine(directory, "helper.ahk"), padding + helper);
+				var result = compiler.Compile(new ScriptCompileRequest
+				{
+					ScriptPath = Path.Combine(directory, "main.ahk"),
+					CompilationName = "source-metadata",
+					Output = ScriptCompilationOutput.InMemory,
+					ReuseUnchangedUnits = true,
+				});
+				Assert.That(result.Success, Is.True, result.ErrorText);
+				Assert.That(result.CompiledGraph, Is.Not.Null);
+				return result;
+			}
+
+			var before = Compile(original, "");
+			var after = Compile(moved, prefix);
+			Assert.That(after.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(before.CompiledGraph.EntryUnit.CodeImage));
+			Assert.That(after.CompiledGraph.EntryUnit.Descriptor.CodeId, Is.EqualTo(before.CompiledGraph.EntryUnit.Descriptor.CodeId));
+			Assert.That(after.WarningText, Does.Contain("6:1: unit-compile-warning"));
+			Assert.That(before.WarningText, Does.Contain("4:1: unit-compile-warning"));
+			Assert.That(after.CompiledGraph.EntryInstance.Source.Files.Select(file => file.Name), Does.Contain(Path.Combine(moved, "helper.ahk")));
+
+			string Execute(CompiledUnitGraph graph)
+			{
+				var assembly = CompiledUnitLoader.Load(graph, isCompiled: false);
+				using var output = new StringWriter();
+				var previous = Console.Out;
+				try
+				{
+					Console.SetOut(output);
+					InvokeCompiledScript(() =>
+					{
+#if WINDOWS
+						var status = StaTask.RunSync(() => CompiledUnitLoader.Execute(assembly, System.Array.Empty<string>()));
+#else
+						var status = CompiledUnitLoader.Execute(assembly, System.Array.Empty<string>());
+#endif
+						Assert.That(status, Is.EqualTo(0), output.ToString());
+					});
+					return output.ToString();
+				}
+				finally { Console.SetOut(previous); }
+			}
+
+			var firstOutput = Execute(before.CompiledGraph);
+			var nextOutput = Execute(after.CompiledGraph);
+			Assert.That(firstOutput, Does.Contain("ROOT=" + Path.Combine(original, "main.ahk")));
+			Assert.That(firstOutput, Does.Contain("|LINE=8|"));
+			Assert.That(firstOutput, Does.Contain("|ERRORLINE=4|"));
+			Assert.That(nextOutput, Does.Contain("ROOT=" + Path.Combine(moved, "main.ahk")));
+			Assert.That(nextOutput, Does.Contain("|LINE=10|"));
+			Assert.That(nextOutput, Does.Contain("|HELPER=" + Path.Combine(moved, "helper.ahk")));
+			Assert.That(nextOutput, Does.Contain("|ERRORFILE=" + Path.Combine(moved, "helper.ahk")));
+			Assert.That(nextOutput, Does.Contain("|ERRORLINE=6|"));
+			Assert.That(nextOutput, Does.Contain("(3) : ==> Warning:"));
+			Assert.That(nextOutput, Does.Contain("throw Error(\"unit-location\")"));
+			Assert.That(nextOutput, Does.Not.Contain(original));
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
+	// The entry instance's one #DllLoad as the runtime runs it, found by the location its code passes.
+	private static SourceDllLoad EntryDllLoad(CompiledUnitGraph graph, Type program)
+	{
+		var units = CompiledUnitLoader.ForProgram(program);
+		return units.GetDllLoad(units.GetSiteBase(program) + graph.EntryInstance.Source.DllLoads.Single().Site);
+	}
+
+	[Test]
+	public void CodeImageKeepsDllExpansionInMetadata()
+	{
+		var oldComSpec = Environment.GetEnvironmentVariable("COMSPEC");
+		var compiler = new CompilerComponent();
+		try
+		{
+			IScriptCompilationResult Compile(string library)
+			{
+				Environment.SetEnvironmentVariable("COMSPEC", library);
+				var result = compiler.Compile(new ScriptCompileRequest
+				{
+					SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#DllLoad \"*i %A_ComSpec%\"\nx := 1\n",
+					CompilationName = "unit-dll-input",
+					Output = ScriptCompilationOutput.InMemory,
+					ReuseUnchangedUnits = true,
+				});
+				Assert.That(result.Success, Is.True, result.ErrorText);
+				return result;
+			}
+
+			var firstPath = Path.Combine(Path.GetTempPath(), "unit-first-missing.dll");
+			var nextPath = Path.Combine(Path.GetTempPath(), "unit-next-missing.dll");
+			var first = Compile(firstPath).CompiledGraph;
+			var firstAssembly = CompiledUnitLoader.Load(first, isCompiled: false);
+			var firstProgram = firstAssembly.GetType(first.EntryUnit.Descriptor.ProgramTypeName);
+			var firstSnapshot = EntryDllLoad(first, firstProgram);
+			var next = Compile(nextPath).CompiledGraph;
+			var nextAssembly = CompiledUnitLoader.Load(next, isCompiled: false);
+			var nextProgram = nextAssembly.GetType(next.EntryUnit.Descriptor.ProgramTypeName);
+			var nextSnapshot = EntryDllLoad(next, nextProgram);
+			Assert.That(next.EntryUnit.CodeImage, Is.EqualTo(first.EntryUnit.CodeImage));
+			Assert.That(next.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.EntryUnit.Descriptor.CodeId));
+			Assert.That(first.EntryInstance.Source.DllLoads.Single().Path, Is.EqualTo("%A_ComSpec%"));
+			Assert.That(next.EntryInstance.Source.DllLoads.Single().Path, Is.EqualTo("%A_ComSpec%"));
+			Assert.That(firstSnapshot.Path, Is.EqualTo(firstPath));
+			Assert.That(nextSnapshot.Path, Is.EqualTo(nextPath));
+			Assert.That(next.EntryInstance.Source.DllLoads.Single().IgnoreMissing, Is.True);
+		}
+		finally { Environment.SetEnvironmentVariable("COMSPEC", oldComSpec); }
+	}
+
+	[Test]
+	public void PersistedUnitUsesArtifactIdentity()
+	{
+		var root = NewComponentRoot();
+		Directory.CreateDirectory(root);
+		var artifactPath = Path.Combine(root, "beta.cks");
+		var previousPath = ScriptExecutionState.SourcePath;
+		try
+		{
+			var result = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#DllLoad \"*i %A_ScriptName%\"\nx := 1\n",
+				CompilationName = "alpha",
+				Output = ScriptCompilationOutput.InMemory,
+			});
+			Assert.That(result.Success, Is.True, result.ErrorText);
+			var graph = result.CompiledGraph;
+			var direct = CompiledUnitLoader.Load(graph, isCompiled: false);
+			var directProgram = direct.GetType(graph.EntryUnit.Descriptor.ProgramTypeName);
+			Assert.That(EntryDllLoad(graph, directProgram).Path, Is.EqualTo("alpha"));
+			InvokeCompiledScript(() =>
+			{
+				_ = new Script(directProgram);
+				Script.TheScript.SetApplicationName();
+				Assert.That(A_ScriptName, Is.EqualTo("alpha"));
+				Assert.That(A_ScriptFullPath, Is.EqualTo("*"));
+			});
+
+			File.WriteAllBytes(artifactPath, result.AssemblyBytes);
+			var artifact = Assembly.Load(File.ReadAllBytes(artifactPath));
+			ScriptExecutionState.SourcePath = artifactPath;
+			var persisted = CompiledUnitLoader.Load(graph, artifact, isCompiled: false);
+			var persistedProgram = persisted.GetType(graph.EntryUnit.Descriptor.ProgramTypeName);
+			Assert.That(EntryDllLoad(graph, persistedProgram).Path, Is.EqualTo("beta.cks"));
+			InvokeCompiledScript(() =>
+			{
+				_ = new Script(persistedProgram);
+				Script.TheScript.SetApplicationName();
+				Assert.That(A_ScriptName, Is.EqualTo("beta.cks"));
+				Assert.That(A_ScriptFullPath, Is.EqualTo(artifactPath));
+			});
+		}
+		finally
+		{
+			ScriptExecutionState.SourcePath = previousPath;
+			Directory.Delete(root, true);
+		}
+	}
+
+	[Test]
+	public void AppAssetsStayOutOfTheCodeImage()
+	{
+		var root = NewComponentRoot();
+		Directory.CreateDirectory(root);
+		var main = Path.Combine(root, "main.ahk");
+		var asset = Path.Combine(root, "payload.txt");
+		try
+		{
+			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#App { Files: [\"payload.txt\"] }\nx := 1\n");
+			var compiler = new CompilerComponent();
+			IScriptCompilationResult Compile(string text)
+			{
+				File.WriteAllText(asset, text);
+				var result = compiler.Compile(new ScriptCompileRequest
+				{
+					ScriptPath = main,
+					CompilationName = "unit-app-assets",
+					Output = ScriptCompilationOutput.Assembly,
+					OutputDirectory = root,
+					ReuseUnchangedUnits = true,
+					ReportUnitReuse = true,
+				});
+				Assert.That(result.Success, Is.True, result.ErrorText);
+				return result;
+			}
+
+			// An embedded file is the application's, so changing it changes the artifact but not the unit's code.
+			var first = Compile("first payload");
+			var next = Compile("other payload");
+			Assert.That(next.CompiledGraph.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.CompiledGraph.EntryUnit.Descriptor.CodeId));
+			Assert.That(next.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
+			Assert.That(next.UnitReuseReport.Images.Single().Status, Is.EqualTo("hit"));
+			Assert.That(next.AssemblyBytes, Is.Not.EqualTo(first.AssemblyBytes));
+			string Asset(IScriptCompilationResult result)
+			{
+				var artifact = Assembly.Load(result.AssemblyBytes);
+				using var stream = artifact.GetManifestResourceStream(AppManifest.FileResourceName("payload.txt"));
+				Assert.That(stream, Is.Not.Null);
+				using var reader = new StreamReader(stream);
+				return reader.ReadToEnd();
+			}
+			Assert.That(Asset(first), Is.EqualTo("first payload"));
+			Assert.That(Asset(next), Is.EqualTo("other payload"));
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
+	[Test]
+	public void CompiledUnitRejectsIncompatibleMetadata()
+	{
+		var result = new CompilerComponent().Compile(new ScriptCompileRequest
+		{
+			SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Startup FileAppend('unexpected-startup', '*')\nx := 1\n",
+			CompilationName = "unit-validation",
+			Output = ScriptCompilationOutput.InMemory,
+		});
+		Assert.That(result.Success, Is.True, result.ErrorText);
+		var graph = result.CompiledGraph;
+		var unit = graph.EntryUnit;
+		var originalScript = Script.TheScript;
+		var packed = CompiledUnitFormat.Pack(graph);
+		var roundtrip = CompiledUnitFormat.Unpack(packed);
+		Assert.That(roundtrip.EntryUnit.CodeImage, Is.EqualTo(unit.CodeImage));
+		Assert.That(roundtrip.EntryInstance.Source.Sites, Is.EqualTo(graph.EntryInstance.Source.Sites));
+		CompiledUnitGraph WithUnit(CompiledUnit changed) => graph with { Units = [changed] };
+		var incompatibleSchema = WithUnit(unit with { Descriptor = unit.Descriptor with { FormatVersion = CompiledUnitFormat.Version + 1 } });
+		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(incompatibleSchema));
+		var invalidSites = graph with { Instances = [graph.EntryInstance with { Source = graph.EntryInstance.Source with { Sites = [default] } }] };
+		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(invalidSites));
+		var creator = Version.Parse(unit.Descriptor.CreatorVersion);
+		var incompatibleCreator = WithUnit(unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major + 1}.0.0.0" } });
+		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(incompatibleCreator));
+		var sameMajor = WithUnit(unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major}.{creator.Minor}.{Math.Max(0, creator.Build)}.{Math.Max(0, creator.Revision) + 1}" } });
+		// A prerelease accepts only its own build.
+		if (creator.Major == 0)
+			Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(sameMajor));
+		else
+			Assert.DoesNotThrow(() => CompiledUnitFormat.Validate(sameMajor));
+		Assert.That(Script.TheScript, Is.SameAs(originalScript));
 	}
 
 	[Test, NonParallelizable]
@@ -638,15 +999,127 @@ public class ScriptingComponentTests : TestRunner
 		// BuildLeanExecutable asserts the build carries no scripting components.
 		var (ExitCode, StdOut, StdErr) = RunProcess(leanExecutable.Value, []);
 		Assert.That(ExitCode, Is.Zero, StdErr);
-		Assert.That(StdOut.Trim(), Is.EqualTo("lean-pass"), StdErr);
+		var path = AsProcessPath(leanExecutable.Value);
+		Assert.That(StdOut.Trim(), Is.EqualTo($"lean-pass|{path}|{Path.GetDirectoryName(path)}"), StdErr);
 	}
 
 	/// <summary>
-	/// `#App { ConsoleApp: true }` builds a console (CUI) executable instead of the default GUI one. On Windows that choice is
-	/// the PE subsystem field, which the shell reads before the process starts to decide whether to wait for it
-	/// and whether to hand it the terminal's stdio - so it can only be made at build time, and the produced file
-	/// is the only place it can be checked. Other platforms have no subsystem: there the directive is inert and
-	/// only its acceptance (a clean compile) is asserted.
+	/// The host checks that every file the bundled deps.json lists exists when a shared store is set, as profilers set one.
+	/// </summary>
+	[Test, NonParallelizable]
+	public void LeanExecutableDependencies()
+	{
+		var store = Directory.CreateTempSubdirectory("ks-component-store-").FullName;
+
+		try
+		{
+			_ = Directory.CreateDirectory(Path.Combine(store, RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),
+				$"net{Script.dotNetMajorVersion}.0"));
+			var (ExitCode, _, StdErr) = RunProcess(leanExecutable.Value, [], start => start.Environment["DOTNET_SHARED_STORE"] = store);
+			Assert.That(ExitCode, Is.Zero, StdErr);
+		}
+		finally
+		{
+			Directory.Delete(store, true);
+		}
+	}
+
+	/// <summary>
+	/// A build that fails after staging began leaves the previous executable as it was and removes what it staged. A script
+	/// named after a file Keysharp's runtime deploys fails there, when its application files are checked with the runtime's.
+	/// A build that would write over its own script fails before staging.
+	/// </summary>
+	[Test, NonParallelizable]
+	public void FailedBuildKeepsPreviousExecutable()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "ks-component-failed-" + Guid.NewGuid().ToString("N"));
+		_ = Directory.CreateDirectory(root);
+
+		try
+		{
+			var script = Path.Combine(root, "Semver.ks");
+			File.WriteAllText(script, "#App { ConsoleApp: true }\n" + leanBody);
+			var executable = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
+			File.WriteAllText(executable, "previous");
+			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile:exe", script]);
+			Assert.That(ExitCode, Is.Not.Zero);
+			Assert.That(StdOut + StdErr, Does.Contain("are both deployed to Semver.dll"));
+			Assert.That(File.ReadAllText(executable), Is.EqualTo("previous"));
+			Assert.That(Directory.GetDirectories(root), Is.Empty, "the build folder must be removed");
+
+			// A --dest folder the failed build created is removed with it.
+			var created = Path.Combine(root, "created");
+			(ExitCode, _, _) = RunLauncher(["--errorstdout", "--compile:exe", "--dest", created + Path.DirectorySeparatorChar, script]);
+			Assert.That(ExitCode, Is.Not.Zero);
+			Assert.IsFalse(Directory.Exists(created));
+
+			// A script whose name is the executable's, as an extensionless one is on Linux and macOS, is not overwritten.
+			var self = Path.Combine(root, OperatingSystem.IsWindows() ? "self.exe" : "self");
+			var source = "#App { ConsoleApp: true }\n" + leanBody;
+			File.WriteAllText(self, source);
+			(ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile:exe", self]);
+			Assert.That(ExitCode, Is.Not.Zero);
+			Assert.That(StdOut + StdErr, Does.Contain("would replace the script"));
+			Assert.That(File.ReadAllText(self), Is.EqualTo(source));
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+	/// <summary>
+	/// An executable is a compiled script whatever its name, and finds components installed beside it.
+	/// </summary>
+	[Test, NonParallelizable]
+	public void ExecutableIdentity()
+	{
+		var root = Directory.CreateTempSubdirectory("ks-component-identity-").FullName;
+
+		try
+		{
+			var script = Path.Combine(root, "identity.ks");
+			File.WriteAllText(script, "#App { ConsoleApp: true }\n#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn All, StdOut\n"
+				+ "#Import \"Ks\" { IsComponentAvailable }\n"
+				+ "FileAppend(A_IsCompiled \"|\" A_ScriptFullPath \"|\" A_WorkingDir \"|\" IsComponentAvailable(\"compiler\"), \"*\")\nExitApp()\n");
+			var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+			var executable = Path.Combine(output, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
+			var built = RunLauncher(["--errorstdout", "--compile:exe", "--without-compiler", "--dest", executable, script]);
+			Assert.That(built.ExitCode, Is.Zero, built.StdErr);
+
+			var expected = $"1|{AsProcessPath(executable)}|{AsProcessPath(root)}|";
+			var (ExitCode, StdOut, StdErr) = RunProcess(executable, [], start => start.WorkingDirectory = root);
+			Assert.Multiple(() =>
+			{
+				Assert.That(ExitCode, Is.Zero, StdErr);
+				Assert.That(StdOut.Trim(), Is.EqualTo(expected + "0"), StdErr);
+
+				var components = Path.Combine("components", "scripting", "compiler");
+				var installed = Path.Combine(AppContext.BaseDirectory, components);
+
+				foreach (var file in Directory.EnumerateFiles(installed, "*", SearchOption.AllDirectories))
+				{
+					var target = Path.Combine(output, components, Path.GetRelativePath(installed, file));
+					_ = Directory.CreateDirectory(Path.GetDirectoryName(target));
+					File.Copy(file, target);
+				}
+
+				var withComponent = RunProcess(executable, [], start => start.WorkingDirectory = root);
+				Assert.That(withComponent.StdOut.Trim(), Is.EqualTo(expected + "1"), withComponent.StdErr);
+			});
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+	/// <summary>
+	/// ConsoleApp selects the Windows PE subsystem and a bare executable on macOS instead of an application bundle.
 	/// </summary>
 	[Test, NonParallelizable]
 	public void ConsoleHost()
@@ -656,9 +1129,10 @@ public class ScriptingComponentTests : TestRunner
 
 		try
 		{
-			// Same body as the shared lean build, so the subsystem is the only difference between the two executables.
 			var consoleScript = Path.Combine(root, "console.ks");
 			File.WriteAllText(consoleScript, "#App { ConsoleApp: true }\n" + leanBody);
+			// A successful build replaces an earlier output.
+			File.WriteAllText(Path.ChangeExtension(consoleScript, OperatingSystem.IsWindows() ? ".exe" : null), "previous");
 			var consoleExe = BuildExecutable(consoleScript);
 #if WINDOWS
 			Assert.That(PeSubsystem(consoleExe), Is.EqualTo(3), "#App { ConsoleApp: true } must produce a console-subsystem executable");
@@ -667,7 +1141,8 @@ public class ScriptingComponentTests : TestRunner
 			// The stamped host still has to run: a subsystem edit that corrupted it would fail only here.
 			var (ExitCode, StdOut, StdErr) = RunProcess(consoleExe, []);
 			Assert.That(ExitCode, Is.Zero, StdErr);
-			Assert.That(StdOut.Trim(), Is.EqualTo("lean-pass"), StdErr);
+			var path = AsProcessPath(consoleExe);
+			Assert.That(StdOut.Trim(), Is.EqualTo($"lean-pass|{path}|{Path.GetDirectoryName(path)}"), StdErr);
 		}
 		finally
 		{
@@ -688,7 +1163,7 @@ public class ScriptingComponentTests : TestRunner
 			var helper = Path.Combine(root, "inspector helper.ks");
 			File.WriteAllText(helper, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n"
 				+ "FileAppend('helper-pass:' A_Args.Length, '*')\nExitApp()\n");
-			var compile = RunLauncher(["--errorstdout", "--compile", "asm", helper]);
+			var compile = RunLauncher(["--errorstdout", "--compile", helper]);
 			Assert.That(compile.ExitCode, Is.Zero, compile.StdErr);
 			var parent = Path.Combine(root, "inspector parent.ks");
 			File.WriteAllText(parent, """
@@ -721,11 +1196,7 @@ public class ScriptingComponentTests : TestRunner
 				""");
 			var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
 			if (host == "compiled")
-			{
-				compile = RunLauncher(["--errorstdout", "--compile", "exe-min", "--with-compiler", parent]);
-				Assert.That(compile.ExitCode, Is.Zero, compile.StdErr);
-				executable = Path.ChangeExtension(parent, OperatingSystem.IsWindows() ? ".exe" : null);
-			}
+				executable = BuildExecutable(parent, "--with-compiler");
 
 			foreach (var target in new[] { helper, Path.ChangeExtension(helper, ".cks") })
 			{
@@ -747,7 +1218,7 @@ public class ScriptingComponentTests : TestRunner
 	[Test, NonParallelizable]
 	public void EmbeddedCompilerProcess()
 	{
-		var root = Path.Combine(Path.GetTempPath(), "ks-component-minimal-" + Guid.NewGuid().ToString("N"));
+		var root = Path.Combine(Path.GetTempPath(), "ks-component-embedded-" + Guid.NewGuid().ToString("N"));
 		_ = Directory.CreateDirectory(root);
 
 		try
@@ -759,9 +1230,8 @@ public class ScriptingComponentTests : TestRunner
 				+ "FileAppend(info.ExitCode ':' info.StdOut.Read(64), '*')\nExitApp()\n");
 
 			var executable = BuildExecutable(script);
-			Assert.That(Directory.Exists(Path.Combine(root, "components", "scripting")),
-				Is.False,
-				"a minimal executable must carry components as integrity-checked embedded assets");
+			Assert.IsTrue(ExecutableBuildTests.BundledFiles(executable).Contains("components/scripting/compiler/component.json"),
+				"the executable must carry the compiler its RunScript call needs");
 
 			var (ExitCode, StdOut, StdErr) = RunProcess(executable, []);
 			Assert.That(ExitCode, Is.Zero, StdErr);
@@ -800,7 +1270,7 @@ public class ScriptingComponentTests : TestRunner
 				"#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
 				+ $"info := RunScript('{target.Replace("'", "''")}')\n"
 				+ "FileAppend(info.ExitCode ':' info.StdOut.Read(512), '*')\nExitApp()\n");
-			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "asm", "--without-compiler", "--dest", outer, outerSource]);
+			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "--without-compiler", "--dest", outer, outerSource]);
 			Assert.That(ExitCode, Is.Zero, "outer compile failed: " + StdErr);
 			Assert.That(Directory.Exists(Path.Combine(root, "components", "scripting")),
 				Is.False,
@@ -828,7 +1298,7 @@ public class ScriptingComponentTests : TestRunner
 		{
 			var script = Path.Combine(root, "stdout.ks");
 			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\nx := 1\n");
-			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "asm", "--with-compiler", "--dest", "*", script]);
+			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "--with-compiler", "--dest", "*", script]);
 			Assert.That(ExitCode, Is.Not.Zero);
 			Assert.IsTrue((StdOut + StdErr).Contains("requires sidecar scripting components", StringComparison.Ordinal),
 				StdErr);
@@ -841,14 +1311,6 @@ public class ScriptingComponentTests : TestRunner
 		}
 	}
 
-	private static IScriptCompilationResult CompileEmbeddedCompiler(string name) => new CompilerComponent().Compile(new ScriptCompileRequest
-	{
-		SourceText = embeddedCompilerSource,
-		CompilationName = name,
-		RuntimeDirectory = AppContext.BaseDirectory,
-		Output = ScriptCompilationOutput.MinimalExecutable,
-	});
-
 	private string BuildLeanExecutable()
 	{
 		var root = Path.Combine(sharedRoot, "lean");
@@ -857,11 +1319,14 @@ public class ScriptingComponentTests : TestRunner
 		File.WriteAllText(script, leanBody);
 		var executable = BuildExecutable(script);
 		// Checked before any test runs it, so the lean shape cannot depend on test order.
-		Assert.That(Directory.Exists(Path.Combine(root, "components", "scripting")), Is.False);
-		Assert.That(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any(file =>
-			Path.GetFileName(file).StartsWith("Keysharp.Components.Scripting.Parser", StringComparison.OrdinalIgnoreCase)
-			|| Path.GetFileName(file).StartsWith("Keysharp.Components.Scripting.Compiler", StringComparison.OrdinalIgnoreCase)
-			|| Path.GetFileName(file).StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase)), Is.False);
+		var files = ExecutableBuildTests.BundledFiles(executable);
+		Assert.That(files, Does.Contain("lean.dll").And.Contain("lean.deps.json").And.Contain("lean.runtimeconfig.json"));
+		Assert.That(files.Where(file => file.StartsWith("components/scripting/", StringComparison.Ordinal)
+			|| file.EndsWith("Microsoft.CodeAnalysis.dll", StringComparison.Ordinal)), Is.Empty);
+#if LINUX
+		// A GUI script carries the GUI backend, which the compiler's references leave out.
+		Assert.That(files, Does.Contain("Eto.Gtk.dll").And.Contain("GtkSharp.dll"));
+#endif
 		return executable;
 	}
 
@@ -885,7 +1350,7 @@ public class ScriptingComponentTests : TestRunner
 			+ "info := RunScript(\"#NoTrayIcon`n#ErrorStdOut`nFileAppend('nested-pass', '*')`nExitApp(0)\")\n"
 			+ "FileAppend(ownPath ':' info.ExitCode ':' info.StdOut.Read(64), '*')\nExitApp()\n");
 
-		var (ExitCode, _, StdErr) = RunLauncher(["--errorstdout", "--compile", "asm", "--with-compiler", "--dest", target, targetSource]);
+		var (ExitCode, _, StdErr) = RunLauncher(["--errorstdout", "--compile", "--with-compiler", "--dest", target, targetSource]);
 		Assert.That(ExitCode, Is.Zero, "target compile failed: " + StdErr);
 		Assert.IsTrue(File.Exists(target));
 		Assert.IsTrue(File.Exists(Path.Combine(artifactRoot, "components", "scripting", "compiler", "component.json")));
@@ -919,19 +1384,19 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	/// <summary>
-	/// Compiles a script to a standalone executable through the real launcher and returns its path. The name
-	/// differs per platform (only Windows appends .exe), which is why callers take it from here.
+	/// Compiles a script to a single-file executable through the real launcher and returns its path. The name differs per
+	/// platform: only Windows appends .exe, and on macOS a GUI script's executable sits inside an application bundle.
 	/// </summary>
-	private static string BuildExecutable(string script)
+	private static string BuildExecutable(string script, params string[] switches)
 	{
-		var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "exe-min", script]);
+		var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile:exe", .. switches, script]);
 		Assert.That(ExitCode, Is.Zero, "compile failed: " + StdErr);
-#if WINDOWS
-		var executable = Path.ChangeExtension(script, ".exe");
-#else
-		var executable = Path.ChangeExtension(script, null);
-#endif
+		var name = Path.GetFileNameWithoutExtension(script);
+		var bundle = Path.ChangeExtension(script, ".app");
+		var executable = OperatingSystem.IsWindows() ? Path.ChangeExtension(script, ".exe")
+			: Directory.Exists(bundle) ? Path.Combine(bundle, "Contents", "MacOS", name) : Path.ChangeExtension(script, null);
 		Assert.IsTrue(File.Exists(executable), $"compile produced no executable at {executable}");
+		Assert.That(Directory.GetFiles(Path.GetDirectoryName(script), "*.dll"), Is.Empty, "the executable must carry its dependencies inside itself");
 		return executable;
 	}
 
@@ -949,7 +1414,12 @@ public class ScriptingComponentTests : TestRunner
 	private static (int ExitCode, string StdOut, string StdErr) RunLauncher(IReadOnlyList<string> arguments) =>
 		RunProcess("dotnet", [Path.Combine(AppContext.BaseDirectory, "Keysharp.dll"), .. arguments]);
 
-	private static (int ExitCode, string StdOut, string StdErr) RunProcess(string executable, IReadOnlyList<string> arguments)
+	// macOS resolves the links in a process's own path and working directory, and its temporary folder lies below one.
+	private static string AsProcessPath(string path) => OperatingSystem.IsMacOS()
+		&& (path.StartsWith("/var/", StringComparison.Ordinal) || path.StartsWith("/tmp/", StringComparison.Ordinal)) ? "/private" + path : path;
+
+	private static (int ExitCode, string StdOut, string StdErr) RunProcess(string executable, IReadOnlyList<string> arguments,
+		Action<ProcessStartInfo> configure = null)
 	{
 		using var process = new Process
 		{
@@ -962,6 +1432,7 @@ public class ScriptingComponentTests : TestRunner
 			}
 		};
 		process.StartInfo.Environment["KEYSHARP_DAEMON"] = "0";
+		configure?.Invoke(process.StartInfo);
 		foreach (var argument in arguments)
 			process.StartInfo.ArgumentList.Add(argument);
 

@@ -27,7 +27,7 @@ internal sealed class KeyviewScriptRunner : IDisposable
 	internal bool IsCurrent(long id)
 	{ lock (sync) return !disposed && id == runId; }
 
-	internal void Start(string executable, byte[] assembly)
+	internal void Start(string executable, byte[] program)
 	{
 		Stop();
 		var child = new Process
@@ -35,7 +35,7 @@ internal sealed class KeyviewScriptRunner : IDisposable
 			StartInfo = new ProcessStartInfo
 			{
 				FileName = executable,
-				Arguments = "--assembly *",
+				Arguments = "--errorstdout --assembly *",
 				RedirectStandardInput = true,
 				RedirectStandardOutput = true,
 				RedirectStandardError = true,
@@ -59,7 +59,7 @@ internal sealed class KeyviewScriptRunner : IDisposable
 
 		try
 		{ RunningChanged?.Invoke(id, true); }
-		finally { _ = Observe(child, id, assembly, finished); }
+		finally { _ = Observe(child, id, program, finished); }
 	}
 
 	internal void Stop()
@@ -99,7 +99,7 @@ internal sealed class KeyviewScriptRunner : IDisposable
 		catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
 	}
 
-	private async Task Observe(Process child, long id, byte[] assembly, TaskCompletionSource finished)
+	private async Task Observe(Process child, long id, byte[] program, TaskCompletionSource finished)
 	{
 		try
 		{
@@ -114,10 +114,10 @@ internal sealed class KeyviewScriptRunner : IDisposable
 					try
 					{
 						await using var stdin = child.StandardInput.BaseStream;
-						await stdin.WriteAsync(assembly).ConfigureAwait(false);
+						await stdin.WriteAsync(program).ConfigureAwait(false);
 						await stdin.FlushAsync().ConfigureAwait(false);
 					}
-					catch (IOException) { } // A child may report an error and exit before reading the assembly.
+					catch (IOException) { } // A child may report an error and exit before reading the program.
 
 					await child.WaitForExitAsync().ConfigureAwait(false);
 				}

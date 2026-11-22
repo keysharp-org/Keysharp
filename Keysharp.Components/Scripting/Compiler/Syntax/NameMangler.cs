@@ -10,15 +10,23 @@ namespace Keysharp.Compilation.Syntax
 	/// </summary>
 	internal static class NameMangler
 	{
-		/// <summary>Generated program entry point.</summary>
+		/// <summary>The entry point of a compiled artifact's bootstrap program, a name generated code keeps clear of.</summary>
 		public const string EntryPointMethod = "Main";
 
-		/// <summary>Generated program and module auto-execute method.</summary>
+		/// <summary>Generated module phase methods, which the runtime's schedule calls.</summary>
 		public const string AutoExecMethod = Keywords.AutoExecSectionName;
-		public const string StartupMethod = "StartupSection";
+		public const string StartupMethod = Keywords.StartupSectionName;
+		public const string DeclarationsMethod = Keywords.DeclarationsSectionName;
 
-		/// <summary>Generated program field containing the compiled script's operator manifest.</summary>
-		public const string OperatorManifestField = "CompiledOperators";
+		/// <summary>Generated unit program field containing its classes' operator manifest.</summary>
+		public const string OperatorManifestField = Keywords.OperatorManifestFieldName;
+		public const string SourceBaseField = "SourceBase";
+		/// <summary>The class in each top-level module class holding its site base, and that field. TitleCase cannot spell it.</summary>
+		public const string ScopeSitesClass = "__KSSites";
+		public const string ScopeSiteBaseField = "Base";
+		/// <summary>The class in each top-level module class holding its classes' operator declarations, and that field.</summary>
+		public const string ScopeOperatorsClass = "__KSOperators";
+		public const string ScopeOperatorsField = "Declarations";
 
 		/// <summary>
 		/// A global slot — variable, function object, or class singleton: the ASCII-lowercased identifier,
@@ -64,10 +72,6 @@ namespace Keysharp.Compilation.Syntax
 		// What a module class's own members start with: hotkey callbacks and encoded names, functions, internals, static locals.
 		private static readonly string[] GeneratedPrefixes = ["__", Keywords.TopLevelFunctionPrefix, Keywords.InternalPrefix, Keywords.StaticLocalFieldPrefix];
 
-		/// <summary>The class of an imported file's initial module: the file's name after a prefix no module class has, each
-		/// character an identifier cannot take replaced with an underscore.</summary>
-		public static string FileModuleClass(string fileName) => "__KSFile_" + string.Concat(fileName.Select(c =>
-			SyntaxFacts.IsIdentifierPartCharacter(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format ? c : '_'));
 
 		// C# removes formatting characters when it lexes a textual identifier.
 		private static bool IsTextIdentifier(string name) => SyntaxFacts.IsValidIdentifier(name)
@@ -91,7 +95,8 @@ namespace Keysharp.Compilation.Syntax
 			new(System.StringComparer.Ordinal)
 			{
 				"System", "Keysharp", "Program", "MainScript", "__Main", "AHK",
-				EntryPointMethod, AutoExecMethod, StartupMethod, OperatorManifestField
+				EntryPointMethod, AutoExecMethod, StartupMethod, DeclarationsMethod,
+				OperatorManifestField, SourceBaseField, ScopeSitesClass, ScopeOperatorsClass
 			};
 		private static string AvoidReserved(string csName) => ReservedTypeNames.Contains(csName) ? csName + "_KS" : csName;
 
@@ -134,6 +139,15 @@ namespace Keysharp.Compilation.Syntax
 		public static string Escape(string ident) =>
 			(SyntaxFacts.GetKeywordKind(ident) != SyntaxKind.None || SyntaxFacts.GetContextualKeywordKind(ident) != SyntaxKind.None)
 				? "@" + ident : ident;
+
+		/// <summary>A script's local or parameter name as its C# identifier. A name that starts with the prefix of the compiler's
+		/// own names, such as a module class's aliases, has the prefix doubled, so no script name can hide one of them.</summary>
+		public static string Local(string name) => Escape(name.StartsWith(GeneratedPrefix, System.StringComparison.Ordinal) ? GeneratedPrefix + name : name);
+		private const string GeneratedPrefix = "__KS";
+
+		/// <summary>The name an <see cref="Escape">escaped</see> identifier declares or binds: C# reads <c>@name</c> as <c>name</c>.
+		/// Generated tokens, module interfaces and the source-less binder all use this one rule.</summary>
+		public static string MetadataName(string ident) => ident.Length > 1 && ident[0] == '@' ? ident[1..] : ident;
 
 		// ASCII title-casing separates user methods from generated get_/set_ prefixes without folding Unicode names.
 		private static string TitleCase(string s) => string.Create(s.Length, s, static (target, source) =>

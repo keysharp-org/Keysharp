@@ -7,7 +7,7 @@ namespace Keysharp.Internals.Scripting
 	internal static class ScriptingComponentRegistry
 	{
 		internal const int SupportedDescriptorSchema = 1;
-		internal const int SupportedContractVersion = 1;
+		internal const int SupportedContractVersion = 3;
 		private const string DescriptorName = "component.json";
 		internal const string RelativeRoot = "components/scripting";
 		private static readonly ConcurrentDictionary<string, ComponentHandle> components = new(PathComparer);
@@ -127,13 +127,6 @@ namespace Keysharp.Internals.Scripting
 					additionalRoots.Add(root);
 		}
 
-		internal static bool IsSearchRoot(string root)
-		{
-			root = Path.GetFullPath(root);
-			lock (sync)
-				return additionalRoots.Contains(root, PathComparer);
-		}
-
 		internal static bool TryGetPayload(string name, out Payload payload)
 		{
 			payload = null;
@@ -147,7 +140,7 @@ namespace Keysharp.Internals.Scripting
 					_ = components.GetOrAdd(path, Load);
 					var descriptor = ReadDescriptor(path);
 					var root = Path.GetDirectoryName(path);
-					var files = descriptor.Files.Select(file => SafePath(root, file)).Prepend(path)
+					var files = descriptor.Files.Select(file => DeploymentPaths.ExistingPath(root, file)).Prepend(path)
 						.Distinct(PathComparer).OrderBy(p => p, PathComparer).ToArray();
 					payload = new(descriptor.Id, root, path, ParseCapabilities(descriptor.Capabilities), files);
 					return true;
@@ -187,10 +180,6 @@ namespace Keysharp.Internals.Scripting
 
 			try
 			{
-				var embeddedAssembly = Script.TheScript?.ProgramType?.Assembly ?? Assembly.GetEntryAssembly();
-				if (!CompiledScriptingComponentManifest.TryPrepare(embeddedAssembly, capability, out failure))
-					return false;
-
 				var descriptorPaths = FindDescriptors(capability).ToArray();
 				if (descriptorPaths.Length == 0)
 				{
@@ -230,9 +219,9 @@ namespace Keysharp.Internals.Scripting
 			var root = Path.GetDirectoryName(descriptorPath);
 
 			foreach (var file in descriptor.Files)
-				_ = SafePath(root, file);
+				_ = DeploymentPaths.ExistingPath(root, file);
 
-			var assemblyPath = SafePath(root, descriptor.Assembly);
+			var assemblyPath = DeploymentPaths.ExistingPath(root, descriptor.Assembly);
 			var loadContext = new ComponentLoadContext(assemblyPath);
 			var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
 			var type = assembly.GetType(descriptor.Type, throwOnError: true);
@@ -296,6 +285,9 @@ namespace Keysharp.Internals.Scripting
 			return added.Concat(new[]
 			{
 				AppContext.BaseDirectory,
+				// A single-file executable's base directory is where it extracted itself; a component it does not carry is
+				// installed beside the executable.
+				Path.GetDirectoryName(Environment.ProcessPath ?? ""),
 				Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location ?? ""),
 				Path.GetDirectoryName(typeof(ScriptingComponentRegistry).Assembly.Location)
 			}).Where(path => !string.IsNullOrWhiteSpace(path)).Select(Path.GetFullPath).Distinct(PathComparer);
@@ -348,15 +340,6 @@ namespace Keysharp.Internals.Scripting
 			&& (id.Equals(ScriptingComponentIds.Parser, StringComparison.OrdinalIgnoreCase)
 				|| id.Equals(ScriptingComponentIds.Compiler, StringComparison.OrdinalIgnoreCase));
 
-		private static string SafePath(string root, string relative)
-		{
-			var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
-			var full = Path.GetFullPath(Path.Combine(root, relative));
-			if (!full.StartsWith(fullRoot, PathComparison) || !File.Exists(full))
-				throw new InvalidDataException($"Scripting component payload path '{relative}' is missing or escapes its directory.");
-			return full;
-		}
-
 		private static Exception Unwrap(Exception e) =>
 			e is TypeInitializationException or TargetInvocationException && e.InnerException != null ? Unwrap(e.InnerException) : e;
 
@@ -368,8 +351,8 @@ namespace Keysharp.Internals.Scripting
 
 			protected override Assembly Load(AssemblyName assemblyName)
 			{
-				// Core and the contracts may themselves have been loaded from embedded bytes, in which case
-				// asking the default context for the same name creates a second, type-incompatible identity.
+				// Core and the contracts may live in a context other than the default one, such as a host's, where
+				// asking the default context for the same name would create a second, type-incompatible identity.
 				if (sharedAssemblies.TryGetValue(assemblyName.Name, out var contractAssembly)
 						&& AssemblyName.ReferenceMatchesDefinition(contractAssembly.GetName(), assemblyName))
 					return contractAssembly;
@@ -386,10 +369,8 @@ namespace Keysharp.Internals.Scripting
 		}
 
 #if WINDOWS
-		private const StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
 		private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 #else
-		private const StringComparison PathComparison = StringComparison.Ordinal;
 		private static readonly StringComparer PathComparer = StringComparer.Ordinal;
 #endif
 	}

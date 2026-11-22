@@ -30,11 +30,11 @@ namespace Keysharp.Compilation
 			return printer._sb.ToString();
 		}
 
-		bool Hidden(SyntaxNode node) => !_exact && node.HasAnnotation(Syntax.Lowerer.LocationAnnotation);
+		bool Hidden(SyntaxNode node) => !_exact && Syntax.Lowerer.IsLocationInstrumentation(node);
 
 		public override void VisitAliasQualifiedName(AliasQualifiedNameSyntax node)
 		{
-			if (_exact)
+			if (_exact || node.Alias.Identifier.ValueText != "global")
 				base.VisitAliasQualifiedName(node);
 			else
 				Visit(node.Name);
@@ -118,6 +118,15 @@ namespace Keysharp.Compilation
 
 		public override void VisitCompilationUnit(CompilationUnitSyntax node)
 		{
+			// A compiled unit's dependency slots, then a blank line as Roslyn's normalizer leaves one.
+			foreach (var e in node.Externs)
+			{
+				Visit(e);
+			}
+
+			if (node.Externs.Count > 0)
+				_sb.AppendLine();
+
 			// 1) using‐directives
 			foreach (var u in node.Usings)
 			{
@@ -136,10 +145,12 @@ namespace Keysharp.Compilation
 			}
 
 
-			// 3) top‐level members (namespaces, classes, etc.)
-			foreach (var m in node.Members)
+			// 3) top‐level members (namespaces, classes, etc.), a blank line between each
+			for (var i = 0; i < node.Members.Count; i++)
 			{
-				Visit(m);
+				if (i > 0)
+					_sb.AppendLine();
+				Visit(node.Members[i]);
 			}
 		}
 

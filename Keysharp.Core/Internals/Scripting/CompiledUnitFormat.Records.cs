@@ -1,0 +1,511 @@
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+
+namespace Keysharp.Components.Scripting;
+
+// Each record is written field by field in declaration order. A reference may be null and a list null or empty, as the
+// records allow, so a reader hands validation exactly what was written. A field added to a record needs a line in
+// both its writer and its reader; CompiledUnitGraphTests.EveryRecordFieldRoundTrips catches a missing one.
+public static partial class CompiledUnitFormat
+{
+	// Class nesting is the only recursion in the records; real scripts stay far below this.
+	private const int MaximumClassNesting = 64;
+	private static readonly UTF8Encoding strictUtf8 = new(false, true);
+
+	// The buffer stays visible, so text decodes in place.
+	internal static BinaryReader BlockReader(byte[] block) =>
+		new(new MemoryStream(block, 0, block.Length, writable: false, publiclyVisible: true), Encoding.UTF8);
+
+	private static void WriteBlock(BinaryWriter writer, Action<BinaryWriter> write)
+	{
+		using var block = new MemoryStream();
+		using (var blockWriter = new BinaryWriter(block, Encoding.UTF8, leaveOpen: true))
+			write(blockWriter);
+		WriteBlob(writer, block.ToArray());
+	}
+
+	internal static void EndBlock(BinaryReader reader, string what)
+	{
+		if (reader.BaseStream.Position != reader.BaseStream.Length)
+			throw new InvalidDataException($"Unexpected data after the {what}.");
+	}
+
+	private static bool Present(BinaryWriter writer, object value)
+	{
+		writer.Write(value != null);
+		return value != null;
+	}
+
+	// Every length, -1 for null, is checked here, so corruption is always an InvalidDataException or EndOfStreamException
+	// where BinaryReader.ReadString would raise a FormatException. Each element of a list takes at least a byte.
+	private static int ReadLength(BinaryReader reader, int limit)
+	{
+		var length = reader.ReadInt32();
+		var stream = reader.BaseStream;
+		if (length < -1 || length > limit || stream.CanSeek && length > stream.Length - stream.Position)
+			throw new InvalidDataException("Invalid compiled-graph length.");
+		return length;
+	}
+
+	internal static void WriteBlob(BinaryWriter writer, byte[] bytes)
+	{
+		writer.Write(bytes?.Length ?? -1);
+		// Written as a span, so the stream gets a copy and cannot keep or change the caller's array, such as a cached
+		// code image.
+		if (bytes != null)
+			writer.Write(bytes.AsSpan());
+	}
+
+	internal static byte[] ReadBlob(BinaryReader reader, int limit = MaximumMetadataBytes)
+	{
+		var length = ReadLength(reader, limit);
+		if (length == -1) return null;
+		var bytes = reader.ReadBytes(length);
+		if (bytes.Length != length) throw new EndOfStreamException("Incomplete compiled-graph record.");
+		return bytes;
+	}
+
+	private static byte[] ReadBytes(BinaryReader reader, int limit) =>
+		ReadBlob(reader, limit) ?? throw new InvalidDataException("Missing compiled-graph data.");
+
+	internal static void WriteText(BinaryWriter writer, string value) =>
+		WriteBlob(writer, value == null ? null : Encoding.UTF8.GetBytes(value));
+
+	internal static string ReadText(BinaryReader reader)
+	{
+		try
+		{
+			if (reader.BaseStream is not MemoryStream memory || !memory.TryGetBuffer(out var buffer))
+				return ReadBlob(reader) is { } bytes ? strictUtf8.GetString(bytes) : null;
+			var length = ReadLength(reader, MaximumMetadataBytes);
+			if (length == -1) return null;
+			var text = strictUtf8.GetString(buffer.AsSpan((int)memory.Position, length));
+			memory.Position += length;
+			return text;
+		}
+		catch (DecoderFallbackException error)
+		{
+			throw new InvalidDataException("Invalid UTF-8 in compiled-graph text.", error);
+		}
+	}
+
+	internal static void WriteList<T>(BinaryWriter writer, IReadOnlyList<T> items, Action<BinaryWriter, T> write)
+	{
+		writer.Write(items?.Count ?? -1);
+		if (items != null)
+			foreach (var item in items)
+				write(writer, item);
+	}
+
+	internal static T[] ReadList<T>(BinaryReader reader, Func<BinaryReader, T> read, int limit = int.MaxValue)
+	{
+		var count = ReadLength(reader, limit);
+		if (count == -1) return null;
+		var items = new T[count];
+		for (var i = 0; i < items.Length; i++)
+			items[i] = read(reader);
+		return items;
+	}
+
+	private static void WriteInt(BinaryWriter writer, int value) => writer.Write(value);
+
+	private static int ReadInt(BinaryReader reader) => reader.ReadInt32();
+
+	private static void WriteImmutable<T>(BinaryWriter writer, ImmutableArray<T> items, Action<BinaryWriter, T> write) =>
+		WriteList(writer, items.IsDefault ? null : (IReadOnlyList<T>)items, write);
+
+	private static ImmutableArray<T> ReadImmutable<T>(BinaryReader reader, Func<BinaryReader, T> read) =>
+		ReadList(reader, read) is { } items ? ImmutableCollectionsMarshal.AsImmutableArray(items) : default;
+
+	private static void WriteDescriptor(BinaryWriter writer, UnitDescriptor descriptor)
+	{
+		if (!Present(writer, descriptor)) return;
+		writer.Write(descriptor.FormatVersion);
+		WriteText(writer, descriptor.CreatorVersion);
+		WriteText(writer, descriptor.CodeId);
+		WriteText(writer, descriptor.CodeImageHash);
+		WriteText(writer, descriptor.InterfaceId);
+		WriteText(writer, descriptor.NameId);
+		WriteText(writer, descriptor.ProgramTypeName);
+		WriteImmutable(writer, descriptor.Modules, WriteModule);
+		writer.Write(descriptor.SourceSiteCount);
+		WriteList(writer, descriptor.Dependencies, WriteDependency);
+		WriteList(writer, descriptor.Capabilities, WriteText);
+		writer.Write(descriptor.IsPersistent);
+		writer.Write(descriptor.HasOperators);
+		WriteList(writer, descriptor.RequiredComponents, WriteText);
+		WriteList(writer, descriptor.RequiredProviders, WriteText);
+	}
+
+	private static UnitDescriptor ReadDescriptor(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		FormatVersion = reader.ReadInt32(),
+		CreatorVersion = ReadText(reader),
+		CodeId = ReadText(reader),
+		CodeImageHash = ReadText(reader),
+		InterfaceId = ReadText(reader),
+		NameId = ReadText(reader),
+		ProgramTypeName = ReadText(reader),
+		Modules = ReadImmutable(reader, ReadModule),
+		SourceSiteCount = reader.ReadInt32(),
+		Dependencies = ReadList(reader, ReadDependency),
+		Capabilities = ReadList(reader, ReadText),
+		IsPersistent = reader.ReadBoolean(),
+		HasOperators = reader.ReadBoolean(),
+		RequiredComponents = ReadList(reader, ReadText),
+		RequiredProviders = ReadList(reader, ReadText),
+	};
+
+	// What only a binder needs, a module's export names and its hotstring options, travels separately, so the runtime view
+	// can leave it out and its reader skip it.
+	private static void WriteModule(BinaryWriter writer, CompiledModuleInterface module)
+	{
+		if (!Present(writer, module)) return;
+		WriteAddress(writer, module.Address);
+		WriteText(writer, module.Name);
+		WriteText(writer, module.Compatibility);
+		writer.Write(module.HasStartup);
+		WriteAddress(writer, module.Extends);
+	}
+
+	private static CompiledModuleInterface ReadModule(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Address = ReadAddress(reader),
+		Name = ReadText(reader),
+		Compatibility = ReadText(reader),
+		HasStartup = reader.ReadBoolean(),
+		Extends = ReadAddress(reader),
+	};
+
+	private static void WriteInterfaces(BinaryWriter writer, UnitDescriptor descriptor)
+	{
+		if (descriptor == null || descriptor.Modules.IsDefault) return;
+		foreach (var module in descriptor.Modules)
+		{
+			WriteImmutable(writer, module?.Names ?? default, WriteName);
+			WriteText(writer, module?.HotstringOptions);
+		}
+	}
+
+	private static UnitDescriptor ReadInterfaces(BinaryReader reader, UnitDescriptor descriptor)
+	{
+		if (descriptor == null || descriptor.Modules.IsDefault) return descriptor;
+		var modules = new CompiledModuleInterface[descriptor.Modules.Length];
+		for (var i = 0; i < modules.Length; i++)
+		{
+			var names = ReadImmutable(reader, ReadName);
+			var hotstrings = ReadText(reader);
+			modules[i] = descriptor.Modules[i] is { } module ? module with { Names = names, HotstringOptions = hotstrings } : null;
+		}
+		return descriptor with { Modules = ImmutableCollectionsMarshal.AsImmutableArray(modules) };
+	}
+
+	private static void WriteAddress(BinaryWriter writer, CompiledModuleAddress address)
+	{
+		if (!Present(writer, address)) return;
+		writer.Write(address.UnitSlot);
+		writer.Write(address.ModuleSlot);
+		WriteText(writer, address.TypeName);
+	}
+
+	private static CompiledModuleAddress ReadAddress(BinaryReader reader) =>
+		!reader.ReadBoolean() ? null : new(reader.ReadInt32(), reader.ReadInt32(), ReadText(reader));
+
+	private static void WriteDependency(BinaryWriter writer, UnitDependency dependency)
+	{
+		if (!Present(writer, dependency)) return;
+		writer.Write(dependency.Slot);
+		WriteText(writer, dependency.InterfaceId);
+		WriteText(writer, dependency.NameId);
+		WriteList(writer, dependency.Slots, WriteInt);
+	}
+
+	private static UnitDependency ReadDependency(BinaryReader reader) =>
+		!reader.ReadBoolean() ? null : new(reader.ReadInt32(), ReadText(reader), ReadText(reader), ReadList(reader, ReadInt));
+
+	private static void WriteName(BinaryWriter writer, CompiledModuleName name)
+	{
+		if (!Present(writer, name)) return;
+		WriteText(writer, name.Name);
+		WriteText(writer, name.Provenance);
+		writer.Write(name.IsWildcardExport);
+		WriteText(writer, name.Kind);
+		WriteText(writer, name.Storage);
+		WriteText(writer, name.ReadOnlyKind);
+		writer.Write(name.CanReference);
+		WriteTarget(writer, name.Target);
+		WriteTarget(writer, name.ModuleValue);
+		WriteCallable(writer, name.Callable);
+		WriteClass(writer, name.Class);
+	}
+
+	private static CompiledModuleName ReadName(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Name = ReadText(reader),
+		Provenance = ReadText(reader),
+		IsWildcardExport = reader.ReadBoolean(),
+		Kind = ReadText(reader),
+		Storage = ReadText(reader),
+		ReadOnlyKind = ReadText(reader),
+		CanReference = reader.ReadBoolean(),
+		Target = ReadTarget(reader),
+		ModuleValue = ReadTarget(reader),
+		Callable = ReadCallable(reader),
+		Class = ReadClass(reader, 0),
+	};
+
+	private static void WriteTarget(BinaryWriter writer, CompiledBindingTarget target)
+	{
+		if (!Present(writer, target)) return;
+		if (Present(writer, target.Script))
+		{
+			writer.Write(target.Script.UnitSlot);
+			writer.Write(target.Script.ModuleSlot);
+			WriteText(writer, target.Script.TypePath);
+			WriteText(writer, target.Script.MemberName);
+			WriteText(writer, target.Script.Name);
+		}
+		if (Present(writer, target.External))
+		{
+			WriteText(writer, target.External.AssemblyName);
+			WriteText(writer, target.External.TypeName);
+			WriteText(writer, target.External.MemberName);
+		}
+	}
+
+	private static CompiledBindingTarget ReadTarget(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Script = !reader.ReadBoolean() ? null
+			: new(reader.ReadInt32(), reader.ReadInt32(), ReadText(reader), ReadText(reader), ReadText(reader)),
+		External = !reader.ReadBoolean() ? null : new(ReadText(reader), ReadText(reader), ReadText(reader)),
+	};
+
+	private static void WriteCallable(BinaryWriter writer, CompiledCallable callable)
+	{
+		if (!Present(writer, callable)) return;
+		WriteImmutable(writer, callable.Parameters, WriteParameter);
+		WriteText(writer, callable.ImplementationMethodName);
+	}
+
+	private static CompiledCallable ReadCallable(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Parameters = ReadImmutable(reader, ReadParameter),
+		ImplementationMethodName = ReadText(reader),
+	};
+
+	private static void WriteParameter(BinaryWriter writer, CompiledParameter parameter)
+	{
+		if (!Present(writer, parameter)) return;
+		WriteText(writer, parameter.Name);
+		writer.Write(parameter.IsOptional);
+		writer.Write(parameter.IsByRef);
+		writer.Write(parameter.IsVariadic);
+	}
+
+	private static CompiledParameter ReadParameter(BinaryReader reader) =>
+		!reader.ReadBoolean() ? null : new(ReadText(reader), reader.ReadBoolean(), reader.ReadBoolean(), reader.ReadBoolean());
+
+	private static void WriteClass(BinaryWriter writer, CompiledClass shape)
+	{
+		if (!Present(writer, shape)) return;
+		WriteText(writer, shape.Name);
+		WriteText(writer, shape.TypePath);
+		writer.Write(shape.IsStruct);
+		writer.Write(shape.IsInlineCSharp);
+		WriteTarget(writer, shape.Base);
+		WriteCallable(writer, shape.Constructor);
+		WriteImmutable(writer, shape.Members, WriteMember);
+		WriteImmutable(writer, shape.NestedClasses, WriteClass);
+	}
+
+	private static CompiledClass ReadClass(BinaryReader reader, int depth)
+	{
+		if (!reader.ReadBoolean()) return null;
+		if (depth > MaximumClassNesting) throw new InvalidDataException("Compiled class shapes are nested too deeply.");
+		return new()
+		{
+			Name = ReadText(reader),
+			TypePath = ReadText(reader),
+			IsStruct = reader.ReadBoolean(),
+			IsInlineCSharp = reader.ReadBoolean(),
+			Base = ReadTarget(reader),
+			Constructor = ReadCallable(reader),
+			Members = ReadImmutable(reader, ReadMember),
+			NestedClasses = ReadImmutable(reader, nested => ReadClass(nested, depth + 1)),
+		};
+	}
+
+	private static void WriteMember(BinaryWriter writer, CompiledClassMember member)
+	{
+		if (!Present(writer, member)) return;
+		WriteText(writer, member.Name);
+		writer.Write(member.IsStatic);
+		WriteCallable(writer, member.Call);
+		WriteCallable(writer, member.Get);
+		WriteCallable(writer, member.Set);
+	}
+
+	private static CompiledClassMember ReadMember(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Name = ReadText(reader),
+		IsStatic = reader.ReadBoolean(),
+		Call = ReadCallable(reader),
+		Get = ReadCallable(reader),
+		Set = ReadCallable(reader),
+	};
+
+	private static void WriteInstance(BinaryWriter writer, UnitInstance instance)
+	{
+		if (!Present(writer, instance)) return;
+		WriteText(writer, instance.CodeId);
+		WriteList(writer, instance.Bindings, WriteInt);
+		writer.Write(instance.AssetScope);
+	}
+
+	// The instance's source metadata travels in the compressed metadata block.
+	private static UnitInstance ReadInstance(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		CodeId = ReadText(reader),
+		Bindings = ReadList(reader, ReadInt),
+		AssetScope = reader.ReadInt32(),
+	};
+
+	private static void WriteReference(BinaryWriter writer, GraphModuleReference reference)
+	{
+		if (!Present(writer, reference)) return;
+		writer.Write(reference.InstanceIndex);
+		writer.Write(reference.ModuleSlot);
+	}
+
+	private static GraphModuleReference ReadReference(BinaryReader reader) =>
+		!reader.ReadBoolean() ? null : new(reader.ReadInt32(), reader.ReadInt32());
+
+	private static void WriteSchedule(BinaryWriter writer, GraphSchedule schedule)
+	{
+		if (!Present(writer, schedule)) return;
+		WriteReference(writer, schedule.Entry);
+		WriteList(writer, schedule.Startup, WriteReference);
+		WriteList(writer, schedule.Declarations, WriteReference);
+		WriteList(writer, schedule.AutoExecute, WriteReference);
+		WriteList(writer, schedule.ScriptThread, WriteReference);
+	}
+
+	private static GraphSchedule ReadSchedule(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Entry = ReadReference(reader),
+		Startup = ReadList(reader, ReadReference),
+		Declarations = ReadList(reader, ReadReference),
+		AutoExecute = ReadList(reader, ReadReference),
+		ScriptThread = ReadList(reader, ReadReference),
+	};
+
+	// The application's resources travel as their own table after the code images.
+	private static void WriteApplication(BinaryWriter writer, ApplicationMetadata application)
+	{
+		if (!Present(writer, application)) return;
+		WriteText(writer, application.Name);
+		writer.Write(application.IsSourceRun);
+		writer.Write(application.IsStdin);
+		WriteText(writer, application.ScriptPath);
+		WriteText(writer, application.StartupName);
+		writer.Write(application.ErrorStdOut);
+		writer.Write(application.CapabilityErrorStdOut);
+		writer.Write(application.LoadPackages);
+		WriteBlob(writer, application.Manifest);
+	}
+
+	private static ApplicationMetadata ReadApplication(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Name = ReadText(reader),
+		IsSourceRun = reader.ReadBoolean(),
+		IsStdin = reader.ReadBoolean(),
+		ScriptPath = ReadText(reader),
+		StartupName = ReadText(reader),
+		ErrorStdOut = reader.ReadBoolean(),
+		CapabilityErrorStdOut = reader.ReadBoolean(),
+		LoadPackages = reader.ReadBoolean(),
+		Manifest = ReadBlob(reader),
+	};
+
+	// The site table follows as packed integers.
+	private static void WriteSource(BinaryWriter writer, SourceMetadata source)
+	{
+		if (!Present(writer, source)) return;
+		WriteText(writer, source.CodeId);
+		WriteList(writer, source.Files, WriteFile);
+		WriteList(writer, source.GroupFiles, WriteInt);
+		WriteList(writer, source.Warnings, WriteWarning);
+		WriteList(writer, source.ModuleNames, WriteModuleName);
+		WriteList(writer, source.DllLoads, WriteDllLoad);
+	}
+
+	private static SourceMetadata ReadSource(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		CodeId = ReadText(reader),
+		Files = ReadList(reader, ReadFile),
+		GroupFiles = ReadList(reader, ReadInt),
+		Warnings = ReadList(reader, ReadWarning),
+		ModuleNames = ReadList(reader, ReadModuleName),
+		DllLoads = ReadList(reader, ReadDllLoad),
+	};
+
+	private static void WriteFile(BinaryWriter writer, SourceFile file)
+	{
+		if (!Present(writer, file)) return;
+		WriteText(writer, file.Name);
+		WriteText(writer, file.LineFile);
+		WriteText(writer, file.Text);
+	}
+
+	private static SourceFile ReadFile(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Name = ReadText(reader),
+		LineFile = ReadText(reader),
+		Text = ReadText(reader),
+	};
+
+	private static void WriteWarning(BinaryWriter writer, SourceWarning warning)
+	{
+		if (!Present(writer, warning)) return;
+		WriteText(writer, warning.Mode);
+		WriteText(writer, warning.Message);
+		writer.Write(warning.Site);
+	}
+
+	private static SourceWarning ReadWarning(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Mode = ReadText(reader),
+		Message = ReadText(reader),
+		Site = reader.ReadInt32(),
+	};
+
+	private static void WriteModuleName(BinaryWriter writer, ModuleSourceName name)
+	{
+		if (!Present(writer, name)) return;
+		WriteText(writer, name.TypeName);
+		WriteText(writer, name.Name);
+	}
+
+	private static ModuleSourceName ReadModuleName(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		TypeName = ReadText(reader),
+		Name = ReadText(reader),
+	};
+
+	private static void WriteDllLoad(BinaryWriter writer, SourceDllLoad load)
+	{
+		if (!Present(writer, load)) return;
+		WriteText(writer, load.Path);
+		writer.Write(load.IgnoreMissing);
+		WriteText(writer, load.Directory);
+		writer.Write(load.Site);
+	}
+
+	private static SourceDllLoad ReadDllLoad(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		Path = ReadText(reader),
+		IgnoreMissing = reader.ReadBoolean(),
+		Directory = ReadText(reader),
+		Site = reader.ReadInt32(),
+	};
+}

@@ -2,7 +2,7 @@ namespace Keysharp.Main;
 
 /// <summary>
 /// Thin client for the compile server. Connects to (and, on request, spawns) a daemon with a matching
-/// build fingerprint, and returns compiled assembly bytes so the caller can run them via the lean path.
+/// build fingerprint, and returns a compiled graph so the caller can run it via the lean path.
 /// </summary>
 internal static class CompileClient
 {
@@ -23,12 +23,15 @@ internal static class CompileClient
 	/// Compiles through the shared daemon, starting one if needed. Waiting lets concurrent launches share one
 	/// compiler; DaemonCoordinator resolves racing spawns. Unavailable leaves compilation to the caller.
 	/// </summary>
-	internal static DaemonReply CompileViaServer(CliCommand command)
+	internal static DaemonReply CompileViaServer(CliCommand command) =>
+		CompileViaServer(command.CreateCompileRequest(), command.DaemonWorkingDirectory);
+
+	internal static DaemonReply CompileViaServer(ScriptCompileRequest request, string workingDirectory = null)
 	{
 		// Wait for an existing owner before spawning; do not retry a request that exhausted its deadline.
 		var sw = Stopwatch.StartNew();
 
-		if (TryCompile(command, 0) is { } reply)
+		if (TryCompile(request, 0, workingDirectory) is { } reply)
 			return reply;
 
 		if (sw.Elapsed >= CompileDaemonProtocol.RequestDeadline || (!DaemonCoordinator.HasLiveOwner(CompileServer.PipeName) && !TrySpawnServer()))
@@ -38,7 +41,7 @@ internal static class CompileClient
 		sw.Restart();
 
 		do
-			if (TryCompile(command, (int)Math.Max(1, (SpawnWaitTimeout - sw.Elapsed).TotalMilliseconds)) is { } answer)
+			if (TryCompile(request, (int)Math.Max(1, (SpawnWaitTimeout - sw.Elapsed).TotalMilliseconds), workingDirectory) is { } answer)
 				return answer;
 		while (sw.Elapsed < SpawnWaitTimeout);
 
@@ -51,9 +54,12 @@ internal static class CompileClient
 	/// itself failed, answer <see cref="CompileDaemonStatus.Unavailable"/>.
 	/// </summary>
 	internal static DaemonReply TryCompile(CliCommand command, int connectTimeoutMs = 1000) =>
-		CompileDaemonClient.TryCompile(command.CreateCompileRequest(),
+		TryCompile(command.CreateCompileRequest(), connectTimeoutMs, command.DaemonWorkingDirectory);
+
+	private static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs, string workingDirectory) =>
+		CompileDaemonClient.TryCompile(request,
 			new CompileDaemonEndpoint(CompileServer.PipeName, Assembly.GetEntryAssembly()?.Location, Environment.ProcessPath, CompileDaemonClient.FindDotnetHost()),
-			connectTimeoutMs, command.FromStdin ? command.ScriptDir : null);
+			connectTimeoutMs, workingDirectory);
 
 	/// <summary>
 	/// Launches "<this host> --daemon" detached so it outlives the current process. The spawned daemon runs

@@ -34,13 +34,32 @@ public class AppManifestTests : TestRunner
 			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromAssembly(assembly)).Message,
 				Does.Contain("structurally valid ICO"));
 		}
+
+		var binary = new AppManifest { Icon = "assets/app.ico" }.WriteBinary();
+		Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromBinary(binary,
+			_ => throw new IOException("cannot open icon"), "binary manifest")).Message,
+			Does.Contain("binary manifest").And.Contain("cannot open icon"));
 	}
 
-	[Test]
-	public void FailureIsolation()
+	[TestCase(false), TestCase(true)]
+	public void FailureIsolation(bool compiledGraph)
 	{
+		Type programType;
+		if (compiledGraph)
+		{
+			var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nx := 1\n",
+				CompilationName = "manifest_failure",
+			});
+			Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+			var graph = compilation.CompiledGraph;
+			graph = graph with { Application = graph.Application with { Manifest = [0xff] } };
+			programType = CompiledUnitLoader.Load(graph, isCompiled: false).GetType(graph.EntryUnit.Descriptor.ProgramTypeName, throwOnError: true);
+		}
+		else
+			programType = BuildAssemblyWithManifest("{").GetType("AppManifestMarker", throwOnError: true);
 		var previous = Script.TheScript;
-		var programType = BuildAssemblyWithManifest("{").GetType("AppManifestMarker", throwOnError: true);
 		_ = Assert.Throws<InvalidDataException>(() => new Script(programType));
 		Assert.That(Script.TheScript, Is.SameAs(previous));
 	}
@@ -140,7 +159,7 @@ public class AppManifestTests : TestRunner
 				Name = "RoundTrip", Title = "Title", Description = "Description", Configuration = "Release", Company = "Company",
 				Product = "Product", Copyright = "Copyright", Trademark = "Trademark", Version = "1.2.3.4", Icon = "assets/app.ico",
 				TrayIcon = "icons/library.dll", NoTrayIcon = false, TrayIconNumber = -12, GuiTheme = "Dark", SingleInstance = "Force",
-				ConsoleApp = true, HookMutexName = "RoundTripMutex", DesktopEntry = "keysharp-roundtrip", Files = ["assets/a.txt"]
+				ConsoleApp = true, HookMutexName = "RoundTripMutex", ApplicationId = "org.keysharp.roundtrip", Files = ["assets/a.txt"]
 			},
 			new() { TrayIcon = "icons/library.dll", TrayIconResource = "ApplicationIcon" },
 		];
@@ -150,8 +169,47 @@ public class AppManifestTests : TestRunner
 			Assert.That(samples.Any(sample => key.GetValue(sample) != null), $"No sample sets '{key.Name}'.");
 
 		foreach (var sample in samples)
+		{
 			Assert.That(AppManifest.Read(sample.Write()).Write(), Is.EqualTo(sample.Write()));
+			// The graph's binary copy is what a launch reads; the icons it names come from the same resources.
+			Assert.That(AppManifest.FromBinary(sample.WriteBinary(), _ => new MemoryStream(MinimalIcon()), "sample").Write(),
+				Is.EqualTo(sample.Write()));
+		}
+
+		Assert.That(AppManifest.FromBinary(null, _ => null, "none"), Is.Null);
+		var truncated = samples[0].WriteBinary()[..^1];
+		Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromBinary(truncated, _ => null, "truncated")).Message,
+			Does.Contain("truncated is invalid"));
+		var invalidUtf8 = samples[0].WriteBinary();
+		invalidUtf8[invalidUtf8.AsSpan().IndexOf(Encoding.UTF8.GetBytes(samples[0].Name))] = 0xff;
+		Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromBinary(invalidUtf8, _ => null, "manifest sample")).Message,
+			Does.Contain("manifest sample is invalid").And.Contain("Invalid UTF-8"));
 	}
+
+	[TestCase("keysharp", true), TestCase("com.example.My-Tool2", true), TestCase("io.github.foo_bar.App", true), TestCase("org.7zip.App", true)]
+	[TestCase(".example", false), TestCase("example.", false), TestCase("example..tool", false), TestCase("example tool", false)]
+	[TestCase("exämple.tool", false), TestCase("example.tool.desktop", false), TestCase("example.tool.DESKTOP", false)]
+	[TestCase("a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true)]
+	[TestCase("a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false)]
+	public void ApplicationIdValidation(string id, bool valid)
+	{
+		Assert.That(AppManifest.IsValidApplicationId(id), Is.EqualTo(valid));
+		var json = $"{{\"applicationId\":{System.Text.Json.JsonSerializer.Serialize(id)},\"files\":[]}}";
+
+		if (valid)
+			Assert.That(AppManifest.Read(json).ApplicationId, Is.EqualTo(id));
+		else
+			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.Read(json)).Message, Does.Contain("'applicationId' must be an application identifier"));
+	}
+
+	[TestCase(null, "declared.product", "declared.product")]
+	[TestCase(" ", "declared.product", "declared.product")]
+	[TestCase(" environment.product ", "declared.product", "environment.product")]
+	[TestCase("environment.product.desktop", "declared.product", "declared.product")]
+	[TestCase("environment product", "declared.product", "declared.product")]
+	[TestCase(null, null, "keysharp")]
+	public void ResolveApplicationId(string environmentValue, string declaredValue, string expected) =>
+		Assert.That(AppManifest.ResolveApplicationId(environmentValue, declaredValue), Is.EqualTo(expected));
 
 	[Test]
 	public void TrayDefaults()

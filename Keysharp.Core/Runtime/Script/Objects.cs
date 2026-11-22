@@ -296,7 +296,7 @@ namespace Keysharp.Runtime
 		/// </summary>
 		internal static bool IsNestedInClass(Type type, Script script) =>
 			type.DeclaringType != null
-			&& type.DeclaringType != script.ProgramType
+			&& type.DeclaringType != script.ProgramType && !script.Units.IsProgramType(type.DeclaringType)
 			&& !IsModule(type.DeclaringType);
 
 		/// <summary>
@@ -322,7 +322,8 @@ namespace Keysharp.Runtime
 		// Most members carry no such attribute, which IsDefined answers without the arrays GetCustomAttribute builds even
 		// when nothing matches.
 		public static string GetUserDeclaredName(MemberInfo mb) =>
-			mb.IsDefined(typeof(UserDeclaredNameAttribute), false) ? mb.GetCustomAttribute<UserDeclaredNameAttribute>().Name : null;
+			mb is Type type && typeof(Module).IsAssignableFrom(type) && CompiledUnitLoader.GetModuleName(type) is { } moduleName ? moduleName
+			: mb.IsDefined(typeof(UserDeclaredNameAttribute), false) ? mb.GetCustomAttribute<UserDeclaredNameAttribute>().Name : null;
 
 		public static object SetObject(object item, params object[] args)
 		{

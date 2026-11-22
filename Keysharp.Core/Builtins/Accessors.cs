@@ -17,12 +17,9 @@ namespace Keysharp.Builtins
 		internal object iconNumber = 1L;
 		internal string iconTip;
 		internal string scriptName = "";
-		internal long inputLevel;
 		internal string menuMaskKey = "";
 		internal long clipboardTimeout = 1000L;
 		internal long hotIfTimeout = Accessors.DefaultHotIfTimeout;
-		internal bool maxThreadsBuffer;
-		internal uint maxThreadsPerHotkey = 1u;
 		internal ThreadConfigData threadConfigDataPrototype = new(); // Used (and set by) the auto-execute section
 	}
 
@@ -566,7 +563,12 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// True if the current executing assembly is a compiled script, false otherwise;
 		/// </summary>
-		public static bool A_IsCompiled => !isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && string.IsNullOrEmpty(assembly.Location));
+		public static bool A_IsCompiled => Script.TheScript?.Units.IsCompiled
+			?? (!isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && string.IsNullOrEmpty(assembly.Location)));
+
+		// A script that is the process's own program is compiled whatever the file is called.
+		internal static bool IsCompiledHost(Assembly program) =>
+			!isScriptHost || program != null && program == Assembly.GetEntryAssembly();
 
 		// Whether this process runs the scripts it is handed rather than being a compiled script's own executable.
 		private static readonly bool isScriptHost = Path.GetFileName(
@@ -1171,7 +1173,7 @@ namespace Keysharp.Builtins
 				var script = Script.TheScript;
 
 				if (A_IsCompiled)
-					return Path.GetDirectoryName(GetAssembly().Location);
+					return Path.GetDirectoryName(script.Units.ScriptFullPath ?? GetAssembly().Location);
 				else if (script.scriptPath == "*")
 					return A_WorkingDir as string;
 				else
@@ -1182,7 +1184,8 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The full path of the script location.
 		/// </summary>
-		public static string A_ScriptFullPath => A_IsCompiled ? A_AhkPath : Script.TheScript.scriptPath;
+		public static string A_ScriptFullPath => A_IsCompiled
+			? Script.TheScript?.Units.ScriptFullPath ?? A_AhkPath : Script.TheScript.scriptPath;
 
 		/// <summary>
 		/// The unique ID (HWND/handle) of the script's hidden main window.
@@ -1553,7 +1556,7 @@ namespace Keysharp.Builtins
 		/// process's entry assembly — for a script launched by the launcher that is Keysharp itself, which is the
 		/// right answer to "what application is this?" when no script has claimed an identity of its own.
 		/// </remarks>
-		internal static Assembly GetAssembly() => Script.TheScript?.ProgramType?.Assembly ?? ScriptExecutionState.Assembly
+		internal static Assembly GetAssembly() => Script.TheScript?.Units.ArtifactOwner ?? ScriptExecutionState.Assembly
 			?? Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
 
 		/// <summary>
@@ -1687,26 +1690,26 @@ namespace Keysharp.Builtins
 		}
 
 		/// <summary>
-		/// The value specified by #MaxThreadsBuffer.
+		/// The calling module's #MaxThreadsBuffer setting, which its hotkeys and hotstrings created after it take.
 		/// Causes some or all hotkeys to buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached.
 		/// </summary>
 		public static object A_MaxThreadsBuffer
 		{
-			get => Script.TheScript.AccessorData.maxThreadsBuffer;
-			set => Script.TheScript.AccessorData.maxThreadsBuffer = ForceBool(value);
+			get => Script.TheScript.DeclarationDefaults.MaxThreadsBuffer;
+			set => Script.TheScript.DeclarationDefaults.MaxThreadsBuffer = ForceBool(value);
 		}
 
 		/// <summary>
-		/// The value specified by #MaxThreadsPerHotkey.
+		/// The calling module's #MaxThreadsPerHotkey setting, which its hotkeys and hotstrings created after it take.
 		/// The maximum number of simultaneous threads per hotkey or hotstring.
 		/// </summary>
 		public static object A_MaxThreadsPerHotkey
 		{
-			get => Script.TheScript.AccessorData.maxThreadsPerHotkey;
+			get => Script.TheScript.DeclarationDefaults.MaxThreadsPerHotkey;
 			set
 			{
 				if (value.CoerceLong(out var v))
-					Script.TheScript.AccessorData.maxThreadsPerHotkey = unchecked((uint)v);
+					Script.TheScript.DeclarationDefaults.MaxThreadsPerHotkey = unchecked((uint)v);
 			}
 		}
 
@@ -1856,32 +1859,32 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The default case sensitivity of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringCaseSensitive => Script.TheScript.HotstringManager.hsCaseSensitive;
+		public static bool A_DefaultHotstringCaseSensitive => Script.TheScript.DeclarationDefaults.CaseSensitive;
 
 		/// <summary>
 		/// The default case conformity of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringConformToCase => Script.TheScript.HotstringManager.hsConformToCase;
+		public static bool A_DefaultHotstringConformToCase => Script.TheScript.DeclarationDefaults.ConformToCase;
 
 		/// <summary>
 		/// The default inside word detection of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringDetectWhenInsideWord => Script.TheScript.HotstringManager.hsDetectWhenInsideWord;
+		public static bool A_DefaultHotstringDetectWhenInsideWord => Script.TheScript.DeclarationDefaults.DetectWhenInsideWord;
 
 		/// <summary>
 		/// The default backspacing of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringDoBackspace => Script.TheScript.HotstringManager.hsDoBackspace;
+		public static bool A_DefaultHotstringDoBackspace => Script.TheScript.DeclarationDefaults.DoBackspace;
 
 		/// <summary>
 		/// The default recognizer reset mode of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringDoReset => Script.TheScript.HotstringManager.hsDoReset;
+		public static bool A_DefaultHotstringDoReset => Script.TheScript.DeclarationDefaults.DoReset;
 
 		/// <summary>
 		/// The default end char mode of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringEndCharRequired => Script.TheScript.HotstringManager.hsEndCharRequired;
+		public static bool A_DefaultHotstringEndCharRequired => Script.TheScript.DeclarationDefaults.EndCharRequired;
 
 		/// <summary>
 		/// The default end chars of hotstrings.
@@ -1891,7 +1894,7 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The default end chars of hotstrings.
 		/// </summary>
-		public static long A_DefaultHotstringKeyDelay => Script.TheScript.HotstringManager.hsKeyDelay;
+		public static long A_DefaultHotstringKeyDelay => Script.TheScript.DeclarationDefaults.KeyDelay;
 
 		/// <summary>
 		/// Whether mouse clicks reset the hotstring recognizer.
@@ -1901,17 +1904,17 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The default end char omission mode of hotstrings.
 		/// </summary>
-		public static bool A_DefaultHotstringOmitEndChar => Script.TheScript.HotstringManager.hsOmitEndChar;
+		public static bool A_DefaultHotstringOmitEndChar => Script.TheScript.DeclarationDefaults.OmitEndChar;
 
 		/// <summary>
 		/// The default priority of hotstrings.
 		/// </summary>
-		public static long A_DefaultHotstringPriority => Script.TheScript.HotstringManager.hsPriority;
+		public static long A_DefaultHotstringPriority => Script.TheScript.DeclarationDefaults.Priority;
 
 		/// <summary>
 		/// The default send mode of hotstrings: Event, Input, Play or InputThenPlay.
 		/// </summary>
-		public static string A_DefaultHotstringSendMode => Accessors.SendModeToString(Script.TheScript.HotstringManager.hsSendMode);
+		public static string A_DefaultHotstringSendMode => Accessors.SendModeToString(Script.TheScript.DeclarationDefaults.SendMode);
 
 		/// <summary>
 		/// The default send raw mode of hotstrings: NotRaw, Raw or RawText.
@@ -1920,7 +1923,9 @@ namespace Keysharp.Builtins
 		{
 			get
 			{
-				switch (Script.TheScript.HotstringManager.hsSendRaw)
+				var sendRaw = Script.TheScript.DeclarationDefaults.SendRaw;
+
+				switch (sendRaw)
 				{
 					case SendRawModes.NotRaw:
 						return "NotRaw";
@@ -1932,7 +1937,7 @@ namespace Keysharp.Builtins
 						return "RawText";
 
 					default:
-						return (string)Errors.ErrorOccurred($"Unknown hotstring raw mode \"{Script.TheScript.HotstringManager.hsSendRaw}\". Expected NotRaw, Raw or RawText.", DefaultErrorString);
+						return (string)Errors.ErrorOccurred($"Unknown hotstring raw mode \"{sendRaw}\". Expected NotRaw, Raw or RawText.", DefaultErrorString);
 				}
 			}
 		}

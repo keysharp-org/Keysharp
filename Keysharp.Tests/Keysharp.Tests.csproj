@@ -79,6 +79,12 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Compile Include="..\Keyview\KeyviewCompilerRunner.cs" Link="Keyview\KeyviewCompilerRunner.cs" />
+		<Compile Include="..\Keyview\KeyviewDocumentState.cs" Link="Keyview\KeyviewDocumentState.cs" />
+		<Compile Include="..\Keyview\KeyviewDocumentCompiler.cs" Link="Keyview\KeyviewDocumentCompiler.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<None Update="Code\Gui\killbill.png">
 			<CopyToOutputDirectory>Never</CopyToOutputDirectory>
 		</None>

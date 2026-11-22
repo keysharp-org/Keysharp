@@ -68,12 +68,11 @@ Build output lands in `bin/Debug/net10.0-windows/` (or the appropriate TFM subfo
 ./bin/Debug/net10.0-windows/Keysharp.exe myscript.ahk
 
 # Useful flags
---transpile          # emit generated C# alongside the script and exit (great for debugging transpiler)
+--transpile          # export the script as a buildable C# project (<name>-csharp) and exit
 --validate           # compile-check only, do not run
---compile exe        # emit a standalone .exe and exit
---compile exe-min    # like exe, with dependencies embedded
---compile asm        # emit a .cks assembly beside the script and exit; several scripts may follow,
+--compile            # emit a .cks assembly beside the script and exit; several scripts may follow,
                      #   each compiled beside its own source, sharing one warm compiler
+--compile:exe        # emit one executable file (a .app for a GUI script on macOS) and exit
 --dest <path>        # send --compile's output to <path> (or * for stdout); one output, so one script
 ```
 
@@ -137,7 +136,7 @@ See `Keysharp.Tests/TESTING.md` for the test-boundary, naming, and category conv
 5. The compiled assembly is loaded and its entry point is invoked.
 6. At runtime, AHK built-ins dispatch to the static methods in `Keysharp.Core/Builtins/`.
 
-Use `--transpile` to see the C# that step 3 produces — this is the fastest way to debug lowering issues. It leaves out the per-statement location stamps (`KS_frame.Location = N;`), which the compiled tree carries for `Error.Stack` and `Line`, and the `global::` that roots framework names; Keyview's Full code view shows both.
+To debug lowering, read the C# that step 3 produces in Keyview, which shows each unit as a normal run splits them, also when the C# fails to compile. Its default view leaves out the per-statement location stamps (`KS_frame.Location = N;`) and the `global::` that roots framework names; Full code shows both. `--transpile` exports a script that compiles as a project you can build, run and debug with `dotnet`, with every source file lowered into one unit.
 
 ## Platform-specific code
 

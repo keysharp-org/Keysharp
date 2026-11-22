@@ -155,7 +155,7 @@
 		<!-- Publish does not prune, so a .cks from an earlier build would pass for one this run produced. -->
 		<Delete Files="@(_ExpectedCks);$(_DashInPlace);$(_DashFallback)" />
 		<!-- One process for the whole batch: separate hosts cost ~5s each, this costs 13s for all of them. -->
-		<Exec Condition="'@(_BundledScript)' != ''" Command="&quot;$(_KsHost)&quot; --errorstdout --compile asm @(_BundledScript->'&quot;%(FullPath)&quot;', ' ')" WorkingDirectory="$(_Out)" ContinueOnError="true" />
+		<Exec Condition="'@(_BundledScript)' != ''" Command="&quot;$(_KsHost)&quot; --errorstdout --compile @(_BundledScript->'&quot;%(FullPath)&quot;', ' ')" WorkingDirectory="$(_Out)" ContinueOnError="true" />
 		<!-- The Dash is the one script whose assembly is not named after its source: a bare launch finds it
 		     through the ordinary <exe-name>.cks probe, so it has to sit at the app root. Moving it keeps it in
 		     the batch. Safe while the Dash needs no sidecar files - DeploySupportFiles writes those beside the

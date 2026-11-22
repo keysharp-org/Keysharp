@@ -1,16 +1,61 @@
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Keysharp.Components.Scripting;
 
 namespace Keysharp.Compilation
 {
 	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit);
+
+	/// <summary>What a project export needs beside a lowered unit's tree: its inline C# as it is compiled with the unit and
+	/// the source file of each tree, and each scope's unit-local class name and source file in the order of the tree's
+	/// members. A source file is null for source text.</summary>
+	internal sealed record UnitSourceParts(Microsoft.CodeAnalysis.SyntaxTree[] Inline, string[] InlineFiles, (string ClassName, string SourceFile)[] Scopes);
 
 	/// <summary>Outputs and diagnostics for one script compilation.</summary>
 	public sealed class ScriptCompilationResult
 	{
 		private string inlineCode;
 
-		/// <summary>The lowered tree, or null on failure.</summary>
-		public CompilationUnitSyntax Unit { get; internal set; }
+
+		/// <summary>The compiled units and instances of a successful compilation, in dependency order, with its schedule.</summary>
+		public CompiledUnitGraph CompiledGraph { get; internal set; }
+		/// <summary>Roslyn's warnings about the script's inline C#, from the emission of the unit holding it.</summary>
+		internal Microsoft.CodeAnalysis.Diagnostic[] InlineWarnings { get; set; }
+		/// <summary>The application's launch data and error routing, which the compiled graph carries beside its units.</summary>
+		internal ApplicationMetadata Application { get; set; } = new();
+		/// <summary>The #App assembly attributes, which an artifact's bootstrap carries.</summary>
+		internal IReadOnlyList<(string Attr, string Value)> ApplicationAttributes { get; set; } = [];
+		/// <summary>The C# of each instance's unit, in graph order, as it is compiled; null for a unit taken from an
+		/// earlier request's lowering, which was not lowered.</summary>
+		internal IReadOnlyList<Lazy<CompilationUnitSyntax>> UnitTrees { get; set; }
+		internal IReadOnlyList<string> UnitCodeHeaders { get; set; }
+		/// <summary>The request is a <see cref="ScriptCompilationOutput.CSharpProject"/>, which needs <see cref="UnitParts"/>.</summary>
+		internal bool ExportsProject { get; set; }
+		/// <summary>Parallel to <see cref="UnitTrees"/> when <see cref="ExportsProject"/>; otherwise null.</summary>
+		internal IReadOnlyList<UnitSourceParts> UnitParts { get; set; }
+		/// <summary>The units taken from earlier requests' lowerings, and what this request's lowering records for later ones.</summary>
+		internal Syntax.SourceReuseState SourceReuse { get; set; }
+		/// <summary>Describes the given bound modules, in order, with the address of each module by code name; set by a
+		/// successful lowering.</summary>
+		internal Func<IReadOnlyList<string>, Func<string, CompiledModuleAddress>, ImmutableArray<CompiledModuleInterface>> DescribeModules { get; set; }
+		/// <summary>The program-wide source metadata each unit's instance takes its part of.</summary>
+		public SourceMetadata SourceMetadata { get; internal set; }
+		/// <summary>The lowered top-level module classes by code name, or null when lowering failed.</summary>
+		internal IReadOnlyDictionary<string, ClassDeclarationSyntax> ModuleClasses { get; set; }
+		/// <summary>Collects every diagnostic Roslyn reports while emitting this compilation's units, when a caller asks for them.</summary>
+		internal List<Microsoft.CodeAnalysis.Diagnostic> DiagnosticSink { get; set; }
+		/// <summary>The program-wide sites each top-level module class addresses, in its own order.</summary>
+		internal IReadOnlyDictionary<string, int[]> ScopeSites { get; set; }
+		/// <summary>The top-level module class each alias of a top-level module class stands for, by alias number.</summary>
+		internal IReadOnlyDictionary<string, string[]> ScopeAliases { get; set; }
+		/// <summary>The top-level module class each warning of <see cref="SourceMetadata"/> was found in, or null.</summary>
+		internal IReadOnlyList<string> WarningScopes { get; set; }
+		internal Syntax.SourceUnitPlan UnitPlan { get; set; }
+		/// <summary>Compiled artifacts beside the imported source files, which may seed the unit code cache.</summary>
+		internal IReadOnlyList<string> ArtifactCandidates { get; set; } = [];
+		/// <summary>The unit reuse report, when the request asked for one and compilation succeeded.</summary>
+		internal UnitReuseReport UnitReuseReport { get; set; }
+		internal IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> ReferenceSnapshot { get; set; }
+		internal IReadOnlyDictionary<string, byte[]> ResourceSnapshot { get; set; }
 
 		internal string ScriptPath { get; set; }
 
@@ -42,9 +87,6 @@ namespace Keysharp.Compilation
 
 		/// <summary>The lowered C#, when the compile was asked for it, also when the C# failed to compile.</summary>
 		internal string GeneratedCode { get; set; }
-
-		/// <summary>The text of each source file by file index, which a compile that is about to run embeds; null otherwise.</summary>
-		internal IReadOnlyList<string> SourceTexts { get; set; }
 
 		/// <summary>Formatted script and inline-C# warnings.</summary>
 		public string Warnings { get; internal set; }

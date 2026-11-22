@@ -1,9 +1,11 @@
 namespace Keyview;
 
-internal sealed record KeyviewCompileResult(byte[] AssemblyBytes, string TrimmedCode, Lazy<string> FullCode,
+/// <summary>A compilation and, when it succeeded, the program <c>Keysharp --assembly *</c> runs: the runtime graph and its
+/// request, which spares packaging an artifact the run would only unwrap again.</summary>
+internal sealed record KeyviewCompileResult(byte[] Program, string TrimmedCode, Lazy<string> FullCode,
 	string Error, TimeSpan Elapsed)
 {
-	internal bool Success => AssemblyBytes != null;
+	internal bool Success => Program != null;
 }
 
 internal static class KeyviewCompilerRunner
@@ -22,7 +24,7 @@ internal static class KeyviewCompilerRunner
 			var elapsed = Stopwatch.StartNew();
 			try
 			{
-				var result = compiler.Compile(new ScriptCompileRequest
+				var request = new ScriptCompileRequest
 				{
 					SourceText = inputText,
 					CompilationName = "Keyview",
@@ -31,7 +33,8 @@ internal static class KeyviewCompilerRunner
 					Output = ScriptCompilationOutput.InMemory,
 					EmitGeneratedCode = true,
 					AllowPackageRestore = false
-				});
+				};
+				var result = compiler.Compile(request);
 				var inline = result.InlineCode is { Length: > 0 } inlineCode
 					? Environment.NewLine + Environment.NewLine
 					  + "// ---- #CSharp (compiled as a separate file) ----" + Environment.NewLine + Environment.NewLine + inlineCode : "";
@@ -40,13 +43,11 @@ internal static class KeyviewCompilerRunner
 				if (!result.Success)
 					return new KeyviewCompileResult(null, code, new Lazy<string>(() => code), result.ErrorText ?? code, elapsed.Elapsed);
 
-				const string token = "[System.STAThread]";
-				var start = code.IndexOf(token, StringComparison.Ordinal);
-				var display = start < 0 ? code : code.AsSpan(start + token.Length).TrimStart("\r\n").ToString();
-				var trimmed = new StringBuilder(display.Length);
-				foreach (var line in display.SplitLines())
-					_ = trimmed.AppendLine(line.TrimNofAnyFromStart("{}\t", 2));
-				return new KeyviewCompileResult(result.AssemblyBytes, trimmed.ToString().TrimEnd('\n', '\r'),
+				using var program = new MemoryStream();
+				result.WriteRuntimeGraph(program);
+				using (var writer = new BinaryWriter(program, Encoding.UTF8, leaveOpen: true))
+					CompileDaemonProtocol.WriteRequest(writer, request);
+				return new KeyviewCompileResult(program.ToArray(), code,
 					new Lazy<string>(() => result.CompiledCode is { } compiled ? compiled + inline : code), null, elapsed.Elapsed);
 			}
 			catch (Exception ex)

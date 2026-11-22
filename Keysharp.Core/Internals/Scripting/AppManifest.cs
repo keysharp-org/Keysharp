@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Keysharp.Components.Scripting;
 
 namespace Keysharp.Internals.Scripting
 {
@@ -8,11 +9,11 @@ namespace Keysharp.Internals.Scripting
 	/// The application startup handoff built from a script's `#App { … }` blocks and standalone startup directives.
 	/// This shared storage does not define source syntax: #App contributes declarative final application data, while
 	/// standalone directives contribute resolved compiler or execution-control state needed during startup.
-	/// Built by the lowerer, embedded in the compiled assembly as the
-	/// <see cref="ResourceName"/> JSON resource, and read back by the Script constructor before any chrome
-	/// (tray icon, main window, dialogs) exists — so every key here binds earlier than the auto-exec section
-	/// could. Compiler-facing keys (Name, the assembly attributes, Icon, ConsoleApp) are additionally applied
-	/// while the assembly is built.
+	/// Built by the lowerer, carried by the compiled graph in the form <see cref="WriteBinary"/> writes, and read back by
+	/// the Script constructor before any chrome (tray icon, main window, dialogs) exists, so every key here binds earlier
+	/// than the auto-exec section could. A compiled artifact also embeds it as the <see cref="ResourceName"/> JSON resource
+	/// for inspection, which a program without a graph reads instead. Compiler-facing keys (Name, the assembly attributes,
+	/// Icon, ConsoleApp) are additionally applied while the assembly is built.
 	/// </summary>
 	internal sealed class AppManifest
 	{
@@ -49,8 +50,9 @@ namespace Keysharp.Internals.Scripting
 		[JsonPropertyName("singleInstance")] public string SingleInstance { get; set; }
 		[JsonPropertyName("consoleApp")] public bool? ConsoleApp { get; set; }
 		[JsonPropertyName("hookMutexName")] public string HookMutexName { get; set; }
-		/// <summary>Linux desktop-file identity used for launcher integration and the Wayland app_id.</summary>
-		[JsonPropertyName("desktopEntry")] public string DesktopEntry { get; set; }
+		/// <summary>The application's identity: on Linux its desktop file ID without the .desktop suffix, each Wayland
+		/// window's app_id and the Taskbar target; on macOS the bundle identifier of the .app --compile:exe builds.</summary>
+		[JsonPropertyName("applicationId")] public string ApplicationId { get; set; }
 		/// <summary>Script-relative, '/'-separated paths embedded for FileInstall.</summary>
 		[JsonPropertyName("files")] public List<string> Files { get; set; } = [];
 
@@ -166,6 +168,43 @@ namespace Keysharp.Internals.Scripting
 			return true;
 		}
 
+		/// <summary>
+		/// Whether <paramref name="value"/> is an application identifier: period-separated components of ASCII letters,
+		/// digits, hyphens and underscores, none empty, and at most 255 characters, which every desktop file ID and bundle
+		/// identifier in reverse-DNS form satisfies. A desktop file ID adds the .desktop suffix itself, so a value carrying
+		/// it would name a different file.
+		/// </summary>
+		internal static bool IsValidApplicationId(string value) =>
+			value is { Length: > 0 and <= 255 }
+			&& value.Split('.').All(component => component.Length != 0 && component.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+			&& !value.EndsWith(".desktop", StringComparison.OrdinalIgnoreCase);
+
+		internal static string ApplicationIdRule(string key) => $"{key} must be an application identifier such as com.example.MyTool: "
+			+ "letters, digits, hyphens and underscores in components separated by single periods, at most 255 characters, "
+			+ "without a .desktop suffix";
+
+		private static string ignoredApplicationId;
+
+		/// <summary>
+		/// The identifier an application announces where the environment can name one: <paramref name="environmentValue"/>,
+		/// which lets a packager or launcher give an installed script its identity without rebuilding it, when it is a valid
+		/// identifier, else <paramref name="declaredValue"/>, else Keysharp's own.
+		/// </summary>
+		internal static string ResolveApplicationId(string environmentValue, string declaredValue)
+		{
+			var value = environmentValue?.Trim();
+
+			if (IsValidApplicationId(value))
+				return value;
+
+			// Callers resolve the identity for every window and taskbar update, so a value is reported once.
+			if (!string.IsNullOrEmpty(value) && Interlocked.Exchange(ref ignoredApplicationId, value) != value)
+				_ = Keysharp.Internals.Diagnostics.Debug.WriteLine($"Ignoring the application identifier '{value}' from the environment: "
+					+ ApplicationIdRule("it"));
+
+			return declaredValue ?? "keysharp";
+		}
+
 		internal static AppManifest Read(string json) => Read(json, "The #App manifest JSON");
 
 		private static AppManifest Read(string json, string context)
@@ -221,7 +260,7 @@ namespace Keysharp.Internals.Scripting
 					case "singleInstance": manifest.SingleInstance = value.GetString(); break;
 					case "consoleApp": manifest.ConsoleApp = isNull ? null : value.GetBoolean(); break;
 					case "hookMutexName": manifest.HookMutexName = value.GetString(); break;
-					case "desktopEntry": manifest.DesktopEntry = value.GetString(); break;
+					case "applicationId": manifest.ApplicationId = value.GetString(); break;
 					case "files": manifest.Files = value.GetStringList(); break;
 				}
 			}
@@ -229,17 +268,17 @@ namespace Keysharp.Internals.Scripting
 			return manifest;
 		}
 
-		internal static AppManifest FromAssembly(Assembly asm)
-		{
-			if (asm == null)
-				return null;
+		internal static AppManifest FromAssembly(Assembly asm) => asm == null ? null
+			: FromResources(asm.GetManifestResourceStream, $"The #App manifest resource '{ResourceName}' in assembly '{asm.FullName ?? asm.GetName().Name}'");
 
-			var context = $"The #App manifest resource '{ResourceName}' in assembly '{asm.FullName ?? asm.GetName().Name}'";
+		/// <summary>The manifest among an application's resources, validated with the icons it names, or null when there is none.</summary>
+		internal static AppManifest FromResources(Func<string, Stream> open, string context)
+		{
 			Stream stream;
 
 			try
 			{
-				stream = asm.GetManifestResourceStream(ResourceName);
+				stream = open(ResourceName);
 			}
 			catch (Exception ex)
 			{
@@ -257,12 +296,7 @@ namespace Keysharp.Internals.Scripting
 				using (var reader = new StreamReader(stream, new UTF8Encoding(false, true), true))
 					manifest = Read(reader.ReadToEnd(), context);
 
-				if (manifest.Icon != null)
-					ValidateEmbeddedIcon(asm, IconResourceName, "application icon", context);
-
-				if (manifest.HasCustomTrayIcon)
-					ValidateEmbeddedIcon(asm, TrayIconResourceName, "custom tray icon", context);
-
+				ValidateIcons(manifest, open, context);
 				return manifest;
 			}
 			catch (InvalidDataException)
@@ -275,9 +309,78 @@ namespace Keysharp.Internals.Scripting
 			}
 		}
 
-		private static void ValidateEmbeddedIcon(Assembly asm, string resourceName, string description, string context)
+		/// <summary>The form of the manifest a compiled graph carries, which <see cref="FromBinary"/> reads.</summary>
+		internal byte[] WriteBinary()
 		{
-			using var stream = asm.GetManifestResourceStream(resourceName);
+			using var stream = new MemoryStream();
+			using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+			{
+				foreach (var text in (string[])[Name, Title, Description, Configuration, Company, Product, Copyright, Trademark, Version,
+					Icon, TrayIcon, TrayIconResource, GuiTheme, SingleInstance, HookMutexName, ApplicationId])
+					CompiledUnitFormat.WriteText(writer, text);
+
+				writer.Write(NoTrayIcon.HasValue);
+				if (NoTrayIcon is { } noTrayIcon)
+					writer.Write(noTrayIcon);
+				writer.Write(ConsoleApp.HasValue);
+				if (ConsoleApp is { } consoleApp)
+					writer.Write(consoleApp);
+				writer.Write(TrayIconNumber.HasValue);
+				if (TrayIconNumber is { } trayIconNumber)
+					writer.Write(trayIconNumber);
+				CompiledUnitFormat.WriteList(writer, Files, CompiledUnitFormat.WriteText);
+			}
+
+			return stream.ToArray();
+		}
+
+		/// <summary>
+		/// The manifest a compiled graph carries, validated with the icons it names, or null when there is none. Reading
+		/// the JSON copy instead would start System.Text.Json, about 8 ms of a launch.
+		/// </summary>
+		internal static AppManifest FromBinary(byte[] bytes, Func<string, Stream> open, string context)
+		{
+			if (bytes == null)
+				return null;
+
+			try
+			{
+				using var reader = CompiledUnitFormat.BlockReader(bytes);
+				string Text() => CompiledUnitFormat.ReadText(reader);
+				var manifest = new AppManifest
+				{
+					Name = Text(), Title = Text(), Description = Text(), Configuration = Text(), Company = Text(), Product = Text(),
+					Copyright = Text(), Trademark = Text(), Version = Text(), Icon = Text(), TrayIcon = Text(), TrayIconResource = Text(),
+					GuiTheme = Text(), SingleInstance = Text(), HookMutexName = Text(), ApplicationId = Text(),
+					NoTrayIcon = reader.ReadBoolean() ? reader.ReadBoolean() : null,
+					ConsoleApp = reader.ReadBoolean() ? reader.ReadBoolean() : null,
+					TrayIconNumber = reader.ReadBoolean() ? reader.ReadInt64() : null,
+					Files = [.. CompiledUnitFormat.ReadList(reader, CompiledUnitFormat.ReadText) ?? throw new InvalidDataException("it has no file list")],
+				};
+				CompiledUnitFormat.EndBlock(reader, "manifest's last key");
+
+				manifest.ValidateStructure();
+				ValidateIcons(manifest, open, context);
+				return manifest;
+			}
+			catch (Exception ex)
+			{
+				throw new InvalidDataException($"{context} is invalid: {ex.Message}", ex);
+			}
+		}
+
+		private static void ValidateIcons(AppManifest manifest, Func<string, Stream> open, string context)
+		{
+			if (manifest.Icon != null)
+				ValidateEmbeddedIcon(open, IconResourceName, "application icon", context);
+
+			if (manifest.HasCustomTrayIcon)
+				ValidateEmbeddedIcon(open, TrayIconResourceName, "custom tray icon", context);
+		}
+
+		private static void ValidateEmbeddedIcon(Func<string, Stream> open, string resourceName, string description, string context)
+		{
+			using var stream = open(resourceName);
 
 			if (stream == null)
 				throw new InvalidDataException($"{context} names {description} but its embedded payload is missing");
@@ -323,7 +426,7 @@ namespace Keysharp.Internals.Scripting
 				("name", Name), ("title", Title), ("description", Description), ("configuration", Configuration),
 				("company", Company), ("product", Product), ("copyright", Copyright), ("trademark", Trademark),
 				("version", Version), ("icon", Icon), ("trayIcon", TrayIcon), ("trayIconResource", TrayIconResource), ("guiTheme", GuiTheme),
-				("singleInstance", SingleInstance), ("hookMutexName", HookMutexName), ("desktopEntry", DesktopEntry)
+				("singleInstance", SingleInstance), ("hookMutexName", HookMutexName), ("applicationId", ApplicationId)
 			})
 				if (value is { Length: 0 })
 					throw new InvalidDataException(name switch
@@ -335,6 +438,9 @@ namespace Keysharp.Internals.Scripting
 
 			if (Version != null && !IsValidAssemblyVersion(Version))
 				throw new InvalidDataException("'version' must contain 2 to 4 decimal components from 0 to 65534");
+
+			if (ApplicationId != null && !IsValidApplicationId(ApplicationId))
+				throw new InvalidDataException(ApplicationIdRule("'applicationId'"));
 
 			void ValidateCanonicalPath(string name, string value)
 			{

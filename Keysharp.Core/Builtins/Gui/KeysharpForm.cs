@@ -305,7 +305,7 @@ namespace Keysharp.Builtins
 				_ = this.Handle;
 				#if LINUX
 				// On Wayland the titlebar/taskbar icon is resolved from the window's app_id (matched to the
-				// DESKTOP_ENTRY-selected file), not from the Window.Icon pixbuf. Use the same identity as
+				// application ID's desktop file), not from the Window.Icon pixbuf. Use the same identity as
 				// LauncherEntry so a packaged script can own its icon and taskbar state. The GdkWindow may
 				// still be unmapped at Shown, so retry once the map has settled.
 				var waylandAppId = Keysharp.Internals.LinuxDesktopIdentity.ApplicationId;

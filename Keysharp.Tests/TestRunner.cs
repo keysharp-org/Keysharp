@@ -175,28 +175,38 @@ public abstract class TestRunner
 	{
 		ResetScriptState();
 		s.SetName(name);
-		var ch = new CompilerHelper();
+		var isFile = source.IsNamedPipe() || File.Exists(source);
 		//Source handed over as text has no directory of its own, so `#Include <assert>` and friends resolve
 		//against Code/ the same way they do when the file itself is compiled.
-		var (arr, code, compilation) = ch.CompileCodeToByteArray(source, name, includeDirOverride: path);
-
-		if (arr == null)
+		var request = new ScriptCompileRequest
 		{
-			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine(code);
-			return code;
+			SourceText = isFile ? null : source,
+			ScriptPath = isFile ? source : null,
+			CompilationName = name,
+			IncludeDirectory = isFile ? null : path,
+			Output = ScriptCompilationOutput.InMemory,
+		};
+		var compilation = new CompilerComponent().Compile(request);
+		var graph = compilation.CompiledGraph;
+
+		if (graph == null)
+		{
+			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine(compilation.ErrorText);
+			return compilation.ErrorText;
 		}
 
 		// Avoid writing generated script sources into the repo tree, which can pollute subsequent test builds.
 
 		if (exeout)
 		{
-			File.WriteAllBytes("./" + name + ".exe", arr);
+			File.WriteAllBytes("./" + name + ".exe", compilation.AssemblyBytes);
 			File.WriteAllText("./" + name + ".runtimeconfig.json", CompilerHelper.GenerateRuntimeConfig());//Probably not needed for test exe outputs.
 		}
 
-		// As a launcher does: the compiled Main takes A_ScriptFullPath and A_ScriptDir from where the file runs.
-		ScriptExecutionState.SourcePath = compilation.ScriptPath;
-		ScriptExecutionState.Assembly = Assembly.Load(arr);
+		// As a launcher does: the application takes A_ScriptFullPath and A_ScriptDir from where the file runs.
+		ScriptExecutionState.SourcePath = graph.Application.ScriptPath ?? "*";
+		ScriptExecutionState.CompileRequest = request;
+		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(graph, isCompiled: false);
 		var buffer = new StringBuilder();
 		var output = string.Empty;
 
@@ -218,16 +228,15 @@ public abstract class TestRunner
 						throw new Exception("Compilation failed.");
 
 					//Environment.SetEnvironmentVariable("SCRIPT", script);
-					var program = ScriptExecutionState.Assembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}");
-					var main = program.GetMethod("Main");
+					var entry = ScriptExecutionState.Assembly;
 					var temp = new string[] { };
 					Environment.ExitCode = 0;
 #if WINDOWS
-					result = StaTask.RunSync(() => main.Invoke(null, [temp]));
+					result = StaTask.RunSync(() => CompiledUnitLoader.Execute(entry, temp));
 #else
 						try
 						{
-							result = main.Invoke(null, [temp]);
+							result = CompiledUnitLoader.Execute(entry, temp);
 						}
 						catch (Keysharp.Builtins.Flow.UserRequestedExitException)
 						{
@@ -392,4 +401,12 @@ public abstract class TestRunner
 		_ = sb.AppendLine("testfunc()");//Deliberately change case to always make sure case insensitivity works.
 		return sb.ToString();
 	}
+}
+
+/// <summary>The module classes a lowering returned, in one tree to search or print, or null when it failed.</summary>
+internal static class LoweredTree
+{
+	internal static Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax Tree(
+		this IReadOnlyDictionary<string, Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax> classes) =>
+		classes == null ? null : Microsoft.CodeAnalysis.CSharp.SyntaxFactory.CompilationUnit().AddMembers([.. classes.Values]);
 }

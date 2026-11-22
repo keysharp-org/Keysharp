@@ -2,20 +2,35 @@ using Keysharp.Builtins;
 
 namespace Keysharp.Runtime.Keyboard
 {
+	/// <summary>
+	/// What a module's generated declarations call. Each directive sets the declaring module's own defaults, which the
+	/// hotkeys, hotstrings and remaps registered after it take.
+	/// </summary>
 	[PublicHiddenFromUser]
 	public static class HotkeyDefinition
 	{
 		public static void SetInputLevel(long level)
-			=> Script.TheScript.AccessorData.inputLevel = level;
+			=> Script.TheScript.DeclarationDefaults.InputLevel = level;
+
+		public static void SetUseHook(bool useHook)
+			=> Script.TheScript.DeclarationDefaults.UseHook = useHook;
+
+		public static void SetSuspendExempt(bool exempt)
+			=> Script.TheScript.DeclarationDefaults.DeclarationSuspendExempt = exempt;
+
+		public static void SetMaxThreadsPerHotkey(long threads)
+			=> Script.TheScript.DeclarationDefaults.MaxThreadsPerHotkey = (uint)threads;
+
+		public static void SetMaxThreadsBuffer(bool buffer)
+			=> Script.TheScript.DeclarationDefaults.MaxThreadsBuffer = buffer;
 
 		public static object AddHotkey(KeysharpFunc callback, uint hookAction, string name)
-			=> AddHotkey(callback, hookAction, name, false);
+			=> Keysharp.Internals.Input.Keyboard.HotkeyDefinition.AddHotkey(Script.TheScript, callback, hookAction, name,
+				Script.TheScript.DeclarationDefaults.DeclarationSuspendExempt);
 
-		public static object AddHotkey(KeysharpFunc callback, uint hookAction, string name, bool suspendExempt)
-			=> Keysharp.Internals.Input.Keyboard.HotkeyDefinition.AddHotkey(Script.TheScript, callback, hookAction, name, suspendExempt);
-
-		public static void AddRemap(string source, string target, uint firmwareSourceModifiersLR, bool suspendExempt)
-			=> Keysharp.Internals.Input.Keyboard.RemapDefinition.Add(Script.TheScript, source, target, firmwareSourceModifiersLR, suspendExempt);
+		public static void AddRemap(string source, string target, uint firmwareSourceModifiersLR)
+			=> Keysharp.Internals.Input.Keyboard.RemapDefinition.Add(Script.TheScript, source, target, firmwareSourceModifiersLR,
+				Script.TheScript.DeclarationDefaults.DeclarationSuspendExempt);
 
 		public static object ManifestAllHotkeysHotstringsHooks()
 			=> Keysharp.Internals.Input.Keyboard.HotkeyDefinition.ManifestAllHotkeysHotstringsHooks(Script.TheScript);

@@ -9,5 +9,7 @@ namespace Keysharp.Internals.Scripting
 		internal static string[] LaunchArgs { get; set; }
 		// The launcher's switches, which the script it runs reads, such as /force and /restart.
 		internal static string[] KeysharpArgs { get; set; } = [];
+		// The request a run from source was compiled from, which a run-time import compiles again to know what it loaded.
+		internal static Keysharp.Components.Scripting.ScriptCompileRequest CompileRequest { get; set; }
 	}
 }

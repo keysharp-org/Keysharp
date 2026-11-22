@@ -10,10 +10,10 @@ namespace Keysharp.Compilation.Syntax
 		private readonly record struct InlineMemberFacts(string Name = null, bool Exported = false, bool Hidden = false, bool ScriptClass = false, bool StructClass = false);
 		private Dictionary<SyntaxNode, InlineMemberFacts> _inlineFacts;
 		private IReadOnlyList<MetadataReference> _inlineReferences;
-		private IReadOnlyList<ModInfo> _inlineModules;
+		private IReadOnlyList<ModuleInfo> _inlineModules;
 		internal Func<IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef>, IReadOnlyList<MetadataReference>> InlineReferenceProvider { get; init; }
 
-		private bool PrepareInlineDeclarations(IReadOnlyList<ModInfo> modules)
+		private bool PrepareInlineDeclarations(IReadOnlyList<ModuleInfo> modules)
 		{
 			if (_inlineBlocks == null) return true;
 			_inlineModules = modules;

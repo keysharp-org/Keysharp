@@ -29,7 +29,7 @@ The registry rejects unknown IDs, capabilities, schema versions, and contract ve
 
 ## Deployment
 
-Normal executables and `.cks` files deploy required units below `components/scripting/<id>`. The runtime searches beside the executing artifact before its own installation. Minimal executables embed an integrity manifest and component assets, verify their SHA-256 hashes, then extract them to a versioned per-user cache on first use.
+A `.cks` deploys its required units below `components/scripting/<id>` beside it, and the runtime searches beside the executing artifact before its own installation. A `--compile:exe` executable carries them inside itself and extracts them with the rest of its files.
 
 Compiler requirements are recorded while lowering statically visible `RunScript` and `CompileScript` calls; `ValidateScript` requires the parser. `--with-*` adds a unit explicitly and `--without-*` overrides automatic inclusion. Raw assembly output to stdout is rejected when sidecars are required because there is no destination in which to deploy them.
 

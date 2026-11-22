@@ -2,6 +2,40 @@ namespace Keysharp.Tests;
 
 public class DaemonCompilationTests
 {
+	// An import carries the request its application was compiled from, which the daemon compiles again.
+	[Test, Category("Misc"), Category("Internal")]
+	public void ImportRequestRoundTrip()
+	{
+		var request = new ScriptCompileRequest
+		{
+			IncludeDirectory = "scripts",
+			Defines = ["IMPORTING"],
+			Import = new()
+			{
+				ModuleName = "Lib:Inner",
+				Importer = "importer.ahk",
+				ScriptPath = "app.ahk",
+				Ahk = new(1, 2),
+				Application = new() { ScriptPath = Path.GetFullPath("app.ahk"), Defines = ["APP"], CodePage = 65001, IncludeFile = "first.ahk" },
+			},
+		};
+		using var stream = new MemoryStream();
+		using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+			CompileDaemonProtocol.WriteRequest(writer, request);
+		stream.Position = 0;
+		using var reader = new BinaryReader(stream, Encoding.UTF8);
+		var read = CompileDaemonProtocol.ReadRequest(reader, "runtime");
+		Assert.That(stream.Position, Is.EqualTo(stream.Length));
+		Assert.That((read.ScriptPath, read.SourceText, read.IncludeDirectory, read.RuntimeDirectory), Is.EqualTo(((string)null, (string)null, "scripts", "runtime")));
+		Assert.That(read.Defines, Is.EqualTo(new[] { "IMPORTING" }));
+		var import = read.Import;
+		Assert.That((import.ModuleName, import.Importer, import.ScriptPath, import.Host), Is.EqualTo(("Lib:Inner", "importer.ahk", "app.ahk", (CompiledUnitGraph)null)));
+		Assert.That((import.Application.ScriptPath, import.Application.CodePage, import.Application.IncludeFile, import.Application.Import),
+			Is.EqualTo((Path.GetFullPath("app.ahk"), 65001, "first.ahk", (ScriptImportRequest)null)));
+		Assert.That(import.Application.Defines, Is.EqualTo(new[] { "APP" }));
+		Assert.That((import.Ahk.InstanceIndex, import.Ahk.ModuleSlot), Is.EqualTo((1, 2)));
+	}
+
 	[Test, Category("Misc"), Category("Curated")]
 	public void ExistingDaemonAndLocalFallback()
 	{
@@ -26,14 +60,24 @@ public class DaemonCompilationTests
 			var parent = Path.Combine(directory, "parent.ahk");
 			File.WriteAllText(parent, ParentSource);
 			File.WriteAllText(Path.Combine(directory, "injected.ahk"), "included := 'include-ok'\n");
-			File.WriteAllText(Path.Combine(directory, "file-child.ahk"), Directives + "#Include %A_ScriptName%.inc\nFileAppend(fileValue, '*')\n");
+			File.WriteAllText(Path.Combine(directory, "file-child.ahk"), Directives + "#Include %A_ScriptName%.inc\n"
+				+ "if Module.Import(\"dynamic-lib\").Value() != 'dynamic-ok'\nthrow Error('file child import failed')\nFileAppend(fileValue, '*')\n");
 			File.WriteAllText(Path.Combine(directory, "file-child.ahk.inc"), "fileValue := 'file-ok'\n");
 			File.WriteAllText(Path.Combine(directory, "compile-file.ahk"), Directives + "#Include %A_ScriptName%.inc\nvalue := fileValue\n");
 			File.WriteAllText(Path.Combine(directory, "compile-file.ahk.inc"), "fileValue := 'compile-file-ok'\n");
-			var compile = Run(launcher, directory, "0", true, "--errorstdout", "--compile", "asm", "--without-compiler", parent);
+			File.WriteAllText(Path.Combine(directory, "dynamic-lib.ahk"), Directives + "Value() => 'dynamic-ok'\n");
+			File.WriteAllText(Path.Combine(directory, "dynamic-user.ahk"), Directives + "#Import \"dynamic-lib\" as Lib\nValue() => Lib.Value() '-again'\n");
+			var compile = Run(launcher, directory, "0", true, "--errorstdout", "--compile", "--without-compiler", parent);
 			Assert.That(compile.ExitCode, Is.Zero, compile.Error);
 			var assembly = Path.ChangeExtension(parent, ".cks");
 			Assert.That(File.Exists(assembly), Is.True, compile.Output + compile.Error);
+			var sealedLibrary = Path.Combine(directory, "sealed-lib.ahk");
+			File.WriteAllText(sealedLibrary, Directives + "Value() => 'sealed-ok'\n");
+			var sealedCompile = Run(launcher, directory, "0", true, "--errorstdout", "--compile", sealedLibrary);
+			Assert.That(sealedCompile.ExitCode, Is.Zero, sealedCompile.Output + sealedCompile.Error);
+			File.Delete(sealedLibrary);
+			var sealedHost = Path.Combine(directory, "sealed-host.ahk");
+			File.WriteAllText(sealedHost, Directives + "#Import \"sealed-lib\" { Value }\nFileAppend(Value(), '*')\n");
 
 			// Hosting the daemon with dotnet exercises payload lookup independently of the host executable's directory.
 			daemon = Process.Start(StartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", directory, "1", false,
@@ -49,6 +93,12 @@ public class DaemonCompilationTests
 			}
 			Assert.That(ready.ExitCode, Is.Zero, ready.Output + ready.Error + (daemonError.IsCompletedSuccessfully ? daemonError.Result : ""));
 			Assert.That(daemon.HasExited, Is.False, "The isolated daemon exited during startup.");
+
+			// Only the daemon compiles a ping, here from the compiled library alone.
+			var sealedPing = Run(launcher, directory, "1", false, "--daemon", "ping", sealedHost);
+			Assert.That(sealedPing.ExitCode, Is.Zero, sealedPing.Output + sealedPing.Error);
+			var sealedRun = Run(launcher, directory, "1", false, "--errorstdout", sealedHost);
+			Assert.That(sealedRun.Output.Trim(), Is.EqualTo("sealed-ok"), sealedRun.Error);
 
 			void CheckParent(string enabled, bool expectLocal)
 			{
@@ -92,6 +142,171 @@ public class DaemonCompilationTests
 			{
 				TestContext.Out.WriteLine("Daemon fixture cleanup failed: " + ex);
 			}
+		}
+	}
+
+	[Test, Category("Misc"), Category("Curated")]
+	public void ArtifactOutputUsesExistingDaemon()
+	{
+#if WINDOWS
+		if (CompileDaemonSecurity.IsElevated)
+			Assert.Ignore("The integration fixture owns its unelevated daemon process.");
+#endif
+		var launcherName = OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp";
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Path.Combine(Path.GetFullPath(OperatingSystem.IsWindows() ? Path.GetTempPath() : "/tmp"),
+			"keysharp-artifact-daemon-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(directory);
+		Process daemon = null;
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			Directory.CreateDirectory(Path.Combine(directory, "runtime"));
+			var source = Path.Combine(directory, "source");
+			var output = Path.Combine(directory, "output");
+			Directory.CreateDirectory(source);
+			Directory.CreateDirectory(output);
+			var launcher = Path.Combine(installation, launcherName);
+			var main = Path.Combine(source, "main.ahk");
+			var second = Path.Combine(source, "second.ahk");
+			var artifact = Path.Combine(output, "main.cks");
+			File.WriteAllText(Path.Combine(source, "library.ahk"), Directives + "#Include library.inc\nValue() => Included()\n");
+			File.WriteAllText(Path.Combine(source, "library.inc"), "Included() => 'library-ok'\n");
+			File.WriteAllText(Path.Combine(source, "payload.txt"), "payload-one");
+			// A console script, which is a bare executable on macOS too rather than an application bundle.
+			File.WriteAllText(main, Directives + "#Warning artifact-warning\n#App { ConsoleApp: true, Files: [\"payload.txt\"] }\n"
+				+ "#Import \"library\" { Value }\nExported() => Value()\n"
+				+ "FileInstall('payload.txt', A_ScriptDir '/restored.txt', 1)\n"
+				+ "FileAppend(Value() ':' FileRead(A_ScriptDir '/restored.txt'), '*')\n");
+			File.WriteAllText(second, Directives + "FileAppend('second-ok', '*')\n");
+
+			var daemonLines = new ConcurrentQueue<string>();
+			daemon = Process.Start(StartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", directory, "1", false,
+				Path.Combine(installation, "Keysharp.dll"), "--daemon"));
+			daemon.ErrorDataReceived += (_, message) => { if (message.Data != null) daemonLines.Enqueue(message.Data); };
+			daemon.BeginErrorReadLine();
+			_ = daemon.StandardOutput.ReadToEndAsync();
+			var watch = Stopwatch.StartNew();
+			var prime = Run(launcher, directory, "1", false, "--daemon", "ping", main);
+			while (prime.ExitCode != 0 && !daemon.HasExited && watch.Elapsed < TimeSpan.FromSeconds(30))
+			{
+				Thread.Sleep(100);
+				prime = Run(launcher, directory, "1", false, "--daemon", "ping", main);
+			}
+			Assert.That(prime.ExitCode, Is.Zero, prime.Error + "\n" + string.Join('\n', daemonLines));
+
+			int Requests(string path) => daemonLines.Count(line => line.Contains($"'{path}'", StringComparison.Ordinal));
+			void Handled(string path, int previous)
+			{
+				Assert.That(SpinWait.SpinUntil(() => Requests(path) > previous, 5000), Is.True,
+					"The artifact request did not reach the owned daemon.\n" + string.Join('\n', daemonLines));
+				Assert.That(Requests(path), Is.EqualTo(previous + 1), string.Join('\n', daemonLines));
+			}
+			(int ExitCode, byte[] Output, string Error) Compile(params string[] args)
+			{
+				var start = StartInfo(launcher, directory, "1", false, args);
+				start.Environment[Runner.UnitReuseReportVariable] = "1";
+				start.Environment["KEYSHARP_LAUNCH_PROFILE"] = "1";
+				return RunBytes(start);
+			}
+			UnitReuseReport Reuse(string error) => UnitReuseReport.FromJson(error.Split('\n')
+				.Single(line => line.StartsWith(Runner.UnitReuseReportPrefix, StringComparison.Ordinal))[Runner.UnitReuseReportPrefix.Length..].TrimEnd('\r'));
+
+			// Repeated compiles share the same warm compiler.
+			var before = Requests(main);
+			var first = Compile("--errorstdout", "--compile", "--dest", artifact, main);
+			Assert.That(first.ExitCode, Is.Zero, first.Error);
+			Assert.That(first.Output, Is.Empty, first.Error);
+			Assert.That(first.Error, Does.Contain("artifact-warning"));
+			Handled(main, before);
+			Assert.That(Reuse(first.Error).Images, Is.Not.Empty, first.Error);
+			Assert.That(Reuse(first.Error).Images.All(image => image.Status == "hit"), Is.True, first.Error);
+			before = Requests(main);
+			var next = Compile("--errorstdout", "--compile", "--dest", artifact, main);
+			Assert.That(next.ExitCode, Is.Zero, next.Error);
+			Handled(main, before);
+			Assert.That(Reuse(next.Error).Images.All(image => image.Status == "hit"), Is.True, next.Error);
+			Assert.That(Reuse(next.Error).Instances.Any(instance => !instance.IsEntryInstance), Is.True, next.Error);
+			Assert.That(Reuse(next.Error).Instances.Where(instance => !instance.IsEntryInstance).All(instance => !instance.Lowered), Is.True, next.Error);
+
+			var resourceName = AppManifest.FileResourceName("payload.txt");
+			var payload = CompiledArtifactReader.Read(artifact, 64 << 20, 64 << 20, name => name == resourceName);
+			Assert.That(payload, Is.Not.Null);
+			using (var stream = new MemoryStream(payload.Payload))
+			{
+				var graph = CompiledUnitFormat.Read(stream);
+				Assert.That(graph.Units.Any(unit => unit.Descriptor.Modules.Any(module => module.Names.Length > 0)), Is.True,
+					"An importable artifact must retain its compiler interfaces.");
+				Assert.That(graph.Instances.SelectMany(instance => instance.Source.Files).All(file => file.Text == null), Is.True);
+				Assert.That(graph.Instances.SelectMany(instance => instance.Source.Files).All(file => !Path.IsPathRooted(file.LineFile ?? "")), Is.True,
+					"Artifact filenames must be portable rather than source-run paths.");
+			}
+			Assert.That(Encoding.UTF8.GetString(payload.Resources[resourceName]), Is.EqualTo("payload-one"));
+
+			before = Requests(main);
+			var secondBefore = Requests(second);
+			var batch = Compile("--errorstdout", "--compile", main, second);
+			Assert.That(batch.ExitCode, Is.Zero, batch.Error);
+			Handled(main, before);
+			Handled(second, secondBefore);
+			Assert.That(File.Exists(Path.ChangeExtension(second, ".cks")), Is.True);
+			before = Requests(main);
+			var stdout = Compile("--errorstdout", "--compile", "--dest", "*", main);
+			Assert.That(stdout.ExitCode, Is.Zero, stdout.Error);
+			Assert.That(stdout.Error, Does.Contain("Keysharp launch: "));
+			Handled(main, before);
+			using (var stream = new MemoryStream(stdout.Output))
+				Assert.That(CompiledArtifactReader.Read(stream, "stdout", 64 << 20, 64 << 20), Is.Not.Null,
+					"stdout must contain only the complete artifact, with diagnostics on stderr.");
+			var rejected = Compile("--errorstdout", "--compile", "--with-compiler", "--dest", "*", main);
+			Assert.That(rejected.ExitCode, Is.Not.Zero);
+			Assert.That(rejected.Output, Is.Empty);
+			Assert.That(rejected.Error, Does.Contain("requires sidecar scripting components"));
+
+			var executableDirectory = Path.Combine(output, "exe");
+			Directory.CreateDirectory(executableDirectory);
+			var executable = Path.Combine(executableDirectory, OperatingSystem.IsWindows() ? "host.exe" : "host");
+			before = Requests(main);
+			var built = Compile("--errorstdout", "--compile:exe", "--dest", executable, main);
+			Assert.That(built.ExitCode, Is.Zero, built.Error);
+			Handled(main, before);
+			Assert.That(Directory.GetFileSystemEntries(executableDirectory), Is.EqualTo(new[] { executable }), "the executable must be the only output");
+			var executed = Run(executable, directory, "0", false);
+			Assert.That(executed.ExitCode, Is.Zero, executed.Error);
+			Assert.That(executed.Output.Trim(), Is.EqualTo("library-ok:payload-one"), executed.Error);
+
+			var invalid = Path.Combine(source, "invalid.ahk");
+			File.WriteAllText(invalid, Directives + "if (\n");
+			before = Requests(second);
+			var failedBatch = Compile("--errorstdout", "--compile", invalid, second);
+			Assert.That(failedBatch.ExitCode, Is.Not.Zero);
+			Assert.That(failedBatch.Error, Does.Contain("invalid.ahk"));
+			Handled(second, before);
+			Assert.That(File.Exists(Path.ChangeExtension(invalid, ".cks")), Is.False);
+
+			Stop(daemon);
+			Directory.Move(source, Path.Combine(directory, "source-unavailable"));
+			var run = Run(launcher, directory, "0", false, "--errorstdout", artifact);
+			Assert.That(run.ExitCode, Is.Zero, run.Error);
+			Assert.That(run.Output.Trim(), Is.EqualTo("library-ok:payload-one"), run.Error);
+			var consumer = Path.Combine(output, "consumer.ahk");
+			var consumerArtifact = Path.ChangeExtension(consumer, ".cks");
+			File.WriteAllText(consumer, Directives + "#Import \"main.cks\" { Exported }\nFileAppend('|' Exported(), '*')\n");
+			var imported = Run(launcher, directory, "0", true, "--errorstdout", "--compile", consumer);
+			Assert.That(imported.ExitCode, Is.Zero, imported.Error);
+			File.Delete(consumer);
+			File.Delete(artifact);
+			Directory.Move(Path.Combine(installation, "components", "scripting"), Path.Combine(installation, "components", "scripting-unavailable"));
+			var bundled = Run(launcher, directory, "0", false, "--errorstdout", consumerArtifact);
+			Assert.That(bundled.ExitCode, Is.Zero, bundled.Error);
+			Assert.That(bundled.Output.Trim(), Is.EqualTo("library-ok:payload-one|library-ok"), bundled.Error);
+		}
+		finally
+		{
+			if (daemon != null) { Stop(daemon); daemon.Dispose(); }
+			Directory.Delete(directory, true);
 		}
 	}
 
@@ -202,16 +417,9 @@ public class DaemonCompilationTests
 	private static (int ExitCode, string Output, string Error) Run(string launcher, string directory, string daemonEnabled,
 		bool expectLocal, params string[] arguments)
 	{
-		using var process = Process.Start(StartInfo(launcher, directory, daemonEnabled, expectLocal, arguments));
-		var output = process.StandardOutput.ReadToEndAsync();
-		var error = process.StandardError.ReadToEndAsync();
-		try
-		{
-			Assert.That(process.WaitForExit(60000), Is.True, "Keysharp process did not exit: " + string.Join(" ", arguments));
-			Assert.That(Task.WaitAll([output, error], 5000), Is.True, "Keysharp output streams did not close");
-			return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
-		}
-		finally { Stop(process); }
+		var (exitCode, output, error) = RunBytes(StartInfo(launcher, directory, daemonEnabled, expectLocal, arguments));
+		using var reader = new StreamReader(new MemoryStream(output));
+		return (exitCode, reader.ReadToEnd(), error);
 	}
 
 	private static void Stop(Process process)
@@ -221,6 +429,21 @@ public class DaemonCompilationTests
 			process.Kill(entireProcessTree: true);
 			Assert.That(process.WaitForExit(5000), Is.True, "Owned daemon or client did not stop.");
 		}
+	}
+
+	private static (int ExitCode, byte[] Output, string Error) RunBytes(ProcessStartInfo start)
+	{
+		using var process = Process.Start(start);
+		using var bytes = new MemoryStream();
+		var output = process.StandardOutput.BaseStream.CopyToAsync(bytes);
+		var error = process.StandardError.ReadToEndAsync();
+		try
+		{
+			Assert.That(process.WaitForExit(60000), Is.True, "Keysharp process did not exit: " + string.Join(" ", start.ArgumentList));
+			Assert.That(Task.WaitAll([output, error], 5000), Is.True, "Keysharp output streams did not close");
+			return (process.ExitCode, bytes.ToArray(), error.GetAwaiter().GetResult());
+		}
+		finally { Stop(process); }
 	}
 
 	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
@@ -258,11 +481,15 @@ public class DaemonCompilationTests
 		}
 
 		Check(CompilationAssemblies() == "", "caller loaded compilation components before the nested compile")
+		parentSourceFile := A_LineFile
+		parentSourceLine := A_LineNumber
 		expectLocal := EnvGet("KEYSHARP_TEST_EXPECT_LOCAL") == "1"
 		headless := "#NoTrayIcon`n#ErrorStdOut`n#Warn All, StdOut`n"
 		child := headless '
 		(
 			#if DAEMON_TEST
+				if Module.Import("dynamic-lib").Value() != "dynamic-ok"
+					throw Error("source child import failed")
 				stdin := FileOpen("*", "r")
 				FileAppend(A_ScriptName "|" A_WorkingDir "|" included "|" stdin.ReadLine(), "*")
 				FileAppend("stderr-ok", "**")
@@ -313,6 +540,13 @@ public class DaemonCompilationTests
 		Check(HasMessage(result.Warnings, "failed-compile-warning"), "failed compile lost its warning")
 
 		CheckComponents(expectLocal, "CompileScript C# error")
+		Check(A_LineFile == parentSourceFile && A_LineNumber > parentSourceLine, "nested compilation replaced the parent's source metadata")
+
+		dynamic := Module.Import("dynamic-lib")
+		Check(dynamic.Value() == "dynamic-ok", "Module.Import differed")
+		Check(Module.Import("./dynamic-lib.ahk") == dynamic, "Module.Import loaded a module twice")
+		Check(Module.Import("dynamic-user").Value() == "dynamic-ok-again", "a later import did not share an earlier one")
+		CheckComponents(expectLocal, "Module.Import")
 		FileAppend("pass", "*")
 		""";
 }

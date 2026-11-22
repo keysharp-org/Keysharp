@@ -90,25 +90,26 @@ namespace Keysharp.Internals.Input.Keyboard
 									 , bool _hasContinuationSection, int _suspend, bool declarationSuspendExempt)
 
 		{
-			var hm = script.HotstringManager;
+			// From the creating module, whose directives change these while declarations load.
+			var defaults = script.DeclarationDefaults;
 			funcObj = _funcObj;
 			hotCriterion = script.Threads.CurrentThread.hotCriterion;
 			suspended = _suspend;
 			ownerScheduler = script.EventScheduler;
-			maxThreads = script.AccessorData.maxThreadsPerHotkey;  // The value of g_MaxThreadsPerHotkey can vary during load-time.
-			priority = hm.hsPriority;
-			keyDelay = hm.hsKeyDelay;
-			sendMode = hm.hsSendMode;  // And all these can vary too.
-			caseSensitive = hm.hsCaseSensitive;
-			conformToCase = hm.hsConformToCase;
-			doBackspace = hm.hsDoBackspace;
-			omitEndChar = hm.hsOmitEndChar;
-			sendRaw = _hasContinuationSection ? SendRawModes.RawText : hm.hsSendRaw;
-			endCharRequired = hm.hsEndCharRequired;
-			detectWhenInsideWord = hm.hsDetectWhenInsideWord;
-			doReset = hm.hsDoReset;
-			inputLevel = hm.hsInputLevel < 0 ? script.AccessorData.inputLevel : hm.hsInputLevel;
-			suspendExempt = hm.hsSuspendExempt || declarationSuspendExempt;
+			maxThreads = defaults.MaxThreadsPerHotkey;
+			priority = defaults.Priority;
+			keyDelay = defaults.KeyDelay;
+			sendMode = defaults.SendMode;
+			caseSensitive = defaults.CaseSensitive;
+			conformToCase = defaults.ConformToCase;
+			doBackspace = defaults.DoBackspace;
+			omitEndChar = defaults.OmitEndChar;
+			sendRaw = _hasContinuationSection ? SendRawModes.RawText : defaults.SendRaw;
+			endCharRequired = defaults.EndCharRequired;
+			detectWhenInsideWord = defaults.DetectWhenInsideWord;
+			doReset = defaults.DoReset;
+			inputLevel = defaults.HotstringInputLevel < 0 ? defaults.InputLevel : defaults.HotstringInputLevel;
+			suspendExempt = defaults.SuspendExempt || declarationSuspendExempt;
 			constructedOK = false;
 			var unusedX = false; // do not assign  mReplacement if execute_action is true.
 			if (!ParseOptions(_options, ref priority, ref keyDelay, ref sendMode, ref caseSensitive, ref conformToCase, ref doBackspace

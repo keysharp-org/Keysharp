@@ -43,11 +43,11 @@ namespace Keysharp.Internals.Os
 		private static readonly Dictionary<string, List<string>> assembliesByPackage = new(StringComparer.OrdinalIgnoreCase);
 
 		/// <summary>
-		/// Package id -> whether it was applied as a directly requested package (loaded) rather than a dependency
-		/// (registered only). Re-resolving after a later call replays the same closure; this is what stops it
+		/// Package id -> its version and whether it was applied as a directly requested package (loaded) rather than a
+		/// dependency (registered only). Re-resolving after a later call replays the same closure; this is what stops it
 		/// re-loading and re-reading metadata for work already done.
 		/// </summary>
-		private static readonly Dictionary<string, bool> applied = new(StringComparer.OrdinalIgnoreCase);
+		private static readonly Dictionary<string, (bool Direct, string Version)> applied = new(StringComparer.OrdinalIgnoreCase);
 		private static readonly Dictionary<string, Assembly[]> loadedByPackage = new(StringComparer.OrdinalIgnoreCase);
 		/// <summary>
 		/// Resets bookkeeping so a test starts from a known state. Package content and already-loaded assemblies are
@@ -69,39 +69,36 @@ namespace Keysharp.Internals.Os
 		}
 
 		/// <summary>
-		/// Backs the <c>#Package</c> directive, from the manifest the compiler embedded in the running assembly.
-		/// An unavailable package not marked <c>*i</c> stops the script.
+		/// Backs the <c>#Package</c> directive, from a package manifest among the application's resources or those of a
+		/// run-time import, whose packages must have the versions the script already uses.
 		/// <para>Nothing is resolved and nothing is restored here: the compiler already did that, and the manifest
 		/// records the EXACT versions it type-checked against. That is what makes a built script reproducible — a
 		/// floating <c>#Package Foo</c> resolved once, at build time, instead of resolving again on every machine
 		/// that runs it and drifting into a <c>MissingMethodException</c> at JIT time.</para>
 		/// </summary>
-		/// <param name="scriptAssembly">The generated script's own assembly, which is where the manifest lives.</param>
-		internal static void Load(Assembly scriptAssembly)
+		/// <param name="manifestStream">The package manifest, or null when there is none.</param>
+		/// <param name="scriptAssembly">The artifact's bootstrap assembly, whose folder holds its package assets, or null
+		/// for a run from source.</param>
+		/// <returns>Null, or why a package not marked <c>*i</c> is unavailable, which the caller raises: launch exits, and an
+		/// import raises it once it holds no lock.</returns>
+		internal static string Load(Stream manifestStream, Assembly scriptAssembly)
 		{
 			lock (sync)
 			{
 				label = "#Package";
-				// The SCRIPT's assembly, which is the one the manifest was embedded in, with the entry assembly as a
-				// fallback for a compiled script whose entry point IS the script.
-				//
-				// The runtime must use the assembly it was handed rather than querying the optional compiler component:
+				// The runtime must use the manifest it was handed rather than querying the optional compiler component:
 				// compiled scripts which only consume packages do not need the parser, compiler, or Roslyn installed.
-				var manifest = PackageManifest.FromAssembly(scriptAssembly)
-							   ?? PackageManifest.FromAssembly(Assembly.GetEntryAssembly());
+				PackageManifest manifest;
+				using (manifestStream)
+					manifest = manifestStream == null ? null : PackageManifest.FromStream(manifestStream);
 
 				if (manifest == null)
-				{
-					_ = Errors.ErrorOccurred($"{label}: this script declares packages but carries no package manifest "
-											 + "(this is a Keysharp bug, not a script error)", null, ErrorMode.ExitApp);
-					return;
-				}
-
+					return $"{label}: the package manifest is missing or invalid (this is a Keysharp bug, not a script error)";
+				foreach (var entry in manifest.Packages)
+					if (applied.TryGetValue(PackageKey(entry.Provider, entry.Id), out var done) && !string.Equals(done.Version, entry.Resolved, StringComparison.OrdinalIgnoreCase))
+						return $"{label}: package {entry.Id} {entry.Resolved}, which this script uses as {done.Version}.";
 				if (!manifest.TryLocate(scriptAssembly, out var resolved, out var missing))
-				{
-					_ = Errors.ErrorOccurred($"{label}: {missing}", null, ErrorMode.ExitApp);
-					return;
-				}
+					return $"{label}: {missing}";
 
 				// Only the packages the SCRIPT named. The transitive closure is deliberately excluded from both:
 				// from `requested`, because a dependency's exact resolved version is not a constraint the script
@@ -109,8 +106,12 @@ namespace Keysharp.Internals.Os
 				// `wanted`, because that is what marks a package "direct" — marking the whole closure direct would
 				// load every dependency eagerly and turn a platform-irrelevant dependency into a fatal startup error.
 				var direct = manifest.Direct;
-				requested.AddRange(direct);
-				Apply(resolved, direct);
+				if (Apply(resolved, direct) is { } failure)
+					return failure;
+				foreach (var request in direct)
+					if (!requested.Any(existing => PackageKey(existing.Provider, existing.Id).Equals(PackageKey(request.Provider, request.Id), StringComparison.OrdinalIgnoreCase)))
+						requested.Add(request);
+				return null;
 			}
 		}
 
@@ -138,16 +139,8 @@ namespace Keysharp.Internals.Os
 					return null;
 				}
 				var key = PackageKey(providerName, id);
-				if (applied.GetValueOrDefault(key) && string.IsNullOrWhiteSpace(version))
+				if (applied.GetValueOrDefault(key).Direct && string.IsNullOrWhiteSpace(version))
 					return GetAppliedAssemblies(key, id, optional, out error);
-
-				var scriptAssembly = Script.TheScript?.ProgramType?.Assembly ?? Assembly.GetEntryAssembly();
-
-				if (!CompiledPackageProviderManifest.TryPrepare(scriptAssembly, providerName, out var prepareFailure))
-				{
-					error = $"{label}: {prepareFailure}";
-					return null;
-				}
 
 				if (!PackageProviderRegistry.TryGet(providerName, out var provider, out var providerFailure))
 				{
@@ -173,7 +166,7 @@ namespace Keysharp.Internals.Os
 					error = $"{label}: {verr} for package '{id}'";
 					return null;
 				}
-				if (applied.GetValueOrDefault(key) && requested.Any(request =>
+				if (applied.GetValueOrDefault(key).Direct && requested.Any(request =>
 					PackageKey(request.Provider, request.Id).Equals(key, StringComparison.OrdinalIgnoreCase)
 					&& request.Version.Equals(range, StringComparison.OrdinalIgnoreCase)))
 					return GetAppliedAssemblies(key, id, optional, out error);
@@ -275,7 +268,8 @@ namespace Keysharp.Internals.Os
 			// and a floating directive version can be reported here at whatever the union resolves to. Apply still
 			// skips reloading anything already applied.
 			PackageResolver.ReportResolved(packages, resolved, label);
-			Apply(resolved, packages);
+			if (Apply(resolved, packages) is { } loadFailure)
+				_ = Errors.ErrorOccurred(loadFailure, null, ErrorMode.ExitApp);
 			return true;
 		}
 
@@ -288,7 +282,8 @@ namespace Keysharp.Internals.Os
 		/// Re-resolving after a later <c>Clr.LoadPackage</c> replays the same closure, so packages already applied are
 		/// skipped: reloading is idempotent but re-reading every dependency's metadata is not free.
 		/// </summary>
-		private static void Apply(List<PackageResolver.ResolvedPackage> resolved, List<PackageResolver.PackageRef> wanted)
+		/// <returns>Null, or why a package the script named failed to load.</returns>
+		private static string Apply(List<PackageResolver.ResolvedPackage> resolved, List<PackageResolver.PackageRef> wanted)
 		{
 			InstallHooks();
 
@@ -300,7 +295,7 @@ namespace Keysharp.Internals.Os
 
 				// Skip what is already done, but a package first seen as a dependency and later named directly still
 				// has to be loaded rather than left deferred, so only a same-or-weaker repeat is skipped.
-				if (applied.TryGetValue(packageKey, out var wasDirect) && (wasDirect || !direct))
+				if (applied.TryGetValue(packageKey, out var done) && (done.Direct || !direct))
 					continue;
 
 				foreach (var path in pkg.Managed.Concat(pkg.Resources))
@@ -335,17 +330,16 @@ namespace Keysharp.Internals.Os
 						if (e is FileLoadException || !direct)
 							continue;
 
-						_ = Errors.ErrorOccurred($"{label}: failed to load \"{path}\" from package {pkg.Id} {pkg.Version}: {e.Message}",
-												 null, ErrorMode.ExitApp);
+						return $"{label}: failed to load \"{path}\" from package {pkg.Id} {pkg.Version}: {e.Message}";
 					}
 				}
 
-				// Recorded only once the package's assemblies are in hand: an OnError handler can let the error above
-				// through, and marking it applied any earlier would let a later LoadPackage hand back the partial set
-				// as if it had succeeded.
-				applied[packageKey] = direct;
+				// Recorded only once the package's assemblies are in hand, so a later LoadPackage never hands back a
+				// partial set as if it had succeeded.
+				applied[packageKey] = (direct, pkg.Version);
 				if (direct) loadedByPackage[packageKey] = loaded.ToArray();
 			}
+			return null;
 		}
 
 		private static string PackageKey(string provider, string id) => provider + "\0" + id;
@@ -395,6 +389,12 @@ namespace Keysharp.Internals.Os
 		private static string ManagedKey(AssemblyName name) =>
 			(name.Name ?? "") + "\0" + (name.CultureName ?? "");
 
+		internal static nint ResolveNative(string name) =>
+			// The Windows module loader rejects '/' separators; use the same path normalization as DllCall.
+			nativeByName.TryGetValue(name ?? "", out var path) && File.Exists(path)
+			? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
+			: 0;
+
 		private static void InstallHooks()
 		{
 			if (hooksInstalled)
@@ -406,11 +406,7 @@ namespace Keysharp.Internals.Os
 				managedByName.TryGetValue(ManagedKey(name), out var path) && File.Exists(path)
 				? ctx.LoadFromAssemblyPath(path)
 				: null;
-			AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) =>
-				// The Windows module loader rejects '/' separators; route through the same chokepoint DllCall uses.
-				nativeByName.TryGetValue(name ?? "", out var path) && File.Exists(path)
-				? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
-				: 0;
+			AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) => ResolveNative(name);
 		}
 
 	}

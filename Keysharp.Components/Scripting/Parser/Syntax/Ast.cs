@@ -12,8 +12,8 @@ namespace Keysharp.Parsing.Syntax
 	{
 		public int Line;
 		public int Column;
-		// Full path of the source file this node came from (an #included file); null for the main script. Used to fold
-		// A_LineFile to the including file's path, matching AHK.
+		public int Site;
+		// Source paths and coordinates belong to the site map, rather than emitted code.
 		public string File;
 	}
 
@@ -28,9 +28,12 @@ namespace Keysharp.Parsing.Syntax
 
 	internal enum LiteralKind { Number, String }
 
+	internal readonly record struct ParsedSourceSite(string File, int Line, int Column);
+
 	internal sealed class ProgramNode : Node
 	{
 		public readonly List<Stmt> Body;
+		internal string ParseWitness;
 
 		/// <summary>The final preprocessor symbol set.</summary>
 		public IReadOnlyCollection<string> Defines = [];
@@ -40,6 +43,13 @@ namespace Keysharp.Parsing.Syntax
 		public IReadOnlyDictionary<string, string> IncludedSources = new Dictionary<string, string>();
 		/// <summary>For each #Include splice, in splice order, the splice holding its #Include (0 for the file parsed).</summary>
 		public IReadOnlyList<int> IncludeParents = [];
+		/// <summary>The location of each site the parse numbered: entry i is site i plus the first site's number less one, and entry 0 is none.</summary>
+		public IReadOnlyList<ParsedSourceSite> SourceSites = [];
+		/// <summary>
+		/// The modules' #Hotstring options as the parse left them. A compilation continues from a fork, so lowering and
+		/// the parses of imported files leave this one unchanged.
+		/// </summary>
+		public ModuleDeclarationContext DeclarationContext;
 		public ProgramNode(List<Stmt> body) => Body = body;
 	}
 
@@ -336,6 +346,7 @@ namespace Keysharp.Parsing.Syntax
 	{
 		public readonly string Name;
 		public readonly string Args;
+		public Expr Condition;
 		public DirectiveStmt(string name, string args) { Name = name; Args = args; }
 	}
 

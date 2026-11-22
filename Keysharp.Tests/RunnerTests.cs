@@ -163,6 +163,44 @@ public class RunnerTests : TestRunner
 		}
 	}
 
+	[TestCase(-1), TestCase(65537), Category("Internal"), Category("Curated")]
+	public void ArtifactReplyRejectsInvalidSupportFileCount(int count)
+	{
+		using var stream = new MemoryStream();
+		using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+		{
+			writer.Write(1);
+			writer.Write((byte)0);
+			writer.Write(false);
+			writer.Write(0);
+			writer.Write(count);
+		}
+		stream.Position = 0;
+		using var reader = new BinaryReader(stream);
+		Assert.Throws<InvalidDataException>(() => CompileDaemonProtocol.ReadArtifact(reader));
+	}
+
+	[TestCase(false), TestCase(true), Category("Internal"), Category("Curated")]
+	public void OptionalDiagnosticsWithUnavailableStderr(bool disposed)
+	{
+		var previousError = Console.Error;
+		using var error = disposed ? new StringWriter() : new BrokenErrorWriter();
+		if (disposed) error.Dispose();
+
+		try
+		{
+			Console.SetError(error);
+			Assert.DoesNotThrow(() => LaunchDiagnostics.End("test", Stopwatch.GetTimestamp()));
+			Assert.DoesNotThrow(() => Runner.WriteUnitReuse("{}"));
+		}
+		finally { Console.SetError(previousError); }
+	}
+
+	private sealed class BrokenErrorWriter : StringWriter
+	{
+		public override void WriteLine(string value) => throw new IOException("stderr is closed");
+	}
+
 	[Test, Category("Misc")]
 	public void AbsoluteScriptPath()
 	{
@@ -181,127 +219,93 @@ public class RunnerTests : TestRunner
 		}
 	}
 
-	[TestCase(false), TestCase(true), Category("Internal")]
-	public void AppHostLocatorVersions(bool sdk)
+	[Test, Category("Internal"), Category("Misc")]
+	public void CompileSwitches()
 	{
-		WithAppHostRoot(root =>
-		{
-			_ = WriteAppHostTemplate(root, sdk, "10.0.99");
-			_ = WriteAppHostTemplate(root, sdk, "10.0.100-preview.9");
-			var preview = WriteAppHostTemplate(root, sdk, "10.0.100-preview.10");
-			var candidate = WriteAppHostTemplate(root, sdk, "10.0.100-rc.1");
-			var release = WriteAppHostTemplate(root, sdk, "10.0.100");
-			_ = WriteAppHostTemplate(root, sdk, "100.0.100");
-			_ = WriteAppHostTemplate(root, sdk, "10.bad");
-			var missing = WriteAppHostTemplate(root, sdk, "10.0.999");
-
-			File.Delete(missing);
-			Assert.That(Keysharp.Main.AppHostLocator.Find([root]), Is.EqualTo(release));
-			File.Delete(release);
-			Assert.That(Keysharp.Main.AppHostLocator.Find([root]), Is.EqualTo(candidate));
-			File.Delete(candidate);
-			Assert.That(Keysharp.Main.AppHostLocator.Find([root]), Is.EqualTo(preview));
-		});
-	}
-
-	[Test, Category("Internal")]
-	public void AppHostLocatorSdkMetadata()
-	{
-		WithAppHostRoot(root =>
-		{
-			var fallback = WriteAppHostTemplate(root, true, "10.0.100");
-			var preferred = WriteAppHostTemplate(root, true, "10.0.200");
-			var metadata = Path.Combine(root, "sdk", "10.0.200", "Microsoft.NETCoreSdk.BundledVersions.props");
-			var rid = RuntimeInformation.RuntimeIdentifier;
-			var runtimeRid = $"<NETCoreSdkRuntimeIdentifier>{rid}</NETCoreSdkRuntimeIdentifier>";
-			var portableRid = $"<NETCoreSdkPortableRuntimeIdentifier>{rid}</NETCoreSdkPortableRuntimeIdentifier>";
-
-			File.Delete(metadata);
-			Assert.That(Keysharp.Main.AppHostLocator.Find([root]), Is.EqualTo(fallback));
-
-			foreach (var contents in new[] { "<Project>", "<Project />",
-				$"<Project><PropertyGroup><NETCoreSdkPortableRuntimeIdentifier>other-rid</NETCoreSdkPortableRuntimeIdentifier>{runtimeRid}</PropertyGroup></Project>" })
-			{
-				File.WriteAllText(metadata, contents);
-				Assert.That(Keysharp.Main.AppHostLocator.Find([root]), Is.EqualTo(fallback), contents);
-			}
-
-			foreach (var properties in new[] { runtimeRid,
-				"<NETCoreSdkPortableRuntimeIdentifier />" + runtimeRid,
-				portableRid + "<NETCoreSdkRuntimeIdentifier>other-rid</NETCoreSdkRuntimeIdentifier>" })
-			{
-				File.WriteAllText(metadata, $"<Project><PropertyGroup>{properties}</PropertyGroup></Project>");
-				Assert.That(Keysharp.Main.AppHostLocator.Find([root]), Is.EqualTo(preferred), properties);
-			}
-		});
-	}
-
-	[Test, Category("Internal")]
-	public void AppHostLocatorRoots()
-	{
-		WithAppHostRoot(root =>
-		{
-			var first = Path.Combine(root, "first");
-			var second = Path.Combine(root, "second");
-			_ = WriteAppHostTemplate(first, false, "9.0.100");
-			var fallback = WriteAppHostTemplate(second, true, "10.0.200");
-			Assert.That(Keysharp.Main.AppHostLocator.Find([null, "\0", first, second]), Is.EqualTo(fallback));
-			Assert.That(Keysharp.Main.AppHostLocator.Find([first]), Is.Null);
-			_ = WriteAppHostTemplate(first, true, "10.0.300");
-			var preferred = WriteAppHostTemplate(first, false, "10.0.100");
-			Assert.That(Keysharp.Main.AppHostLocator.Find([first, second]), Is.EqualTo(preferred));
-
-			var variable = $"DOTNET_ROOT_{RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant()}";
-			var previous = Environment.GetEnvironmentVariable(variable);
-			var previousRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
-
-			try
-			{
-				Environment.SetEnvironmentVariable(variable, first);
-				Environment.SetEnvironmentVariable("DOTNET_ROOT", second);
-				Assert.That(Keysharp.Main.AppHostLocator.Find(), Is.EqualTo(preferred));
-			}
-			finally
-			{
-				Environment.SetEnvironmentVariable(variable, previous);
-				Environment.SetEnvironmentVariable("DOTNET_ROOT", previousRoot);
-			}
-		});
-	}
-
-	private static string WriteAppHostTemplate(string root, bool sdk, string version)
-	{
-		var rid = RuntimeInformation.RuntimeIdentifier;
-#if WINDOWS
-		var name = "apphost.exe";
-#else
-		var name = "apphost";
-#endif
-		var target = sdk ? Path.Combine(root, "sdk", version, "AppHostTemplate", name)
-			: Path.Combine(root, "packs", $"Microsoft.NETCore.App.Host.{rid}", version, "runtimes", rid, "native", name);
-
-		Directory.CreateDirectory(Path.GetDirectoryName(target));
-		File.WriteAllText(target, "apphost");
-
-		if (sdk)
-			File.WriteAllText(Path.Combine(root, "sdk", version, "Microsoft.NETCoreSdk.BundledVersions.props"),
-				$"<Project><PropertyGroup><NETCoreSdkPortableRuntimeIdentifier>{rid}</NETCoreSdkPortableRuntimeIdentifier></PropertyGroup></Project>");
-
-		return target;
-	}
-
-	private static void WithAppHostRoot(Action<string> action)
-	{
-		var root = Directory.CreateTempSubdirectory("keysharp-apphost-").FullName;
-
-		Assert.That(Path.GetDirectoryName(root), Is.EqualTo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()))));
+		var scriptPath = Path.GetTempFileName();
 
 		try
 		{
-			action(root);
+			Assert.That(Runner.Parse(["--compile", scriptPath]).Kind, Is.EqualTo(CliCommandKind.CompileAsm));
+			Assert.That(Runner.Parse(["--compile:exe", scriptPath]).Kind, Is.EqualTo(CliCommandKind.CompileExe));
+			Assert.That(Runner.Parse([OperatingSystem.IsWindows() ? "/Compile:EXE" : "--Compile:EXE", scriptPath]).Kind, Is.EqualTo(CliCommandKind.CompileExe));
+			Assert.That(Runner.Parse(["--compile", "--compile:exe", scriptPath]).ErrorText, Does.Contain("cannot be combined"));
+			Assert.That(Runner.Parse(["--compile:exe", "--dest", "*", scriptPath]).ErrorText, Does.Contain("only valid with --compile."));
+			Assert.That(Runner.Parse(["--compile:exe", scriptPath, scriptPath]).ErrorText, Does.Contain("takes a single script"));
+			Assert.That(Runner.Parse(["--compile:exe", scriptPath, "--dest", "out"]).ErrorText, Does.Contain("before the script"));
+			Assert.That(Runner.Parse(["--dest", "out", scriptPath]).ErrorText, Does.Contain("--compile:exe"));
+			Assert.That(Runner.Parse(["--compile:exe", "--dest", "bad\0path", scriptPath]).ErrorText, Does.Contain("not a valid path"));
+			Assert.That(Runner.Parse(["--compile", "--dest", "bad\0path", scriptPath]).ErrorText, Does.Contain("not a valid path"));
+
+			// The kind is part of the switch, so a word after --compile is the script.
+			foreach (var word in new[] { "exe", "exe-min", "asm", "dll" })
+			{
+				var command = Runner.Parse(["--compile", word, scriptPath]);
+				Assert.That(command.Kind, Is.EqualTo(CliCommandKind.Error), word);
+				Assert.That(command.ErrorText, Does.StartWith($"Could not find the script file {Path.GetFullPath(word)}.")
+					.And.Contain("--compile:exe an executable"), word);
+			}
 		}
 		finally
 		{
+			File.Delete(scriptPath);
+		}
+	}
+
+	[Test, Category("Internal"), Category("Curated")]
+	public void SupportFilesDeployOncePerPath()
+	{
+		var root = Directory.CreateTempSubdirectory("keysharp-support-").FullName;
+
+		try
+		{
+			var first = Path.Combine(root, "first.txt");
+			var second = Path.Combine(root, "second.txt");
+			File.WriteAllText(first, "first");
+			File.WriteAllText(second, "second");
+
+			Assert.That(CompiledScriptDeployment.Verify(() => [new(first, "lib/a.txt"), new(first, "lib\\a.txt")], out var verified), Is.Null);
+			Assert.That(verified.Select(file => file.Source), Is.EqualTo(new[] { first }));
+			Assert.That(CompiledScriptDeployment.Verify(() => [new(first, "lib/a.txt"), new(second, "lib/a.txt")], out _),
+				Does.Contain("are both deployed to lib/a.txt"));
+			// A case-insensitive file system, or the runtime's assembly names, would merge these.
+			Assert.That(CompiledScriptDeployment.Verify(() => [new(first, "lib/A.txt"), new(second, "lib/a.txt")], out _),
+				Does.Contain("are both deployed to"));
+			Assert.That(CompiledScriptDeployment.Verify(() => [new(first, "../a.txt")], out _), Does.Contain("outside the compiled script's folder"));
+			Assert.That(CompiledScriptDeployment.Verify(() => [new(Path.Combine(root, "missing.txt"), "a.txt")], out _), Does.Contain("was not found"));
+		}
+		finally
+		{
+			Directory.Delete(root, true);
+		}
+	}
+
+	/// <summary>A .cks whose support files fail their check is not written, and neither is the --dest folder for it.</summary>
+	[Test, Category("Internal"), Category("Curated")]
+	public void UnverifiedSupportFilesWriteNoAssembly()
+	{
+		var root = Directory.CreateTempSubdirectory("keysharp-cks-").FullName;
+		var daemon = Environment.GetEnvironmentVariable("KEYSHARP_DAEMON");
+
+		try
+		{
+			var script = Path.Combine(root, "script.ks");
+			File.WriteAllText(script, "x := 1\n");
+			var destination = Path.Combine(root, "out", "script.cks");
+			var command = Runner.Parse(["--errorstdout", "--compile", "--dest", destination, script]);
+			// The daemon hook stands in for a compilation whose support file has gone.
+			command.DaemonCompile = (_, _) => new(CompileDaemonStatus.Compiled, Artifact: new()
+			{
+				Bytes = [1],
+				SupportFiles = [new(Path.Combine(root, "missing.txt"), "missing.txt")],
+			});
+			Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", "1");
+			Assert.That(Runner.Execute(command), Is.Not.Zero);
+			Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(destination)));
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", daemon);
 			Directory.Delete(root, true);
 		}
 	}

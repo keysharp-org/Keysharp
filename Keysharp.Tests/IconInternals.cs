@@ -89,29 +89,25 @@ public class IconInternals : TestRunner
 
 #if LINUX
 	[Test, Category("Gui"), Category("Curated")]
-	public void LinuxDesktopEntryControlsWindowAndTaskbarIdentity()
+	public void LinuxApplicationIdControlsWindowAndTaskbarIdentity()
 	{
-		var previous = Environment.GetEnvironmentVariable("DESKTOP_ENTRY");
+		var variable = LinuxDesktopIdentity.EnvironmentVariable;
+		var previous = Environment.GetEnvironmentVariable(variable);
 
 		try
 		{
-			Environment.SetEnvironmentVariable("DESKTOP_ENTRY", null);
+			Environment.SetEnvironmentVariable(variable, null);
 			Assert.AreEqual("keysharp.desktop", LinuxDesktopIdentity.DesktopEntryId);
 			Assert.AreEqual("keysharp", LinuxDesktopIdentity.ApplicationId);
-			Environment.SetEnvironmentVariable("DESKTOP_ENTRY", "example.product");
+			Environment.SetEnvironmentVariable(variable, " example.product ");
 			Assert.AreEqual("example.product.desktop", LinuxDesktopIdentity.DesktopEntryId);
 			Assert.AreEqual("example.product", LinuxDesktopIdentity.ApplicationId);
-			Environment.SetEnvironmentVariable("DESKTOP_ENTRY", "example.product.desktop");
-			Assert.AreEqual("example.product.desktop", LinuxDesktopIdentity.DesktopEntryId);
-			Assert.AreEqual("example.product", LinuxDesktopIdentity.ApplicationId);
-			Assert.AreEqual("declared.product.desktop",
-				LinuxDesktopIdentity.ResolveDesktopEntryId(null, "declared.product"));
-			Assert.AreEqual("environment.product.desktop",
-				LinuxDesktopIdentity.ResolveDesktopEntryId("environment.product", "declared.product"));
+			Environment.SetEnvironmentVariable(variable, "example.product.desktop");
+			Assert.AreEqual("keysharp", LinuxDesktopIdentity.ApplicationId);
 		}
 		finally
 		{
-			Environment.SetEnvironmentVariable("DESKTOP_ENTRY", previous);
+			Environment.SetEnvironmentVariable(variable, previous);
 		}
 	}
 #endif
