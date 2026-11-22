@@ -28,6 +28,8 @@ namespace Keysharp.Compilation
 		internal IReadOnlyList<string> UnitCodeHeaders { get; set; }
 		/// <summary>The request is a <see cref="ScriptCompilationOutput.CSharpProject"/>, which needs <see cref="UnitParts"/>.</summary>
 		internal bool ExportsProject { get; set; }
+		/// <summary>The request is a <see cref="ScriptCompilationOutput.Assembly"/>, whose only icon is #App's.</summary>
+		internal bool OmitsDefaultIcon { get; set; }
 		/// <summary>Parallel to <see cref="UnitTrees"/> when <see cref="ExportsProject"/>; otherwise null.</summary>
 		internal IReadOnlyList<UnitSourceParts> UnitParts { get; set; }
 		/// <summary>Describes the given bound modules, in order, with the address of each module by code name; set by a

@@ -976,6 +976,65 @@ public class ScriptingComponentTests : TestRunner
 		}
 	}
 
+#if WINDOWS
+	/// <summary>A .cks or .dll carries only an #App icon, and an executable falls back to Keysharp's.</summary>
+	[Test]
+	public void DefaultIcon()
+	{
+		var root = Directory.CreateTempSubdirectory("ks-component-icon-").FullName;
+
+		try
+		{
+			var defaultIcon = Path.Combine(RepositoryRoot, "assets", "Keysharp.ico");
+			var appIcon = Path.Combine(root, "app.ico");
+			File.Copy(Path.Combine(RepositoryRoot, "Keysharp.Tests", "Code", "Gui", "monkey.ico"), appIcon);
+			var plain = Path.Combine(root, "plain.ks");
+			File.WriteAllText(plain, "#App { Version: \"1.2.3.4\" }\n" + leanBody);
+			var custom = Path.Combine(root, "custom.ks");
+			File.WriteAllText(custom, "#App { Version: \"1.2.3.4\", Icon: \"app.ico\" }\n" + leanBody);
+
+			// The launcher compiles, as only its assembly carries the default icon.
+			string Build(string script, string kind, string extension)
+			{
+				var output = Path.ChangeExtension(script, extension);
+				var (exitCode, _, stdErr) = RunLauncher(["--errorstdout", kind, "--dest", output, script]);
+				Assert.That(exitCode, Is.Zero, stdErr);
+				return output;
+			}
+
+			static int[] IconPixels(string file)
+			{
+				using var icon = ImageHelper.ExtractIconWithSizeFromModule(file, 0, 32, 32);
+				using var image = icon?.ToBitmap();
+				return image == null ? null : [.. from y in Enumerable.Range(0, image.Height) from x in Enumerable.Range(0, image.Width) select image.GetPixel(x, y).ToArgb()];
+			}
+
+			var (keysharpPixels, appPixels) = (IconPixels(defaultIcon), IconPixels(appIcon));
+
+			foreach (var extension in new[] { ".cks", ".dll" })
+			{
+				var withoutIcon = Build(plain, "--compile", extension);
+				Assert.That(new FileInfo(withoutIcon).Length, Is.LessThan(new FileInfo(defaultIcon).Length), extension);
+				Assert.That(IconPixels(withoutIcon), Is.Null, extension);
+				Assert.That(Keysharp.Builtins.Files.FileGetVersion(withoutIcon), Is.EqualTo("1.2.3.4"), extension);
+				Assert.That(File.ReadAllText(withoutIcon), Does.Contain("PerMonitorV2"), "the manifest is kept");
+
+				var withIcon = Build(custom, "--compile", extension);
+				Assert.That(IconPixels(withIcon), Is.EqualTo(appPixels), extension);
+				Assert.That(Keysharp.Builtins.Files.FileGetVersion(withIcon), Is.EqualTo("1.2.3.4"), extension);
+			}
+
+			Assert.That(IconPixels(Build(plain, "--compile:exe", ".exe")), Is.EqualTo(keysharpPixels));
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+#endif
 	/// <summary>
 	/// An executable is a compiled script whatever its name, and finds components installed beside it.
 	/// </summary>

@@ -539,7 +539,7 @@ namespace Keysharp.Compilation
 			return references;
 		}
 
-		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, IReadOnlyList<SyntaxTree> inlineTrees = null, PackageManifest packages = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, CompiledUnitGraph compiledGraph = null, IReadOnlyList<MetadataReference> referenceSnapshot = null, IReadOnlyDictionary<string, byte[]> resourceSnapshot = null, OutputKind outputKind = OutputKind.WindowsApplication, bool canonicalUnit = false, Action<CSharpCompilation> created = null, Stream metadataStream = null)
+		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, IReadOnlyList<SyntaxTree> inlineTrees = null, PackageManifest packages = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, bool omitDefaultIcon = false, CompiledUnitGraph compiledGraph = null, IReadOnlyList<MetadataReference> referenceSnapshot = null, IReadOnlyDictionary<string, byte[]> resourceSnapshot = null, OutputKind outputKind = OutputKind.WindowsApplication, bool canonicalUnit = false, Action<CSharpCompilation> created = null, Stream metadataStream = null)
 		{
 			IEnumerable<ResourceDescription> resourceDescriptions = null;
 			var hasInlineTrees = inlineTrees is { Count: > 0 };
@@ -639,10 +639,12 @@ namespace Keysharp.Compilation
 				writer.Flush();
 				manifestStream.Position = 0;
 				// The #App icon becomes the assembly's win32 icon; CreateAppHost's resource copy then puts it on
-				// the compiled exe (along with the version info built from the assembly attributes).
+				// the compiled exe (along with the version info built from the assembly attributes). Without one an executable
+				// gets Keysharp's. A .cks or .dll gets none: it would be most of a small file, and their windows and tray
+				// already show Keysharp.exe's.
 				using var msi = appManifest?.IconSourcePath is { } appIcon
 					? ResourceStream(Keysharp.Internals.Scripting.AppManifest.IconResourceName, () => File.OpenRead(appIcon))
-					: Assembly.GetEntryAssembly().GetManifestResourceStream("Keysharp.Keysharp.ico");
+					: omitDefaultIcon ? null : Assembly.GetEntryAssembly().GetManifestResourceStream("Keysharp.Keysharp.ico");
 				using var res = compilation.CreateDefaultWin32Resources(true, false, manifestStream, msi);//The first argument must be true to embed version/assembly information.
 				compilationResult = compilation.Emit(ms, win32Resources: res, manifestResources: resourceDescriptions);
 			}
@@ -720,7 +722,7 @@ namespace Keysharp.Compilation
 
 		private ScriptCompilationResult CreateCompilationUnit(string fileName, string name, ScriptCompilationOutput output, string includeDirOverride, IEnumerable<string> defines, bool allowPackageRestore, bool? sourceIsFile, string outputDirectory, int codePage, string includeFile)
 		{
-			var compilation = new ScriptCompilationResult { ExportsProject = output == ScriptCompilationOutput.CSharpProject };
+			var compilation = new ScriptCompilationResult { ExportsProject = output == ScriptCompilationOutput.CSharpProject, OmitsDefaultIcon = output == ScriptCompilationOutput.Assembly };
 			var errors = compilation.Errors;
 			var isFile = sourceIsFile ?? (fileName.IsNamedPipe() || File.Exists(fileName));
 			var scriptPath = isFile ? Path.GetFullPath(fileName) : "*";

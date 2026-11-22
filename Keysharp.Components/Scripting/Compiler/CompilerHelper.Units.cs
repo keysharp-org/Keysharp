@@ -750,7 +750,7 @@ public partial class CompilerHelper
 		graph = graph with { Application = graph.Application with { Resources = new Dictionary<string, byte[]>(StringComparer.Ordinal) } };
 		var (result, stream, error) = CompileFromTree(SyntaxFactory.SyntaxTree(bootstrap), outputname, currentDir,
 			packages: compilation.Packages, appManifest: compilation.Manifest,
-			win32Resources: win32Resources, compiledGraph: graph,
+			win32Resources: win32Resources, omitDefaultIcon: compilation.OmitsDefaultIcon, compiledGraph: graph,
 			referenceSnapshot: CompilationReferences(currentDir, false), resourceSnapshot: compilation.ResourceSnapshot);
 		using (stream)
 		{
