@@ -1,3 +1,6 @@
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis.CSharp;
+
 namespace Keysharp.Tests;
 
 public class ClassTests : TestRunner
@@ -99,6 +102,107 @@ public class ClassTests : TestRunner
 
 		Assert.That(RegistrationProgram.Initializations, Is.EqualTo(cold.Length));
 		Assert.That(vars.Prototypes.ContainsKey(typeof(RegistrationProgram.__Main.Hidden)), Is.False);
+	}
+
+	[TestCase(false), TestCase(true), Category("Class"), Category("Internal"), Category("Curated")]
+	public void DeclaredMemberOrder(bool fromFile)
+	{
+		// The large class spans several of the runtime's method chunks and more than one range of 4096 tokens.
+		var source = """
+			public interface IShape { void Explicit(); }
+			public class Base
+			{
+				public int Value => 1;
+				public virtual Base Self() => this;
+				public virtual void Overridden() { }
+				public void Inherited() { }
+				public class Nested { }
+			}
+			public class Derived : Base, IShape
+			{
+				static Derived() { }
+				public Derived() { }
+				public static object static__Init(object self) => self;
+				public static object Many(object self, params object[] rest) => self;
+				public static object get_Name(object self) => self;
+				private void Hidden() { }
+				public override Derived Self() => this;
+				protected void Family() { }
+				public override void Overridden() { }
+				void IShape.Explicit() { }
+				public void Overload(string value) { }
+				public void Overload(int value) { }
+				public virtual void Open<T>() { }
+				public static Derived operator +(Derived left, Derived right) => left;
+				public event System.Action Changed { add { } remove { } }
+				[System.Runtime.InteropServices.DllImport("none")] public static extern void Native();
+				public new int Value { get; set; }
+				public int this[int index] => index;
+				public new class Nested { }
+				public class Second { }
+			}
+			public class Empty : Base { }
+			public class PrivateMembers : Base
+			{
+				private int Own { get; set; }
+				private class Inner { }
+			}
+			public class Generic<T> : Base { public T Echo(T value) => value; public class Inner { } }
+			public class Closed : Generic<int> { public void Last() { } }
+			public class Large : Base
+			{
+
+			""" + string.Concat(Enumerable.Range(0, 4200).Select(i => (i % 5) switch
+			{
+				0 => $"public virtual void M{i}() {{ }}\n",
+				1 => $"private void M{i}() {{ }}\n",
+				2 => $"public void M{i}<T>() {{ }}\n",
+				_ => $"public static object M{i}(object self) => self;\n"
+			})) + "}";
+		var framework = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
+			.Where(path => Path.GetFileNameWithoutExtension(path) is "System.Private.CoreLib" or "System.Runtime")
+			.Select(path => MetadataReference.CreateFromFile(path));
+		using var emittedImage = new MemoryStream();
+		var emitted = CSharpCompilation.Create("DeclaredMemberShapes", [CSharpSyntaxTree.ParseText(source)], framework,
+			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true)).Emit(emittedImage);
+		Assert.That(emitted.Success, Is.True, string.Join(Environment.NewLine, emitted.Diagnostics));
+		var image = emittedImage.ToArray();
+
+		// A context of its own gives each case an empty reflection cache.
+		var context = new AssemblyLoadContext("declared members");
+		Assembly assembly;
+
+		if (fromFile)
+		{
+			// A loaded file stays mapped and cannot be deleted, so it is an output beside the tests, the same at every run.
+			var directory = Directory.CreateDirectory(Path.Combine(TestContext.CurrentContext.WorkDirectory, "fixtures")).FullName;
+			var file = Path.Combine(directory, "DeclaredMemberShapes.dll");
+
+			if (!File.Exists(file) || !File.ReadAllBytes(file).AsSpan().SequenceEqual(image))
+				File.WriteAllBytes(file, image);
+
+			assembly = context.LoadFromAssemblyPath(file);
+		}
+		else
+			assembly = context.LoadFromStream(new MemoryStream(image));
+
+		const BindingFlags declared = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly;
+		var withoutMetadata = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(new("DynamicMembers"),
+			System.Reflection.Emit.AssemblyBuilderAccess.RunAndCollect).DefineDynamicModule("main").DefineType("Dynamic").CreateType();
+		Type[] types = [.. assembly.GetTypes(), assembly.GetType("Closed").BaseType, withoutMetadata];
+		// A token resolved first puts reflection's cache in metadata order, and GetProperties resolves those of accessors,
+		// so every type's methods are asked for before anything else.
+		var methods = types.Select(type => type.GetMethods(declared)).ToArray();
+		var properties = types.Select(type => type.GetProperties(declared)).ToArray();
+		var nested = types.Select(type => type.GetNestedTypes(BindingFlags.Public)).ToArray();
+
+		for (var i = 0; i < types.Length; i++)
+		{
+			var members = new DeclaredMembers(types[i], fromMetadata: true);
+			Assert.That(members.GetMethods(), Is.EqualTo(methods[i]), $"methods of {types[i]}");
+			Assert.That(members.GetProperties(), Is.EqualTo(properties[i]), $"properties of {types[i]}");
+			Assert.That(members.GetNestedTypes(), Is.EqualTo(nested[i]), $"nested types of {types[i]}");
+		}
 	}
 
 	[TestCase(false), TestCase(true), Category("Class"), Category("Internal"), Category("Curated")]
