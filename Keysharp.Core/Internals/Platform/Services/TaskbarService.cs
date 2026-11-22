@@ -477,8 +477,8 @@ namespace Keysharp.Internals
 
 		/// <summary>
 		/// The .desktop file the launcher entry decorates. A dock can only badge an icon it already knows, so this
-		/// has to name an installed entry. KEYSHARP_APPLICATION_ID overrides #App ApplicationId; otherwise Keysharp's
-		/// own entry is right for an ordinary script. Read per signal so a script can set the environment value before
+		/// has to name an installed entry: that of #App ApplicationId, else of KEYSHARP_APPLICATION_ID, else Keysharp's
+		/// own, which is right for an ordinary script. Read per signal so a script can set the environment value before
 		/// its first call.
 		/// </summary>
 		private static string AppId => LinuxDesktopIdentity.DesktopEntryId;

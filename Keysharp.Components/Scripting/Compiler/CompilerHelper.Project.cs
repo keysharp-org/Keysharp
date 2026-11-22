@@ -32,7 +32,7 @@ public partial class CompilerHelper
 		var (packageFiles, packageReferences) = AddPackages(files, compilation.Packages, parts.Inline.Length != 0);
 		// MSBuild imports the nearest of these above a project, so a folder the export is placed in cannot change its build.
 		foreach (var isolation in new[] { "Directory.Build.props", "Directory.Build.targets" })
-			files.AddText(isolation, $"<Project>{Environment.NewLine}  <!-- Keeps the settings of the folders above this exported project out of its build. -->{Environment.NewLine}</Project>{Environment.NewLine}");
+			files.AddText(isolation, $"<Project>{Environment.NewLine}  <!-- Keeps the settings of the folders above this transpiled project out of its build. -->{Environment.NewLine}</Project>{Environment.NewLine}");
 
 		var name = graph.Application.Name is { Length: > 0 } and not "*" ? graph.Application.Name : "Script";
 		files.AddText(SafeFileName(name) + ".csproj", ProjectFile(name, root, compilation, icon, win32Manifest, resources, packageFiles, packageReferences));
@@ -221,7 +221,7 @@ public partial class CompilerHelper
 				new XAttribute("Text", $"Keysharp {version} was not found in '$(KeysharpDir)'. Set the KeysharpDir property to the folder holding its Keysharp.Core.dll.")));
 
 		return new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
-			new XComment($" Exported by Keysharp {version}. Build and run it with `dotnet run`; KeysharpDir names the Keysharp {version} runtime it uses. "),
+			new XComment($" Transpiled to a C# project by Keysharp {version}. Build and run it with `dotnet run`; KeysharpDir names the Keysharp {version} runtime it uses. "),
 			properties, references, deployed, embedded, check) + Environment.NewLine;
 	}
 

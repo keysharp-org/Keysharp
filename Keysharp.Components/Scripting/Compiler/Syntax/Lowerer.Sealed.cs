@@ -70,8 +70,8 @@ namespace Keysharp.Compilation.Syntax
 			// reference nor rebuild.
 			if (_output == ScriptCompilationOutput.CSharpProject)
 			{
-				Diag($"{NodeAnchor(import)}#Import: a C# project cannot be exported from a script that imports a compiled module "
-					+ $"('{specifier}', {System.IO.Path.GetFileName(file)}). Import the module's source instead.");
+				Diag($"{NodeAnchor(import)}#Import: a script that imports a compiled module ('{specifier}', {System.IO.Path.GetFileName(file)}) "
+					+ "cannot be transpiled to a C# project. Import the module's source instead.");
 				_unusableArtifactImports.Add(import);
 				return null;
 			}

@@ -154,10 +154,11 @@ public class AppManifestTests : TestRunner
 	}
 
 	[TestCase(null, "declared.product", "declared.product")]
-	[TestCase(" ", "declared.product", "declared.product")]
-	[TestCase(" environment.product ", "declared.product", "environment.product")]
-	[TestCase("environment.product.desktop", "declared.product", "declared.product")]
-	[TestCase("environment product", "declared.product", "declared.product")]
+	[TestCase("environment.product", "declared.product", "declared.product")]
+	[TestCase(" environment.product ", null, "environment.product")]
+	[TestCase(" ", null, "keysharp")]
+	[TestCase("environment.product.desktop", null, "keysharp")]
+	[TestCase("environment product", null, "keysharp")]
 	[TestCase(null, null, "keysharp")]
 	public void ResolveApplicationId(string environmentValue, string declaredValue, string expected) =>
 		Assert.That(AppManifest.ResolveApplicationId(environmentValue, declaredValue), Is.EqualTo(expected));

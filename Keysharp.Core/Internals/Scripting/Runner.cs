@@ -352,7 +352,7 @@ namespace Keysharp.Internals.Scripting
 				return CliCommand.Error("No assembly was specified.");
 
 			if (loadAsm && transpile)
-				return CliCommand.Error("--transpile exports a C# project from source, so it cannot be given a compiled script.");
+				return CliCommand.Error("--transpile transpiles source to a C# project, so it cannot be given a compiled script.");
 
 			if (loadAsm)
 				return new CliCommand
@@ -404,7 +404,7 @@ namespace Keysharp.Internals.Scripting
 				return CliCommand.Error("--validate-syntax cannot be combined with --compile, --transpile, or --validate.");
 
 			if (transpile && (compileAsm || compileExe || validate))
-				return CliCommand.Error("--transpile exports a C# project, so it cannot be combined with --compile or --validate.");
+				return CliCommand.Error("--transpile transpiles a script to a C# project, so it cannot be combined with --compile or --validate.");
 
 			if ((transpile || compileExe) && compileDestPath == "*")
 				return CliCommand.Error("--dest * is only valid with --compile.");
@@ -580,7 +580,7 @@ namespace Keysharp.Internals.Scripting
 				Console.Error.WriteLine(result.WarningText);
 			if (error != null)
 				return Message(error, true, result?.ErrorStdOut == true);
-			Console.WriteLine($"Exported the C# project to {directory}.");
+			Console.WriteLine($"Transpiled to a C# project in {directory}.");
 			return 0;
 		}
 
@@ -930,9 +930,9 @@ namespace Keysharp.Internals.Scripting
 			  --dest <path>           Output file or directory for --compile or --compile:exe ("*" writes a .cks
 			                          to stdout), or the project folder for --transpile.
 			                          Names a single output, so it takes a single script.
-			  --transpile             Export the script as a C# project that builds and runs with the .NET SDK,
+			  --transpile             Transpile the script to a C# project that builds and runs with the .NET SDK,
 			                          in <name>-csharp beside it or the folder --dest names. An edited
-			                          export is never overwritten.
+			                          project is never overwritten.
 			  --validate              Parse and compile the script without running it.
 			  --validate-syntax       Parse only, without loading the compiler or Roslyn.
 			  --with-parser           Include the parser component in a compiled artifact.

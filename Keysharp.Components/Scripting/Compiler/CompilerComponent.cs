@@ -51,7 +51,7 @@ public sealed class CompilerComponent : IScriptCompiler
 			catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException
 				or ArgumentException or NotSupportedException)
 			{
-				(bytes, text) = (null, "Exporting the C# project failed. " + error.Message);
+				(bytes, text) = (null, "Transpiling to a C# project failed. " + error.Message);
 			}
 		}
 		return new CompilationResult(request, runtimeDirectory, bytes, text, compilation, projectFiles);

@@ -146,7 +146,7 @@
 			exportToolStripMenuItem.Enabled = false;
 			exportToolStripMenuItem.Name = "exportToolStripMenuItem";
 			exportToolStripMenuItem.Size = new Size(180, 22);
-			exportToolStripMenuItem.Text = "&Export C# project";
+			exportToolStripMenuItem.Text = "&Transpile to a C# project";
 			exportToolStripMenuItem.Click += exportToolStripMenuItem_Click;
 			//
 			// editToolStripMenuItem

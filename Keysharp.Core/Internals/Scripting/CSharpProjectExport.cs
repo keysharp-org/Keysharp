@@ -26,7 +26,7 @@ internal static class CSharpProjectExport
 		if (!result.Success)
 			return result.ErrorText;
 		if (result.ProjectFiles is not { Length: > 0 } files)
-			return "The scripting compiler does not support exporting a C# project.";
+			return "The scripting compiler does not support transpiling to a C# project.";
 		if (CheckDestination(directory, out var previous) is { } changed)
 			return changed;
 		return Write(directory, files, previous);
@@ -40,7 +40,7 @@ internal static class CSharpProjectExport
 		{
 			var path = DeploymentPaths.SafePath(directory, key);
 			var unchanged = previous != null && previous.TryGetValue(key, out var hash) ? DeploymentPaths.MatchesHash(path, hash) : !File.Exists(path);
-			return unchanged ? path : throw new IOException($"{key} changed while the project was being exported, so it was left as it is.");
+			return unchanged ? path : throw new IOException($"{key} changed while the script was being transpiled to a C# project, so it was left as it is.");
 		}
 		try
 		{
@@ -107,12 +107,12 @@ internal static class CSharpProjectExport
 		try
 		{
 			if (File.Exists(directory))
-				return $"Cannot export a C# project to {directory}: it is a file.";
+				return $"Cannot transpile to a C# project in {directory}: it is a file.";
 			if (!Directory.Exists(directory) || !Directory.EnumerateFileSystemEntries(directory).Any())
 				return null;
 			var recordPath = Path.Combine(directory, RecordFileName);
 			if (!File.Exists(recordPath))
-				return $"Cannot export a C# project to {directory}: the folder is not empty and holds no earlier Keysharp export. Export to another folder, or remove it.";
+				return $"Cannot transpile to a C# project in {directory}: the folder is not empty and holds no project that Keysharp transpiled. Transpile to another folder, or remove it.";
 			previous = new(JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(recordPath)) ?? [], PathComparer);
 			var changed = previous.Where(entry => !DeploymentPaths.MatchesHash(DeploymentPaths.SafePath(directory, entry.Key), entry.Value))
 				.Select(entry => entry.Key).ToList();
@@ -127,16 +127,16 @@ internal static class CSharpProjectExport
 			}
 			changed.Sort(StringComparer.Ordinal);
 			return changed.Count == 0 ? null
-				: $"The C# project in {directory} has changed since it was exported ({string.Join(", ", changed.Take(5))}{(changed.Count > 5 ? ", ..." : "")}). "
-				  + "Exporting again would overwrite those changes, so export to another folder, or remove it first.";
+				: $"The C# project in {directory} has changed since it was transpiled ({string.Join(", ", changed.Take(5))}{(changed.Count > 5 ? ", ..." : "")}). "
+				  + "Transpiling again would overwrite those changes, so transpile to another folder, or remove it first.";
 		}
 		catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException)
 		{
-			return $"Cannot export a C# project to {directory}: its {RecordFileName} is invalid. Export to another folder, or remove it.";
+			return $"Cannot transpile to a C# project in {directory}: its {RecordFileName} is invalid. Transpile to another folder, or remove it.";
 		}
 		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
 		{
-			return $"Cannot export a C# project to {directory}: {error.Message}";
+			return $"Cannot transpile to a C# project in {directory}: {error.Message}";
 		}
 	}
 

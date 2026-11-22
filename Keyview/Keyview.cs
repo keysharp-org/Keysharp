@@ -123,7 +123,7 @@ internal partial class Keyview : Form
 		btnCompileScript.Click += (_, _) => CompileDocument();
 		host = new ToolStripControlHost(btnCompileScript);
 		_ = toolStrip1.Items.Add(host);
-		btnExportProject.Text = "Export C# project";
+		btnExportProject.Text = "Transpile to a C# project";
 		btnExportProject.Margin = new Padding(15);
 		btnExportProject.Click += (_, _) => ExportDocument();
 		host = new ToolStripControlHost(btnExportProject);
@@ -210,7 +210,7 @@ internal partial class Keyview : Form
 
 	private void CompileDocument() => BuildDocument("Writing .cks...", "Compile failed", KeyviewDocumentCompiler.TryCompile, true);
 
-	private void ExportDocument() => BuildDocument("Exporting C# project...", "Export failed", KeyviewDocumentCompiler.TryExportProject, false);
+	private void ExportDocument() => BuildDocument("Transpiling to a C# project...", "Transpiling to a C# project failed", KeyviewDocumentCompiler.TryExportProject, false);
 
 	// A failed compile replaces the code view and what Run would run; an export can fail for its folder alone, so its
 	// failure is reported beside them.
@@ -915,7 +915,7 @@ internal sealed class Keyview : Eto.Forms.Form
 	private readonly Button copyFullCodeButton = new () { Text = "Copy full code" };
 	private readonly Button runScriptButton = new () { Text = "▶ Run script (F9)" };
 	private readonly Button compileScriptButton = new () { Text = "Compile .cks" };
-	private readonly Button exportProjectButton = new () { Text = "Export C# project" };
+	private readonly Button exportProjectButton = new () { Text = "Transpile to a C# project" };
 	private readonly Label codeStatusLabel = new () { Text = "", Wrap = WrapMode.None };
 	private readonly Label documentStatusLabel = new () { Text = "", Wrap = WrapMode.None };
 	private readonly Panel searchPanel = new ();
@@ -927,7 +927,7 @@ internal sealed class Keyview : Eto.Forms.Form
 	private readonly ButtonMenuItem saveMenuItem = new () { Text = "&Save", Shortcut = Eto.Forms.Keys.Control | Eto.Forms.Keys.S };
 #endif
 	private readonly ButtonMenuItem compileMenuItem = new () { Text = "&Compile .cks" };
-	private readonly ButtonMenuItem exportMenuItem = new () { Text = "&Export C# project" };
+	private readonly ButtonMenuItem exportMenuItem = new () { Text = "&Transpile to a C# project" };
 	private Splitter editorSplitter;
 	private StackLayout statusRightCluster;
 	private readonly UITimer timer = new ();
@@ -2052,7 +2052,7 @@ internal sealed class Keyview : Eto.Forms.Form
 
 	private void CompileDocument() => BuildDocument("Writing .cks...", "Compile failed", KeyviewDocumentCompiler.TryCompile, true);
 
-	private void ExportDocument() => BuildDocument("Exporting C# project...", "Export failed", KeyviewDocumentCompiler.TryExportProject, false);
+	private void ExportDocument() => BuildDocument("Transpiling to a C# project...", "Transpiling to a C# project failed", KeyviewDocumentCompiler.TryExportProject, false);
 
 	// A failed compile replaces the code view and what Run would run; an export can fail for its folder alone, so its
 	// failure is reported beside them.

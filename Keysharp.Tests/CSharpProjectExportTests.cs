@@ -90,7 +90,7 @@ public class CSharpProjectExportTests : TestRunner
 			var other = WriteScript(Path.Combine(root, "other"));
 			var (exit, errors) = Launch(root, Launcher, null, "--errorstdout", "--transpile", "--dest", project, Path.Combine(other, "main.ahk"));
 			Assert.That(exit, Is.Not.Zero);
-			Assert.That(errors, Does.Contain("has changed since it was exported").And.Contain("Helpers.cs").And.Contain("lib.cs"));
+			Assert.That(errors, Does.Contain("has changed since it was transpiled").And.Contain("Helpers.cs").And.Contain("lib.cs"));
 			Assert.That(File.ReadAllText(library), Does.Contain("edited-lib"));
 		}
 		finally { DeleteRoot(root); }
@@ -118,13 +118,13 @@ public class CSharpProjectExportTests : TestRunner
 			Assert.That(File.Exists(Path.Combine(project, "Modules", "lib.cs")), Is.False);
 
 			var module = Path.Combine(project, "Modules", "main.cs");
-			Assert.That(Export(main, project, () => File.AppendAllText(module, "// mine\n")), Does.Contain("has changed since it was exported").And.Contain("Modules/main.cs"));
+			Assert.That(Export(main, project, () => File.AppendAllText(module, "// mine\n")), Does.Contain("has changed since it was transpiled").And.Contain("Modules/main.cs"));
 			Assert.That(File.ReadAllText(module), Does.EndWith("// mine\n"));
 
 			var occupied = Path.Combine(root, "occupied");
 			_ = Directory.CreateDirectory(occupied);
 			File.WriteAllText(Path.Combine(occupied, "notes.txt"), "");
-			Assert.That(Export(main, occupied), Does.Contain("holds no earlier Keysharp export"));
+			Assert.That(Export(main, occupied), Does.Contain("holds no project that Keysharp transpiled"));
 		}
 		finally { DeleteRoot(root); }
 	}
@@ -159,7 +159,7 @@ public class CSharpProjectExportTests : TestRunner
 			var main = Path.Combine(source, "host.ahk");
 			File.WriteAllText(main, Directives + "#Import \"lib.cks\" as Lib\nFileAppend(Lib.Greeting(), \"*\")\n");
 			var project = Path.Combine(root, "project");
-			Assert.That(Export(main, project), Does.Contain("imports a compiled module").And.Contain("lib.cks").And.Contain("host.ahk"));
+			Assert.That(Export(main, project), Does.Contain("imports a compiled module").And.Contain("cannot be transpiled to a C# project").And.Contain("lib.cks").And.Contain("host.ahk"));
 			Assert.That(Directory.Exists(project), Is.False, "nothing is written");
 		}
 		finally { DeleteRoot(root); }
@@ -175,6 +175,7 @@ public class CSharpProjectExportTests : TestRunner
 			var (exit, output) = Launch(root, Launcher, Directives + "x := 1\n", "--errorstdout", "--transpile", "*");
 			Assert.That(exit, Is.Zero, output);
 			Assert.That(File.Exists(Path.Combine(root, "Script-csharp", "Script.csproj")), Is.True, output);
+			Assert.That(output, Does.Contain("Transpiled to a C# project in"));
 
 			var tampered = Path.Combine(root, "tampered");
 			_ = Directory.CreateDirectory(tampered);
@@ -184,13 +185,13 @@ public class CSharpProjectExportTests : TestRunner
 				File.WriteAllText(Path.Combine(tampered, CSharpProjectExport.RecordFileName), record);
 				(exit, output) = Launch(root, Launcher, null, "--errorstdout", "--transpile", "--dest", tampered, main);
 				Assert.That(exit, Is.Not.Zero);
-				Assert.That(output, Does.Contain("Cannot export a C# project").And.Contain("is invalid"));
+				Assert.That(output, Does.Contain("Cannot transpile to a C# project in").And.Contain("is invalid"));
 			}
 
 			File.WriteAllBytes(Path.Combine(root, "compiled.cks"), []);
 			(exit, output) = Launch(root, Launcher, null, "--errorstdout", "--transpile", Path.Combine(root, "compiled.cks"));
 			Assert.That(exit, Is.Not.Zero);
-			Assert.That(output, Does.Contain("cannot be given a compiled script"));
+			Assert.That(output, Does.Contain("transpiles source to a C# project, so it cannot be given a compiled script"));
 		}
 		finally { DeleteRoot(root); }
 	}

@@ -175,12 +175,15 @@ namespace Keysharp.Internals.Scripting
 		private static string ignoredApplicationId;
 
 		/// <summary>
-		/// The identifier an application announces where the environment can name one: <paramref name="environmentValue"/>,
-		/// which lets a packager or launcher give an installed script its identity without rebuilding it, when it is a valid
-		/// identifier, else <paramref name="declaredValue"/>, else Keysharp's own.
+		/// The identifier an application announces where the environment can name one: <paramref name="declaredValue"/>,
+		/// else <paramref name="environmentValue"/> when it is a valid identifier, which lets a packager or launcher give an
+		/// installed script that declares none its identity without rebuilding it, else Keysharp's own.
 		/// </summary>
 		internal static string ResolveApplicationId(string environmentValue, string declaredValue)
 		{
+			if (declaredValue != null)
+				return declaredValue;
+
 			var value = environmentValue?.Trim();
 
 			if (IsValidApplicationId(value))
@@ -191,7 +194,7 @@ namespace Keysharp.Internals.Scripting
 				_ = Keysharp.Internals.Diagnostics.Debug.WriteLine($"Ignoring the application identifier '{value}' from the environment: "
 					+ ApplicationIdRule("it"));
 
-			return declaredValue ?? "keysharp";
+			return "keysharp";
 		}
 
 		/// <summary>The form of the manifest a compiled graph carries, which <see cref="FromBinary"/> reads.</summary>
