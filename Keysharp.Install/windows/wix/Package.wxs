@@ -29,6 +29,9 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <!-- System Restore can stall before elevation. Skip its checkpoint while keeping MSI rollback. -->
+    <Property Id="MSIFASTINSTALL" Value="1" />
+
     <!-- ==================== Closing running Keysharp processes ====================
          Windows refuses to overwrite a running image or a loaded DLL, so an upgrade or uninstall performed
          while Keysharp is running fails to replace or delete Keysharp.exe / Keysharp.Core.dll.

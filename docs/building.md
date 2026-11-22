@@ -58,6 +58,10 @@ Windows packaging restores WiX from NuGet. On Linux, generating the Debian packa
 requires `dpkg-dev`; the Launchpad source uploads are described in
 [Keysharp.Install/ppa/README.md](../Keysharp.Install/ppa/README.md).
 
+Windows MSI packages set `MSIFASTINSTALL=1` to skip System Restore checkpoints,
+which can cause long waits before UAC. Normal MSI rollback remains enabled.
+Logging is opt-in, for example `msiexec /i Keysharp-win-x64.msi /L*V install.log`.
+
 For Arch/AUR or another distribution package:
 
 ```sh

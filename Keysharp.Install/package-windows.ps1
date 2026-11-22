@@ -482,6 +482,24 @@ function Assert-MsiSequencing {
         if (([int]$summary.Property(15) -band 8) -ne 0) {
             throw "The summary WordCount has the 'elevated privileges not required' bit set, so Setup will never prompt for UAC and a per-machine install cannot write to Program Files."
         }
+
+        # Skip the System Restore checkpoint that can stall before UAC, and leave logging opt-in.
+        [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+        $view = $null
+        $view = $db.OpenView('SELECT `Property`,`Value` FROM `Property`')
+        $view.Execute()
+        $properties = @{}
+        while ($null -ne ($record = $view.Fetch())) {
+            $properties[[string]$record.StringData(1)] = [string]$record.StringData(2)
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($record)
+        }
+        $view.Close()
+        if ($properties['MSIFASTINSTALL'] -ne '1') {
+            throw "The MSI must set MSIFASTINSTALL=1 to skip System Restore checkpoints while retaining MSI rollback."
+        }
+        if ($properties.ContainsKey('MsiLogging')) {
+            throw "The MSI must leave logging opt-in rather than setting MsiLogging."
+        }
     }
     finally {
         # Every RCW has to go, and the finalizers have to run, before this function returns. A leaked view or

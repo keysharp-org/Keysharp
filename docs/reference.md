@@ -59,6 +59,8 @@ The MSI is per-machine and installs to `%ProgramFiles%\Keysharp`, so it requires
 
 PATH and shell integration are separate MSI features. The Customize page lets you deselect either, and an unattended install can do the same, for example `msiexec /i keysharp.msi /qn ADDLOCAL=Core` to install neither.
 
+The MSI skips creating System Restore checkpoints to avoid long waits before the administrator prompt. Normal Windows Installer rollback on failure remains enabled. Installer logging is opt-in.
+
 ## Linux Platform Support
 Linux support is in active development. The following table summarises what works and what requires user action.
 
