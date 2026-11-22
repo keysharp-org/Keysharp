@@ -5,6 +5,18 @@ namespace Keysharp.Main;
 /// <summary>Builds a macOS application bundle around a GUI script's single-file executable.</summary>
 internal static class MacAppBundle
 {
+	/// <summary>The #App manifest of an executable's compiled <paramref name="image"/> and its icon, each null without one.</summary>
+	internal static (AppManifest Manifest, byte[] Icon) ReadApplication(byte[] image, string name)
+	{
+		// Validating the manifest opens both of the icons it can name.
+		var artifact = CompiledArtifactReader.Read(new MemoryStream(image, writable: false), name + ".dll", int.MaxValue, int.MaxValue,
+			resource => resource is AppManifest.IconResourceName or AppManifest.TrayIconResourceName);
+		var graph = CompiledUnitFormat.ReadRuntime(new MemoryStream(artifact.Payload, writable: false));
+		var manifest = AppManifest.FromBinary(graph.Application.Manifest, resource => artifact.Resources.TryGetValue(resource, out var bytes)
+			? new MemoryStream(bytes, writable: false) : null, $"The #App manifest of {name}");
+		return (manifest, artifact.Resources.GetValueOrDefault(AppManifest.IconResourceName));
+	}
+
 	/// <summary>
 	/// Writes <paramref name="appPath"/> as an application bundle around the single-file executable
 	/// <paramref name="name"/>, built from <paramref name="host"/> and <paramref name="files"/>: the executable in
@@ -20,16 +32,13 @@ internal static class MacAppBundle
 		if (Directory.Exists(appPath) && !File.Exists(Path.Combine(appPath, "Contents", "Info.plist")) && Directory.EnumerateFileSystemEntries(appPath).Any())
 			return $"{appPath} exists and is not an application bundle, so it was left alone.";
 
-		var resources = CompiledArtifactReader.Read(new MemoryStream(image, writable: false), name + ".dll", int.MaxValue, int.MaxValue,
-			resource => resource is AppManifest.ResourceName or AppManifest.IconResourceName).Resources;
-		var manifest = AppManifest.FromResources(resource => resources.TryGetValue(resource, out var bytes)
-			? new MemoryStream(bytes, writable: false) : null, $"The #App manifest of {name}");
+		var (manifest, icon) = ReadApplication(image, name);
 		var building = Path.Combine(staging, Path.GetFileName(appPath));
 		var contents = Path.Combine(building, "Contents");
 		sdk.Bundle(host, name, name, Directory.CreateDirectory(Path.Combine(contents, "MacOS")).FullName, files);
 		string iconFile = null;
 
-		if (resources.TryGetValue(AppManifest.IconResourceName, out var icon))
+		if (icon != null)
 		{
 			iconFile = name + ".icns";
 

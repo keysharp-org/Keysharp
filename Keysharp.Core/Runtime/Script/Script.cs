@@ -618,14 +618,9 @@ namespace Keysharp.Runtime
 			// A present manifest is part of the program assembly's load contract. Read and validate it before
 			// constructing or publishing this Script so a bad artifact leaves the current process-wide engine intact.
 			var programType = program ?? GetCallingType();
-			Units = CompiledUnitLoader.ForProgram(programType);
-			var applicationName = Units.ApplicationName ?? programType.Assembly.GetName().Name;
-			// An assembly started without a compiled graph, by a method the command line names, has only the JSON resource.
-			var manifest = Units.HasUnits
-				? Keysharp.Internals.Scripting.AppManifest.FromBinary(Units.Application.Manifest, Units.OpenApplicationResource,
-					$"The #App manifest of {applicationName}")
-				: Keysharp.Internals.Scripting.AppManifest.FromResources(Units.OpenApplicationResource,
-					$"The #App manifest resource '{Keysharp.Internals.Scripting.AppManifest.ResourceName}' of {applicationName}");
+			Units = CompiledUnitLoader.ForScript(programType);
+			var manifest = Keysharp.Internals.Scripting.AppManifest.FromBinary(Units.Application.Manifest, Units.OpenApplicationResource,
+				$"The #App manifest of {Units.ApplicationName}");
 			KeyState = new(this);
 			SenderProvider = new(this, "sender provider");
 
@@ -663,7 +658,7 @@ namespace Keysharp.Runtime
 
 			ProgramType = programType;
 			ProgramNamespace = ProgramType.Namespace;
-			// The application startup handoff rides inside the script assembly itself, so it is available here — before the
+			// The application startup handoff rides inside the compiled graph, so it is available here — before the
 			// hook thread, tray chrome, main window or any dialog exists — in every execution mode (interpreted,
 			// .cks, exe). Null for a non-script Script (compile context, tests, embedding hosts).
 			Manifest = manifest;
@@ -779,9 +774,8 @@ namespace Keysharp.Runtime
 		/// <summary>
 		/// Backs the <c>#Package</c> directive: a generated, argument-less call at the position of the script's first
 		/// <c>#Package</c> line. The packages were resolved when the script was COMPILED and the exact resolution is
-		/// embedded in the script's own assembly, so this only has to find that manifest and load what it names —
-		/// hence <see cref="ProgramType"/>, which is the generated <c>Program</c> type and therefore identifies the
-		/// assembly the manifest lives in, whether the script was run from source or precompiled.
+		/// one of the application's resources, so this only has to find that manifest and load what it names, whether the
+		/// script was run from source or precompiled.
 		/// </summary>
 		public void LoadPackages()
 		{

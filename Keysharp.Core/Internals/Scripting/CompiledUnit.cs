@@ -101,8 +101,7 @@ public sealed record ApplicationMetadata
 	public bool CapabilityErrorStdOut { get; init; }
 	/// <summary>The application declares packages, which load before auto-execution.</summary>
 	public bool LoadPackages { get; init; }
-	/// <summary>The application's <c>#App</c> manifest in the binary form the runtime reads, or null without one. A compiled
-	/// artifact also embeds it as JSON for inspection.</summary>
+	/// <summary>The application's <c>#App</c> manifest in the binary form the runtime reads, or null without one.</summary>
 	public byte[] Manifest { get; init; }
 	[JsonIgnore]
 	public IReadOnlyDictionary<string, byte[]> Resources { get; init; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);

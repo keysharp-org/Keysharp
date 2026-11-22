@@ -71,6 +71,11 @@ public class CSharpProjectExportTests : TestRunner
 				StringComparer.OrdinalIgnoreCase), Is.Empty);
 			var expected = Expected.Replace("auto-lib,", "auto-lib,packaged,");
 			Assert.That(BuildAndRun(project, runtime), Is.EqualTo(expected));
+			// The launcher runs the built assembly as it runs a .cks.
+			var built = Directory.GetFiles(Path.Combine(project, "bin"), "main.dll", SearchOption.AllDirectories).Single();
+			var (launched, launchOutput) = Launch(root, Launcher, null, "--errorstdout", built);
+			Assert.That(launched, Is.Zero, launchOutput);
+			Assert.That(launchOutput, Is.EqualTo(expected.Replace(",compiled,", ",source,")));
 			Assert.That(Directory.GetFiles(Path.Combine(project, "bin"), "owned-native.dat", SearchOption.AllDirectories), Is.Not.Empty,
 				"the package's native asset is deployed");
 			Assert.That(Directory.GetFiles(Path.Combine(project, "bin"), "main.pdb", SearchOption.AllDirectories), Is.Not.Empty, "a build is debuggable");

@@ -17,7 +17,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <IsPublishable>false</IsPublishable>
-    <StartupObject>Keysharp.CompiledMain.Program</StartupObject>
+    <StartupObject>Keysharp.CompiledMain.Bootstrap</StartupObject>
     <ApplicationIcon>..\assets\Keysharp.ico</ApplicationIcon>
     <Authors>Matt Feemster</Authors>
     <Company>Keysharp</Company>

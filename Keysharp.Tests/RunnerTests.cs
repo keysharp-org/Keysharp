@@ -137,6 +137,60 @@ public class RunnerTests : TestRunner
 		}
 	}
 
+	[TestCase("compiled.cks"), TestCase("compiled.DLL"), Category("Internal"), Category("Curated")]
+	public void CompiledScriptInput(string name)
+	{
+		var input = Path.Combine(Path.GetTempPath(), name);
+		foreach (var args in new[] { new[] { input, "argument" }, ["--asm", input, "argument"], ["--assembly", input, "argument"] })
+		{
+			var command = Runner.Parse(args);
+			Assert.That(command.Kind, Is.EqualTo(CliCommandKind.RunAssembly));
+			Assert.That(command.ScriptName, Is.EqualTo(input));
+			Assert.That(command.ScriptArgs, Is.EqualTo(["argument"]));
+		}
+
+		// An entry point cannot be named: compiled code starts from its graph.
+		foreach (var option in new[] { "--asm:My.Program.Main", "--assembly:My.Program.Main" })
+			Assert.That(Runner.Parse([option, input]).Kind, Is.EqualTo(CliCommandKind.Error));
+	}
+
+	// As Keysharp.OutputTest starts: generated code in an assembly that carries no metadata.
+	[Test, Category("Internal"), Category("Curated")]
+	public void ProgramWithoutMetadata()
+	{
+		var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+		{
+			SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Startup FileAppend('startup,', '*')\n"
+				+ "class C {\n\tstatic Value() => 'pass'\n}\nFileAppend(C.Value(), '*')\n",
+			CompilationName = "program_without_metadata",
+		});
+		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+		var unit = compilation.CompiledGraph.EntryUnit;
+		var program = Assembly.Load(unit.CodeImage).GetType(unit.Descriptor.ProgramTypeName, throwOnError: true);
+		var previousOutput = Console.Out;
+		using var output = new StringWriter();
+
+		try
+		{
+			Console.SetOut(output);
+			InvokeCompiledScript(() =>
+			{
+#if WINDOWS
+				var exitCode = StaTask.RunSync(() => CompiledUnitLoader.RunProgram(program, []));
+#else
+				var exitCode = CompiledUnitLoader.RunProgram(program, []);
+#endif
+				Assert.That(exitCode, Is.Zero, output.ToString());
+			});
+		}
+		finally
+		{
+			Console.SetOut(previousOutput);
+		}
+
+		Assert.That(output.ToString(), Is.EqualTo("startup,pass"));
+	}
+
 	[Test, Category("Misc")]
 	public void ErrorStdOutRouting()
 	{

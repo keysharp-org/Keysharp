@@ -13,7 +13,7 @@ Keysharp treats source processing as two optional, first-party deployment units:
 
 Standalone directives select compiler or execution policy: front-end behavior, launch behavior, or source-ordered state transitions. The parser applies `#ErrorStdOut` when it reaches the directive, `#SingleInstance` selects launch policy, and `#NoTrayIcon`/`#TrayIcon` form one ordered tray-state directive family. `#App Icon` is instead the application-wide presentation icon used by the artifact, windows and dialogs, with the tray using it as its fallback.
 
-`AppManifest` carries descriptor data and startup controls which must reach a compiled script before chrome exists. `#ErrorStdOut` instead travels on a failed parser/compiler result and lowers to its source-ordered runtime assignment on success. Manifest JSON contains only runtime values and canonical main-script-relative resource keys; resolved build paths and payload worklists remain compiler-only, and payload bytes are separate assembly resources.
+`AppManifest` carries descriptor data and startup controls which must reach a compiled script before chrome exists. `#ErrorStdOut` instead travels on a failed parser/compiler result and lowers to its source-ordered runtime assignment on success. The compiled graph carries the manifest, which contains only runtime values and canonical main-script-relative resource keys; resolved build paths and payload worklists remain compiler-only, and payload bytes are separate assembly resources.
 
 ## Identity and compatibility
 

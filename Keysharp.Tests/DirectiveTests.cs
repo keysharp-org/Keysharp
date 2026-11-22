@@ -89,13 +89,8 @@ public class DirectiveTests : TestRunner
 		// name and not via GetCustomAttribute. It overrides the name derived from the script file.
 		Assert.That(asm.GetName().Name, Is.EqualTo("ThisIsAnAsmName"));
 		//
-		// The whole manifest also rides in the assembly as a JSON resource, readable without executing it.
-		using (var res = asm.GetManifestResourceStream("Keysharp.App.json"))
-		{
-			Assert.That(res, Is.Not.Null, "the #App manifest must be embedded as a resource");
-			var json = new StreamReader(res).ReadToEnd();
-			Assert.IsTrue(json.Contains("ThisIsAnAsmName"), "the embedded manifest should carry the declared keys; got: " + json);
-		}
+		// The artifact's graph carries the whole manifest.
+		Assert.That(EmbeddedManifest(asm)?.Name, Is.EqualTo("ThisIsAnAsmName"));
 		//
 		Assert.IsTrue(TestScript("directive-asminfo", false));
 	}
@@ -210,12 +205,7 @@ public class DirectiveTests : TestRunner
 		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, true);
 		Assert.That(arrMani, Is.Not.Null, codeMani);
 		var asm = Assembly.Load(arrMani);
-		using (var res = asm.GetManifestResourceStream("Keysharp.App.json"))
-		{
-			Assert.That(res, Is.Not.Null, "canonical directives alone must still produce the manifest resource");
-			var json = new StreamReader(res).ReadToEnd();
-			Assert.IsTrue(json.Contains("\"noTrayIcon\":true"), json);
-		}
+		Assert.That(EmbeddedManifest(asm)?.NoTrayIcon, Is.True, "canonical directives alone must still produce the manifest");
 
 		// #App Icon and #TrayIcon are validated at compile time and embedded as distinct managed resources.
 		var icon = Path.GetFullPath(string.Concat(path, "Gui/monkey.ico"));
@@ -231,15 +221,9 @@ public class DirectiveTests : TestRunner
 		Assert.That(iconRes.Length, Is.EqualTo(new FileInfo(icon).Length), "the embedded icon must be the declared file");
 		using var trayRes = iconAsm.GetManifestResourceStream("Keysharp.App.Tray.ico");
 		Assert.That(trayRes, Is.Not.Null, "the #TrayIcon payload must be embedded as its own managed resource");
-		using (var iconManifest = iconAsm.GetManifestResourceStream("Keysharp.App.json"))
-		{
-			Assert.That(iconManifest, Is.Not.Null);
-			var json = new StreamReader(iconManifest).ReadToEnd();
-			Assert.IsTrue(json.Contains("\"icon\":\"Gui/monkey.ico\"")
-				&& json.Contains("\"trayIcon\":\"Gui/monkey.ico\"")
-				&& json.Contains("\"trayIconNumber\":1"), json);
-			Assert.That(json.Contains(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase), Is.False, json);
-		}
+		var iconManifest = EmbeddedManifest(iconAsm);
+		Assert.That((iconManifest?.Icon, iconManifest?.TrayIcon, iconManifest?.TrayIconNumber),
+			Is.EqualTo(("Gui/monkey.ico", "Gui/monkey.ico", (long?)1)), "the manifest names sources relative to the script");
 
 		// Blocks and duplicate keys are applied in source order. Files: [] clears an earlier payload, while scalar
 		// concatenation uses AHK's boolean spelling.
@@ -254,20 +238,21 @@ public class DirectiveTests : TestRunner
 		Assert.That(lastCompilation.Manifest.ApplicationId, Is.EqualTo("example.product"));
 		var lastAsm = Assembly.Load(arrLast);
 		Assert.That(lastAsm.GetManifestResourceNames().Any(n => n.StartsWith(AppManifest.FileResourcePrefix, StringComparison.Ordinal)), Is.False);
-		using (var lastManifest = lastAsm.GetManifestResourceStream("Keysharp.App.json"))
-		{
-			var json = new StreamReader(lastManifest).ReadToEnd();
-			Assert.IsTrue(json.Contains("\"title\":\"10-2\"")
-				&& json.Contains("\"applicationId\":\"example.product\"")
-				&& json.Contains("\"files\":[]"), json);
-			Assert.That(json.Contains("trayIcon", StringComparison.OrdinalIgnoreCase), Is.False, json);
-		}
+		var lastManifest = EmbeddedManifest(lastAsm);
+		Assert.That((lastManifest?.Title, lastManifest?.ApplicationId), Is.EqualTo(("10-2", "example.product")));
+		Assert.IsEmpty(lastManifest.Files);
+		Assert.That(lastManifest.TrayIcon, Is.Null);
 
 		// A script with no manifest keys or canonical manifest directives embeds no manifest at all.
 		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, true);
 		Assert.That(arrNone, Is.Not.Null, codeNone);
-		Assert.IsNull(Assembly.Load(arrNone).GetManifestResourceStream("Keysharp.App.json"),
-			"a manifest-less script must not carry an empty manifest resource");
+		Assert.IsNull(EmbeddedManifest(Assembly.Load(arrNone)), "a manifest-less script must not carry an empty manifest");
+	}
+
+	private static AppManifest EmbeddedManifest(Assembly artifact)
+	{
+		using var stream = artifact.GetManifestResourceStream(CompiledUnitFormat.ResourceName);
+		return AppManifest.FromBinary(CompiledUnitFormat.ReadRuntime(stream).Application.Manifest, artifact.GetManifestResourceStream, "The artifact's manifest");
 	}
 
 	[Test, Category("Directives")]

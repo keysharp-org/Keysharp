@@ -213,7 +213,7 @@ namespace Keysharp.Internals
 		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 		private static void ReleaseVariables(Script script)
 		{
-			var roots = script.Units.HasUnits ? script.Units.ModuleTypes : [script.ProgramType];
+			var roots = script.Units.ModuleTypes;
 			foreach (var t in Reflections.GetNestedTypes(roots).Distinct().OrderBy(Reflections.GetInheritanceDepth))
 			{
 				// [PublicHiddenFromUser] fields are not part of the script's variable space, and a read-only one holds a

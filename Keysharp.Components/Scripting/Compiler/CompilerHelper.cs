@@ -559,14 +559,11 @@ namespace Keysharp.Compilation
 
 			}
 
-			// The JSON copy of the application startup handoff lets external tools inspect a compiled script without executing
-			// it; the runtime reads the graph's binary copy. Declared `Files:` are embedded beside it for FileInstall to extract.
+			// The graph carries the manifest. Its payloads are resources beside it: the icons, and the declared `Files:`
+			// for FileInstall to extract.
 			if (appManifest != null)
 			{
-				var appJson = appManifest.Write();
-				resourceDescriptions = (resourceDescriptions ?? []).Append(
-										   new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.ResourceName,
-																   () => ResourceStream(Keysharp.Internals.Scripting.AppManifest.ResourceName, () => new MemoryStream(Encoding.UTF8.GetBytes(appJson))), true));
+				resourceDescriptions ??= [];
 
 				// The icons ride as managed resources too: the win32 copy below is Windows-only and unreadable
 				// from a byte-loaded assembly, while the tray needs the bytes on every platform.

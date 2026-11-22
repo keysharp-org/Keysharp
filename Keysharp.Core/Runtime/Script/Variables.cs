@@ -13,9 +13,8 @@ namespace Keysharp.Runtime
 		private readonly ConcurrentDictionary<Type, ModuleScope> modules = new();
 		// Physical members use (declaring type, CLR name); classes and nested built-in modules use (their type, null).
 		internal readonly ConcurrentDictionary<(Type, string), VarRef> VariableRefs = new();
-		// The module types of a program compiled outside a graph, found once; a graph's grow with each run-time import.
-		private readonly Lazy<Type[]> programModules;
-		private Type[] ProgramModules => script.Units.HasUnits ? script.Units.ModuleTypes : programModules.Value;
+		// The graph's module types, which grow with each run-time import.
+		private Type[] ProgramModules => script.Units.ModuleTypes;
 		// Defensive fallback for a script with no modules at all (the generated program always has the main module,
 		// so this is effectively never used).
 		private Dictionary<string, ScriptVar> programVars;
@@ -26,56 +25,23 @@ namespace Keysharp.Runtime
 		internal IEnumerable<KeyValuePair<Type, KeyValuePair<string, ScriptVar>[]>> AllModuleVars =>
 			ProgramModules.Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
 		private readonly Type defaultModuleType;
-		// A program outside a compiled graph has at most one custom AHK module.
-		private readonly Lazy<Type> programAhkType;
 		private readonly ConcurrentDictionary<Type, Ahk> ahkObjects = new();
 		internal Type DefaultModuleType => defaultModuleType;
 
 		internal Variables(Script script)
 		{
 			this.script = script ?? throw new ArgumentNullException(nameof(script));
-			programModules = new(FindProgramModules);
-			programAhkType = new(() => ProgramModules.FirstOrDefault(IsCustomAhk));
 			Prototypes = new(null, RegisterProgramClass);
 			Statics = new(null, RegisterProgramClass);
-			// A loaded graph names its entry module; another generated program names its main module, so startup need not
-			// enumerate every nested type.
-			var main = script.Units.EntryModuleType ?? script.ProgramType?.GetNestedType(Keywords.MainModuleName);
-			defaultModuleType = main != null && Script.IsModule(main) ? main : ProgramModules.FirstOrDefault();
-		}
-
-		private Type[] FindProgramModules()
-		{
-			var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
-			// A module class can be declared inside another: a nested module's in its parent's, and an imported file's other
-			// modules' in the file's initial module's.
-			var found = new List<Type>();
-			void AddModules(Type[] types)
-			{
-				foreach (var type in types)
-					if (Script.IsModule(type))
-					{
-						found.Add(type);
-						AddModules(type.GetNestedTypes(flags));
-					}
-			}
-			if (script.ProgramType != null) AddModules(script.ProgramType.GetNestedTypes(flags));
-			return [.. found];
+			defaultModuleType = script.Units.EntryModuleType;
 		}
 
 		// Only classes the script uses need registry entries. A class is the script's when it and each type around it, up
-		// to the program type, is public, as generated classes are and as built-in classes are found.
+		// to its module, is public, as generated classes are and as built-in classes are found.
 		internal bool RegisterProgramClass(Type type)
 		{
 			// Nesting is tested first, as it alone settles a lookup of a built-in type which has no entry.
-			if (script.Units.HasUnits)
-			{
-				if (!script.Units.OwnsClass(type)) return false;
-			}
-			else
-				for (var nested = type; nested != script.ProgramType; nested = nested.DeclaringType)
-					if (!nested.IsNestedPublic)
-						return false;
+			if (!script.Units.OwnsClass(type)) return false;
 
 			if (!typeof(Any).IsAssignableFrom(type))
 				return false;
@@ -331,7 +297,7 @@ namespace Keysharp.Runtime
 		/// The custom AHK module the code of <paramref name="module"/> was compiled with, or null. Each compiled unit keeps
 		/// its own, so a sealed library's dynamic lookups and the importer's do not see each other's.
 		/// </summary>
-		internal Type CapturedAhk(Type module) => script.Units.HasUnits ? script.Units.CapturedAhk(module ?? defaultModuleType) : programAhkType.Value;
+		internal Type CapturedAhk(Type module) => script.Units.CapturedAhk(module ?? defaultModuleType);
 
 		/// <summary>
 		/// The AHK module object for code compiled with the custom AHK module <paramref name="custom"/>, or the built-in

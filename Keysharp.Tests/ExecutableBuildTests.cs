@@ -36,6 +36,31 @@ public class ExecutableBuildTests : TestRunner
 		Assert.That(underscored["CFBundleIdentifier"], Is.EqualTo("io.github.foo-bar.App"));
 	}
 
+	/// <summary>A .app is built from what the executable's image carries.</summary>
+	[Test]
+	public void MacBundleApplication()
+	{
+		var root = Directory.CreateTempSubdirectory("keysharp-bundle-application-").FullName;
+		try
+		{
+			var icon = Path.Combine(RepositoryRoot, "Keysharp.Tests", "Code", "Gui", "monkey.ico");
+			File.Copy(icon, Path.Combine(root, "app.ico"));
+			File.WriteAllText(Path.Combine(root, "main.ahk"), "#ErrorStdOut\n#Warn All, StdOut\n"
+				+ "#App { Icon: \"app.ico\", ApplicationId: \"com.example.Bundle\" }\n#TrayIcon \"app.ico\"\nx := 1\n");
+			var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				ScriptPath = Path.Combine(root, "main.ahk"),
+				CompilationName = "main",
+				Output = ScriptCompilationOutput.Executable,
+			});
+			Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+			var (manifest, bytes) = Keysharp.Main.MacAppBundle.ReadApplication(compilation.AssemblyBytes, "main");
+			Assert.That(manifest.ApplicationId, Is.EqualTo("com.example.Bundle"));
+			Assert.That(bytes, Is.EqualTo(File.ReadAllBytes(icon)));
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
 	[TestCase("Tool", "org.keysharp.script.Tool")]
 	[TestCase("My Tool.v2", "org.keysharp.script.My-Tool-v2")]
 	[TestCase("Ünï", "org.keysharp.script.n-216999f2")]

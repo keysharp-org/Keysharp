@@ -28,9 +28,7 @@ namespace Keysharp.Runtime
 			if (!ModuleName.CoerceString(out var name))
 				return DefaultObject;
 
-			var units = TheScript.Units;
-			return units.HasUnits ? units.Imports.Import(name)
-				: Errors.ErrorOccurred("Module.Import needs a script compiled as a graph of units.");
+			return TheScript.Units.Imports.Import(name);
 		}
 
 		/// <summary>Returns the module variable's reference, or unset when the module has no such member.</summary>

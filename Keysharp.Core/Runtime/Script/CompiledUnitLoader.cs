@@ -87,11 +87,7 @@ public static class CompiledUnitLoader
 		for (var index = loaded.Length; index < contexts.Length; index++)
 		{
 			contexts[index] = new UnitAssemblyLoadContext($"Keysharp unit {instances[index].CodeId} instance {index}", ResolveShared);
-			contexts[index].ResolvingUnmanagedDll += (assembly, name) =>
-#if LINUX
-				Keysharp.Internals.Os.NativeDependencyLoader.ResolveNativeFallback(name, assembly) is not 0 and var shipped ? shipped :
-#endif
-				Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(name);
+			contexts[index].ResolvingUnmanagedDll += ResolveNative;
 		}
 		for (var index = loaded.Length; index < contexts.Length; index++)
 		{
@@ -129,6 +125,12 @@ public static class CompiledUnitLoader
 		}
 	}
 
+	private static nint ResolveNative(Assembly assembly, string name) =>
+#if LINUX
+		Keysharp.Internals.Os.NativeDependencyLoader.ResolveNativeFallback(name, assembly) is not 0 and var shipped ? shipped :
+#endif
+		Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(name);
+
 	internal static void WriteRuntimeGraph(Stream stream, CompiledUnitGraph graph)
 	{
 		var phase = LaunchDiagnostics.Start();
@@ -162,18 +164,10 @@ public static class CompiledUnitLoader
 	public static int Execute(Assembly entry, string[] args) => registrations.TryGetValue(entry, out var units)
 		? units.Run(args) : throw new InvalidOperationException("The assembly has no compiled-unit registration.");
 
-	/// <summary>Loads and runs the graph a compiled artifact's bootstrap carries.</summary>
-	public static int Run(Assembly artifactOwner, string[] args) => Run(artifactOwner, args, null);
+	/// <summary>Loads and runs what a compiled assembly carries.</summary>
+	public static int Run(Assembly compiled, string[] args) => Run(compiled, args, null);
 
-	public static int Run(Assembly artifactOwner, string[] args, bool? isCompiled)
-	{
-		using var stream = artifactOwner.GetManifestResourceStream(CompiledUnitFormat.ResourceName)
-			?? throw new InvalidDataException("The artifact has no compiled unit.");
-		var graph = Snapshot.Read(stream);
-		var assembly = graph.Load(artifactOwner, isCompiled);
-		ScriptExecutionState.Assembly = assembly;
-		return Execute(assembly, args);
-	}
+	public static int Run(Assembly compiled, string[] args, bool? isCompiled) => Execute(LoadCompiled(compiled, isCompiled), args);
 
 	/// <summary>
 	/// Runs a program built from an exported C# project: <paramref name="program"/> is the assembly the project built,
@@ -181,21 +175,120 @@ public static class CompiledUnitLoader
 	/// and then started as a compiled artifact is. Its startup type must not be the program type, whose fields read this
 	/// registration when they initialize.
 	/// </summary>
-	public static int RunProgram(Assembly program, string[] args)
+	public static int RunProgram(Assembly program, string[] args) => Run(program, args);
+
+	/// <summary>
+	/// Runs a program compiled outside Keysharp without metadata, such as Keysharp.OutputTest, from the graph
+	/// <see cref="DescribeProgram"/> gives it. As with an exported project, the caller is not the program type.
+	/// </summary>
+	public static int RunProgram(Type program, string[] args)
 	{
-		using var stream = program.GetManifestResourceStream(CompiledUnitFormat.ProgramResourceName)
-			?? throw new InvalidDataException("The program has no compiled-program metadata.");
-		var graph = CompiledUnitFormat.ReadProgram(stream);
-		var registry = new ScriptUnits(graph, UnitsOf(graph), [program], program, Accessors.IsCompiledHost(program), isSourceExecution: false, canonical: false);
-		registrations.Add(program, registry);
-		ScriptExecutionState.Assembly = program;
-		return Execute(program, args);
+		var graph = DescribeProgram(program);
+		if (graph.Schedule.Entry == null)
+			throw new InvalidOperationException($"{program.FullName} has no module to run.");
+		var entry = ScriptExecutionState.Assembly = RegisterProgram(program.Assembly, graph, isCompiled: null);
+		return Execute(entry, args);
 	}
 
-	internal static ScriptUnits ForProgram(Type program) => registrations.TryGetValue(program.Assembly, out var units)
-		? units : new ScriptUnits(program);
+	/// <summary>
+	/// Loads what a compiled assembly carries: the graph in a <c>.cks</c>, <c>.dll</c> or executable that Keysharp wrote,
+	/// or the metadata of a program built from an exported C# project, whose code is the assembly itself.
+	/// </summary>
+	internal static Assembly LoadCompiled(Assembly compiled, bool? isCompiled = null)
+	{
+		Assembly entry;
+		if (compiled.GetManifestResourceStream(CompiledUnitFormat.ResourceName) is { } artifact)
+		{
+			using (artifact)
+				entry = Snapshot.Read(artifact).Load(compiled, isCompiled);
+		}
+		else if (compiled.GetManifestResourceStream(CompiledUnitFormat.ProgramResourceName) is { } program)
+		{
+			using (program)
+				entry = RegisterProgram(compiled, CompiledUnitFormat.ReadProgram(program), isCompiled);
+		}
+		else
+			throw new InvalidDataException("The compiled script has no supported compiled-unit record. Recompile it with this version of Keysharp.");
+		return ScriptExecutionState.Assembly = entry;
+	}
 
-	internal static bool IsRegistered(Type program) => registrations.TryGetValue(program.Assembly, out _);
+	private static Assembly RegisterProgram(Assembly program, CompiledUnitGraph graph, bool? isCompiled)
+	{
+		registrations.Add(program, AsOneInstance(program, graph, isCompiled ?? Accessors.IsCompiledHost(program)));
+		// The launcher loads a program from its file or bytes into a context of its own, which resolves as a unit's does.
+		var context = AssemblyLoadContext.GetLoadContext(program);
+		if (context != AssemblyLoadContext.Default && context != AssemblyLoadContext.GetLoadContext(typeof(Script).Assembly))
+		{
+			context.Resolving += (_, name) => ResolveShared(name);
+			context.ResolvingUnmanagedDll += ResolveNative;
+		}
+		return program;
+	}
+
+	private static ScriptUnits AsOneInstance(Assembly program, CompiledUnitGraph graph, bool? isCompiled) =>
+		new(graph, UnitsOf(graph), [program], program, isCompiled, isSourceExecution: false, canonical: false);
+
+	/// <summary>
+	/// The graph of code compiled outside Keysharp without metadata, a hand-written program or the C# host of a script:
+	/// one instance holding the public modules nested in <paramref name="program"/>. A host usually has none and nothing
+	/// to run. A program enters its main module, else its first, and runs that one last. Only metadata records the rest of
+	/// what a compilation knows, such as operators and source lines.
+	/// </summary>
+	private static CompiledUnitGraph DescribeProgram(Type program)
+	{
+		var modules = new List<Type>();
+		void AddModules(Type owner)
+		{
+			foreach (var type in owner.GetNestedTypes(BindingFlags.Public))
+				if (Script.IsModule(type))
+				{
+					modules.Add(type);
+					AddModules(type);
+				}
+		}
+		AddModules(program);
+
+		var schedule = new GraphSchedule();
+		if (modules.Count != 0)
+		{
+			var entry = Math.Max(0, modules.FindIndex(type => type.DeclaringType == program && type.Name == Keywords.MainModuleName));
+			var order = Enumerable.Range(0, modules.Count).OrderBy(slot => slot == entry).ToArray();
+			GraphModuleReference[] Defining(string section) => [.. order
+				.Where(slot => modules[slot].GetMethod(section, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, Type.EmptyTypes) != null)
+				.Select(slot => new GraphModuleReference(0, slot))];
+			schedule = new()
+			{
+				Entry = new(0, entry),
+				Startup = Defining(Keywords.StartupSectionName),
+				Declarations = Defining(Keywords.DeclarationsSectionName),
+				AutoExecute = Defining(Keywords.AutoExecSectionName),
+				ScriptThread = [new(0, entry)],
+			};
+		}
+
+		var descriptor = new UnitDescriptor
+		{
+			ProgramTypeName = program.FullName,
+			Modules = [.. modules.Select((type, slot) => new CompiledModuleInterface { Address = new(-1, slot, type.FullName) })],
+		};
+		return new()
+		{
+			Units = [new() { Descriptor = descriptor }],
+			Instances = [new()],
+			Schedule = schedule,
+			Application = new() { Name = program.Assembly.GetName().Name },
+		};
+	}
+
+	/// <summary>
+	/// The units of a script created for <paramref name="program"/>: those its assembly is registered with, or for a C#
+	/// host its description. A host is not registered, as one assembly can create scripts for several of its types.
+	/// </summary>
+	internal static ScriptUnits ForScript(Type program) =>
+		ForProgram(program) ?? AsOneInstance(program.Assembly, DescribeProgram(program), isCompiled: null);
+
+	/// <summary>The units the assembly of <paramref name="program"/> is registered with, or null.</summary>
+	internal static ScriptUnits ForProgram(Type program) => registrations.TryGetValue(program.Assembly, out var units) ? units : null;
 
 	internal static string GetModuleName(Type type) => registrations.TryGetValue(type.Assembly, out var units)
 		? units.GetModuleName(type) : null;
@@ -281,7 +374,7 @@ public sealed class ScriptUnits
 	/// <summary>The script's run-time imports.</summary>
 	internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(this));
 
-	internal ScriptUnits(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, Assembly artifactOwner, bool isCompiled, bool isSourceExecution,
+	internal ScriptUnits(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, Assembly artifactOwner, bool? isCompiled, bool isSourceExecution,
 		bool canonical)
 	{
 		ArtifactOwner = artifactOwner;
@@ -292,14 +385,10 @@ public sealed class ScriptUnits
 		application = graph.Application;
 		launch = Add(graph, units, assemblies, 0, out _);
 		entryReference = graph.Schedule.Entry;
-		entry = instances[entryReference.InstanceIndex];
+		// A host's graph has no module to enter.
+		if (entryReference != null)
+			entry = instances[entryReference.InstanceIndex];
 		EntryModuleType = launch.Entry;
-	}
-
-	internal ScriptUnits(Type program)
-	{
-		ArtifactOwner = program.Assembly;
-		application = new();
 	}
 
 	/// <summary>
@@ -419,7 +508,7 @@ public sealed class ScriptUnits
 			AutoExecute = Sections(schedule.AutoExecute, Keywords.AutoExecSectionName, scriptThread),
 			Capabilities = [.. capabilities],
 			IsPersistent = isPersistent,
-			Entry = ModuleType(schedule.Entry),
+			Entry = schedule.Entry is { } entered ? ModuleType(entered) : null,
 		};
 
 		// Launch data is captured before any #Startup can change what it expands.
@@ -489,9 +578,9 @@ public sealed class ScriptUnits
 	}
 
 	internal bool IsSourceExecution => isSourceExecution;
-	internal bool HasUnits => instances.Length != 0;
 	internal bool? IsCompiled { get; }
-	/// <summary>The bootstrap assembly of the artifact the graph was read from, or null for a run from source.</summary>
+	/// <summary>The bootstrap assembly of the artifact the graph was read from, the assembly of a program or host that is its
+	/// graph's one instance, or null for a run from source.</summary>
 	internal Assembly ArtifactOwner { get; }
 	internal Assembly EntryAssembly => entry.Assembly;
 	/// <summary>The holder of the entry module, which identifies the running script.</summary>
@@ -835,20 +924,14 @@ public partial class Script
 	public static void LoadUnitDll(int location) => TheScript.Units.LoadDll(TheScript, location);
 
 	/// <summary>
-	/// The script a generated program class uses. A loaded graph's script exists before any of its code runs, so every
-	/// unit shares it; only a program compiled outside a graph creates its own.
+	/// The script a generated program class uses. Its graph is registered and its script exists before any of its code
+	/// runs, so every unit shares it.
 	/// </summary>
-	public static Script ForProgram(Type program)
-	{
-		if (!CompiledUnitLoader.IsRegistered(program))
-			return new Script(program);
-		return TheScript is { } script && script.Units == CompiledUnitLoader.ForProgram(program) ? script
-			: throw new InvalidOperationException("A compiled unit was initialized before its application's script.");
-	}
+	public static Script ForProgram(Type program) => TheScript is { } script && script.Units == CompiledUnitLoader.ForProgram(program) ? script
+		: throw new InvalidOperationException("A compiled unit was initialized before its application's script.");
 
 	public void SetApplicationName()
 	{
-		if (!Units.HasUnits) { SetName(null); return; }
 		var application = Units.Application;
 		SetName(Units.IsSourceExecution ? application.IsStdin ? "*" : application.ScriptPath : Units.ScriptFullPath,
 			Units.IsSourceExecution ? application.StartupName : null);

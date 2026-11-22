@@ -241,14 +241,10 @@ public class FileAndDirTests : TestRunner
 		Assert.That(resources.Any(n => n.Contains("Keysharp_clone", StringComparison.OrdinalIgnoreCase)),
 			Is.False,
 			"managed resource names must not expose the physical build path");
-		using (var manifestStream = artifactAssembly.GetManifestResourceStream("Keysharp.App.json"))
-		{
-			Assert.That(manifestStream, Is.Not.Null);
-			var json = new StreamReader(manifestStream).ReadToEnd();
-			var physicalPath = Path.GetFullPath(path);
-			Assert.That(json.Contains(physicalPath, StringComparison.OrdinalIgnoreCase), Is.False, json);
-			Assert.That(json.Contains(physicalPath.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase), Is.False, json);
-		}
+		var manifest = artifactCompilation.CompiledGraph.Application.Manifest;
+		Assert.That(manifest, Is.Not.Null);
+		Assert.That(Encoding.UTF8.GetString(manifest).Contains(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase), Is.False,
+			"the manifest must not expose the physical build path");
 
 		var priorAssembly = ScriptExecutionState.Assembly;
 		var priorWorkingDirectory = Environment.CurrentDirectory;

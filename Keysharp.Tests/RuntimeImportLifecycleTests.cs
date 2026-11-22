@@ -236,7 +236,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 			ready.Set();
 			while (!stopped.IsSet)
 				foreach (var module in registry.ModuleTypes)
-					if (!CompiledUnitLoader.IsRegistered(module))
+					if (CompiledUnitLoader.ForProgram(module) == null)
 						Interlocked.Increment(ref unregistered);
 		}, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		try

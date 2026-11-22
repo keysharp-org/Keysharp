@@ -38,12 +38,12 @@ public class ClassTests : TestRunner
 	[Test, Category("Class"), Category("Internal")]
 	public void ConcurrentClassRegistration()
 	{
+		InvokeCompiledScript(() => _ = new Script(typeof(RegistrationProgram)));
 		var vars = s.Vars;
-		var program = s.ProgramType;
 		Type[] cold =
 		[
-			typeof(RegistrationProgram.Cold1), typeof(RegistrationProgram.Cold2),
-			typeof(RegistrationProgram.Cold3), typeof(RegistrationProgram.Cold4)
+			typeof(RegistrationProgram.__Main.Cold1), typeof(RegistrationProgram.__Main.Cold2),
+			typeof(RegistrationProgram.__Main.Cold3), typeof(RegistrationProgram.__Main.Cold4)
 		];
 		RegistrationProgram.Initializations = 0;
 		var arrived = new int[cold.Length];
@@ -75,38 +75,30 @@ public class ClassTests : TestRunner
 			}
 		}
 
-		try
+		var first = Task.Factory.StartNew(Register,
+			CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+		var second = Task.Factory.StartNew(Register,
+			CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+		Assert.That(Task.WaitAll([first, second], TimeSpan.FromSeconds(15)), Is.True);
+		Assert.That(first.Result && second.Result, Is.True);
+
+		foreach (var type in cold)
+			Assert.That(vars.Prototypes.Registered(type) && vars.Statics.Registered(type), Is.True);
+
+		// Registering a class does not initialize it.
+		Assert.That(RegistrationProgram.Initializations, Is.Zero);
+
+		foreach (var type in cold)
 		{
-			s.ProgramType = typeof(RegistrationProgram);
-			var first = Task.Factory.StartNew(Register,
-				CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-			var second = Task.Factory.StartNew(Register,
-				CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-			Assert.That(Task.WaitAll([first, second], TimeSpan.FromSeconds(15)), Is.True);
-			Assert.That(first.Result && second.Result, Is.True);
-
-			foreach (var type in cold)
-				Assert.That(vars.Prototypes.Registered(type) && vars.Statics.Registered(type), Is.True);
-
-			// Registering a class does not initialize it.
-			Assert.That(RegistrationProgram.Initializations, Is.Zero);
-
-			foreach (var type in cold)
-			{
-				var prototype = vars.Prototypes[type];
-				var cls = vars.Statics[type];
-				Assert.That(cls.InstancePrototype, Is.SameAs(prototype));
-				Assert.That(vars.Prototypes[type], Is.SameAs(prototype));
-				Assert.That(vars.Statics[type], Is.SameAs(cls));
-			}
-
-			Assert.That(RegistrationProgram.Initializations, Is.EqualTo(cold.Length));
-			Assert.That(vars.Prototypes.ContainsKey(typeof(RegistrationProgram.Hidden)), Is.False);
+			var prototype = vars.Prototypes[type];
+			var cls = vars.Statics[type];
+			Assert.That(cls.InstancePrototype, Is.SameAs(prototype));
+			Assert.That(vars.Prototypes[type], Is.SameAs(prototype));
+			Assert.That(vars.Statics[type], Is.SameAs(cls));
 		}
-		finally
-		{
-			s.ProgramType = program;
-		}
+
+		Assert.That(RegistrationProgram.Initializations, Is.EqualTo(cold.Length));
+		Assert.That(vars.Prototypes.ContainsKey(typeof(RegistrationProgram.__Main.Hidden)), Is.False);
 	}
 
 	[TestCase(false), TestCase(true), Category("Class"), Category("Internal"), Category("Curated")]
@@ -212,13 +204,19 @@ public class ClassTests : TestRunner
 			return string.Empty;
 		}
 
-		public sealed class Cold1 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
-		public sealed class Cold2 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
-		public sealed class Cold3 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
-		public sealed class Cold4 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
+		// A script's classes are those of its modules, which the body marks.
+		public class __Main : Keysharp.Runtime.Module
+		{
+			public static object AutoExecSection() => string.Empty;
 
-		// Not public, so the registry does not take it for a class of the script's.
-		internal sealed class Hidden : KeysharpObject { }
+			public sealed class Cold1 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
+			public sealed class Cold2 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
+			public sealed class Cold3 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
+			public sealed class Cold4 : KeysharpObject { public new static object static__New(params object[] args) => Count(); }
+
+			// Not public, so the registry does not take it for a class of the script's.
+			internal sealed class Hidden : KeysharpObject { }
+		}
 	}
 
 	// A struct extends only a struct class and a class only a class which is not one, reported at the class's line.

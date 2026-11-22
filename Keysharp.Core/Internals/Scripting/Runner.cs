@@ -54,8 +54,6 @@ namespace Keysharp.Internals.Scripting
 		// A stdin script has no file of its own, so a daemon compile borrows this directory for its includes.
 		internal string DaemonWorkingDirectory => FromStdin ? ScriptDir : null;
 
-		internal string AssemblyType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
-		internal string AssemblyMethod = "Main";
 		internal string[] DaemonArgs = [];
 		// Everything after --kpm, passed to the package manager verbatim: they are its commands, not ours.
 		internal string[] PackageArgs = [];
@@ -111,8 +109,6 @@ namespace Keysharp.Internals.Scripting
 			var transpile = false;
 			var compileExe = false;
 			var loadAsm = false;
-			var asmType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
-			var asmMethod = "Main";
 			var scriptName = string.Empty;
 			var scriptArgs = System.Array.Empty<string>();
 			var keysharpArgs = System.Array.Empty<string>();
@@ -136,18 +132,6 @@ namespace Keysharp.Internals.Scripting
 				}
 
 				var opt = option.ToLowerInvariant();
-
-				if (opt.StartsWith("asm:", StringComparison.OrdinalIgnoreCase)
-						|| opt.StartsWith("assembly:", StringComparison.OrdinalIgnoreCase))
-				{
-					loadAsm = true;
-					var entryPoint = option.Substring(option.IndexOf(':') + 1);
-
-					if (!TryParseAsmEntryPoint(entryPoint, out asmType, out asmMethod, out var entryError))
-						return CliCommand.Error(entryError);
-
-					continue;
-				}
 
 				// --define:NAME[,NAME...] predefines conditional-compilation symbols, like C#'s -define. Repeatable.
 				// This is also the only way to configure an IMPORTED module's compilation: a module is compiled once
@@ -379,8 +363,6 @@ namespace Keysharp.Internals.Scripting
 					ScriptName = scriptName,
 					ScriptArgs = scriptArgs,
 					KeysharpArgs = keysharpArgs,
-					AssemblyType = asmType,
-					AssemblyMethod = asmMethod,
 				};
 
 			if (scriptName == "*")
@@ -522,8 +504,6 @@ namespace Keysharp.Internals.Scripting
 
 		private static int ExecuteOnce(CliCommand command)
 		{
-			Func<string[], int> runtimeEntryPoint = null;
-
 			try
 			{
 				switch (command.Kind)
@@ -550,8 +530,11 @@ namespace Keysharp.Internals.Scripting
 						if (command.ScriptName != "*")
 							ScriptingComponentRegistry.AddSearchRoot(Path.GetDirectoryName(Path.GetFullPath(command.ScriptName)));
 
-						runtimeEntryPoint = LoadAssemblyEntryPoint(command);
-						goto InvokeRuntimeEntryPoint;
+						var entry = LoadCompiledScript(command);
+#if DEBUG
+						Diagnostics.Debug.WriteLine("Running compiled code.");
+#endif
+						return CompiledUnitLoader.Execute(entry, command.ScriptArgs);
 
 					case CliCommandKind.RunSource:
 					case CliCommandKind.CompileAsm:
@@ -560,12 +543,6 @@ namespace Keysharp.Internals.Scripting
 					default:
 						return Message("This option is only available from the Keysharp launcher.", true);
 				}
-
-			InvokeRuntimeEntryPoint:
-#if DEBUG
-				Diagnostics.Debug.WriteLine("Running compiled code.");
-#endif
-				return runtimeEntryPoint(command.ScriptArgs);
 			}
 			catch (Exception ex)
 			{
@@ -838,10 +815,9 @@ namespace Keysharp.Internals.Scripting
 		}
 
 		/// <summary>
-		/// Loads a compiled script and returns what runs it: the application of its compiled graph, or a method the command
-		/// names in an assembly that has none.
+		/// Loads the compiled script or program the command names and returns the assembly of its entry module.
 		/// </summary>
-		private static Func<string[], int> LoadAssemblyEntryPoint(CliCommand command)
+		private static Assembly LoadCompiledScript(CliCommand command)
 		{
 			Assembly scriptAsm;
 
@@ -856,7 +832,7 @@ namespace Keysharp.Internals.Scripting
 
 				// A program is read to its last byte and no further: the rest of stdin is the script's input.
 				if (CompiledUnitFormat.IsGraph(head.AsSpan(0, read)))
-					return RunProgram(input);
+					return LoadProgram(input);
 
 				using var ms = new MemoryStream();
 				input.CopyTo(ms);
@@ -873,42 +849,17 @@ namespace Keysharp.Internals.Scripting
 				scriptAsm = Assembly.Load(File.ReadAllBytes(command.ScriptName));
 #endif
 
-			using (var resource = scriptAsm.GetManifestResourceStream(CompiledUnitFormat.ResourceName))
-			{
-				if (resource != null)
-				{
-					var unit = CompiledUnitLoader.Snapshot.Read(resource);
-					var loaded = scriptAsm = unit.Load(scriptAsm);
-					ScriptExecutionState.Assembly = scriptAsm;
-					if (command.AssemblyType == $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}" && command.AssemblyMethod == "Main")
-						return args => CompiledUnitLoader.Execute(loaded, args);
-				}
-				else if (command.AssemblyType == $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}" && command.AssemblyMethod == "Main")
-					throw new InvalidDataException("The compiled script has no supported compiled-unit record. Recompile it with this version of Keysharp.");
-			}
-
-			var type = scriptAsm.GetType(command.AssemblyType);
-
-			if (type == null)
-				throw new Exception($"Could not find assembly {command.AssemblyType}");
-
-			var method = type.GetMethod(command.AssemblyMethod);
-
-			if (method == null)
-				throw new Exception($"Could not find method {command.AssemblyMethod}");
-
-			return args => method.Invoke(null, [args]).TryCoerceInt(out var exitCode) ? exitCode : 0;
+			return CompiledUnitLoader.LoadCompiled(scriptAsm);
 		}
 
 		// The request is the one the program was compiled from, which Module.Import compiles against at run time.
-		private static Func<string[], int> RunProgram(Stream input)
+		private static Assembly LoadProgram(Stream input)
 		{
 			var unit = CompiledUnitLoader.Snapshot.Read(input);
 			using var reader = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
 			ScriptExecutionState.CompileRequest = CompileDaemonProtocol.ReadRequest(reader, AppContext.BaseDirectory, allowPackageRestore: true);
 			ScriptExecutionState.SourcePath = unit.ScriptPath;
-			var loaded = ScriptExecutionState.Assembly = unit.Load(isCompiled: false);
-			return args => CompiledUnitLoader.Execute(loaded, args);
+			return ScriptExecutionState.Assembly = unit.Load(isCompiled: false);
 		}
 
 		/// <summary>Gives back the first bytes of an input, already read to recognise it, before the rest of it.</summary>
@@ -957,9 +908,9 @@ namespace Keysharp.Internals.Scripting
 			  keysharp --compile <script>...                 Compile one or more scripts.
 
 			Run:
-			  <script>                Run a .ahk/.ks source file, or a .cks/.dll compiled assembly.
-			  --asm, --assembly       Run a precompiled assembly from a file, or from stdin ("*").
-			  --asm:NS.Type.Method    Run a precompiled assembly using a custom entry point.
+			  <script>                Run a .ahk/.ks source file, a .cks/.dll compiled script or the .dll built
+			                          from a --transpile project.
+			  --asm, --assembly       Run a compiled script from a file, or from stdin ("*").
 			  --script                In a compiled exe, ignore the embedded script and run the one given next.
 			  --force, --restart      Override single-instance behavior.
 			  --errorstdout[=ENC]     Write load-time errors to stderr.
@@ -1152,31 +1103,6 @@ namespace Keysharp.Internals.Scripting
 
 		private static (string NameNoExt, string ScriptDir) GetScriptOutputPaths(string scriptName, bool fromstdin) => fromstdin
 			? ("pipestdin", Environment.CurrentDirectory) : (Path.GetFileNameWithoutExtension(scriptName), Path.GetDirectoryName(scriptName));
-
-		private static bool TryParseAsmEntryPoint(string value, out string typeName, out string methodName, out string error)
-		{
-			typeName = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
-			methodName = "Main";
-			error = null;
-
-			if (string.IsNullOrWhiteSpace(value))
-			{
-				error = "Assembly entry point cannot be empty. Use --asm or --asm:Namespace.Type.Method.";
-				return false;
-			}
-
-			var lastDot = value.LastIndexOf('.');
-
-			if (lastDot <= 0 || lastDot == value.Length - 1)
-			{
-				error = $"Invalid assembly entry point '{value}'. Use --asm:Namespace.Type.Method.";
-				return false;
-			}
-
-			typeName = value.Substring(0, lastDot);
-			methodName = value.Substring(lastDot + 1);
-			return true;
-		}
 
 		internal static bool IsCompiledScriptInput(string path)
 		{

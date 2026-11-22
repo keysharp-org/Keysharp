@@ -6,34 +6,24 @@ public class AppManifestTests : TestRunner
 	[Test]
 	public void EmbeddedValidation()
 	{
-		var malformed = BuildAssemblyWithManifest("{");
-		var malformedError = Assert.Throws<InvalidDataException>(() => AppManifest.FromAssembly(malformed));
-		Assert.That(malformedError.Message, Does.Contain(AppManifest.ResourceName));
-		Assert.That(malformedError.Message, Does.Contain(malformed.GetName().Name));
+		AppManifest[] samples =
+		[
+			new() { TrayIcon = "icons/library.dll", TrayIconNumber = 2 },
+			new() { Icon = "assets/app.ico" },
+		];
 
-		var invalidUtf8 = BuildAssemblyWithManifest([0xff]);
-		Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromAssembly(invalidUtf8)).Message,
-			Does.Contain("could not be read"));
-
-		foreach (var json in new[]
-		{
-			"{\"trayIcon\":\"icons/library.dll\",\"trayIconNumber\":2,\"files\":[]}",
-			"{\"icon\":\"assets/app.ico\",\"files\":[]}",
-		})
+		foreach (var sample in samples)
 			Assert.That(Assert.Throws<InvalidDataException>(() =>
-				AppManifest.FromAssembly(BuildAssemblyWithManifest(json))).Message, Does.Contain("payload is missing"));
+				AppManifest.FromBinary(sample.WriteBinary(), _ => null, "sample")).Message, Does.Contain("payload is missing"));
 
-		foreach (var (json, resource) in new[]
+		foreach (var (sample, resource) in new[]
 		{
-			("{\"icon\":\"assets/app.ico\",\"files\":[]}", AppManifest.IconResourceName),
-			("{\"trayIcon\":\"assets/tray.png\",\"files\":[]}", AppManifest.TrayIconResourceName),
+			(new AppManifest { Icon = "assets/app.ico" }, AppManifest.IconResourceName),
+			(new AppManifest { TrayIcon = "assets/tray.png" }, AppManifest.TrayIconResourceName),
 		})
-		{
-			var assembly = BuildAssemblyWithManifest(Encoding.UTF8.GetBytes(json),
-				(resource, new byte[] { 0, 0, 1, 0, 1, 0 }));
-			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromAssembly(assembly)).Message,
+			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromBinary(sample.WriteBinary(),
+				name => name == resource ? new MemoryStream([0, 0, 1, 0, 1, 0]) : null, "sample")).Message,
 				Does.Contain("structurally valid ICO"));
-		}
 
 		var binary = new AppManifest { Icon = "assets/app.ico" }.WriteBinary();
 		Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.FromBinary(binary,
@@ -41,24 +31,10 @@ public class AppManifestTests : TestRunner
 			Does.Contain("binary manifest").And.Contain("cannot open icon"));
 	}
 
-	[TestCase(false), TestCase(true)]
-	public void FailureIsolation(bool compiledGraph)
+	[Test]
+	public void FailureIsolation()
 	{
-		Type programType;
-		if (compiledGraph)
-		{
-			var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
-			{
-				SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nx := 1\n",
-				CompilationName = "manifest_failure",
-			});
-			Assert.That(compilation.Success, Is.True, compilation.ErrorText);
-			var graph = compilation.CompiledGraph;
-			graph = graph with { Application = graph.Application with { Manifest = [0xff] } };
-			programType = CompiledUnitLoader.Load(graph, isCompiled: false).GetType(graph.EntryUnit.Descriptor.ProgramTypeName, throwOnError: true);
-		}
-		else
-			programType = BuildAssemblyWithManifest("{").GetType("AppManifestMarker", throwOnError: true);
+		var programType = LoadProgram([0xff]);
 		var previous = Script.TheScript;
 		_ = Assert.Throws<InvalidDataException>(() => new Script(programType));
 		Assert.That(Script.TheScript, Is.SameAs(previous));
@@ -77,76 +53,51 @@ public class AppManifestTests : TestRunner
 	[Test]
 	public void ReadContract()
 	{
-		Assert.IsNull(AppManifest.FromAssembly(typeof(AppManifestTests).Assembly));
-
-		foreach (var json in new[]
-		{
-			"not-json", "[]", "{\"files\":null}", "{\"guiTheme\":\"Neon\",\"files\":[]}",
-			"{\"name\":1}", "{\"name\":false,\"name\":\"valid\"}", "{\"noTrayIcon\":1}", "{\"consoleApp\":\"true\"}",
-			"{\"files\":{}}", "{\"files\":[1]}", "{\"files\":[null]}",
-		})
-			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.Read(json)).Message, Does.Contain("#App manifest"));
-
 		foreach (var version in new[] { "1", "1.2.3.4.5", "1.65535", "1.-2" })
 		{
 			Assert.That(AppManifest.IsValidAssemblyVersion(version), Is.False);
 			Assert.That(Assert.Throws<InvalidDataException>(() =>
-				AppManifest.Read($"{{\"version\":\"{version}\",\"files\":[]}}")).Message, Does.Contain("'version'"));
+				RoundTrip(new() { Version = version })).Message, Does.Contain("'version'"));
 		}
 
 		foreach (var version in new[] { "0.0", "0.65534.2.3" })
 		{
 			Assert.IsTrue(AppManifest.IsValidAssemblyVersion(version));
-			Assert.That(AppManifest.Read($"{{\"version\":\"{version}\",\"files\":[]}}").Version, Is.EqualTo(version));
+			Assert.That(RoundTrip(new() { Version = version }).Version, Is.EqualTo(version));
 		}
 
-		var invalid = new (string Json, string Message)[]
+		var invalid = new (AppManifest Manifest, string Message)[]
 		{
-			("{\"icon\":\"/assets/app.ico\",\"files\":[]}", "'icon'"),
-			("{\"icon\":\"assets\\\\app.ico\",\"files\":[]}", "'icon'"),
-			("{\"icon\":\"assets/app.png\",\"files\":[]}", "'icon'"),
-			("{\"trayIcon\":\"./tray.ico\",\"files\":[]}", "'trayIcon'"),
-			("{\"trayIcon\":\"icons.dll\",\"trayIconNumber\":0,\"files\":[]}", "'trayIconNumber'"),
-			("{\"trayIcon\":\"icons.dll\",\"trayIconNumber\":2,\"trayIconResource\":\"AppIcon\",\"files\":[]}", "mutually exclusive"),
-			("{\"trayIconNumber\":2,\"files\":[]}", "requires a custom"),
-			("{\"trayIcon\":\"icons.dll\",\"noTrayIcon\":true,\"files\":[]}", "cannot be true"),
-			("{\"trayIcon\":\"icons.dll\",\"trayIconResource\":\"   \",\"files\":[]}", "non-empty managed resource"),
-			("{\"files\":[\"assets\\\\file.txt\"]}", "'files'"),
-			("{\"files\":[\"assets/*.txt\"]}", "wildcards"),
+			(new() { Files = null }, "file list"),
+			(new() { Files = [null] }, "non-empty strings"),
+			(new() { Title = "" }, "'title' must not be empty"),
+			(new() { GuiTheme = "Neon" }, "Unknown guiTheme"),
+			(new() { SingleInstance = "Maybe" }, "Unknown singleInstance"),
+			(new() { Icon = "/assets/app.ico" }, "'icon'"),
+			(new() { Icon = "assets\\app.ico" }, "'icon'"),
+			(new() { Icon = "assets/app.png" }, "'icon'"),
+			(new() { TrayIcon = "./tray.ico" }, "'trayIcon'"),
+			(new() { TrayIcon = "icons.dll", TrayIconNumber = 0 }, "'trayIconNumber'"),
+			(new() { TrayIcon = "icons.dll", TrayIconNumber = 2, TrayIconResource = "AppIcon" }, "mutually exclusive"),
+			(new() { TrayIconNumber = 2 }, "requires a custom"),
+			(new() { TrayIcon = "icons.dll", NoTrayIcon = true }, "cannot be true"),
+			(new() { TrayIcon = "icons.dll", TrayIconResource = "   " }, "non-empty managed resource"),
+			(new() { Files = ["assets\\file.txt"] }, "'files'"),
+			(new() { Files = ["assets/*.txt"] }, "wildcards"),
+			(new() { Files = ["a.txt", "A.txt"] }, "duplicate"),
 		};
 
-		foreach (var (json, message) in invalid)
-			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.Read(json)).Message, Does.Contain(message));
+		foreach (var (sample, message) in invalid)
+			Assert.That(Assert.Throws<InvalidDataException>(() => RoundTrip(sample)).Message,
+				Does.Contain("#App manifest").And.Contain(message));
 
-		var manifest = AppManifest.Read(
-			"{\"icon\":\"assets/app.ICO\",\"noTrayIcon\":true,\"files\":[\"assets/file.txt\"]}");
+		var manifest = RoundTrip(new() { Icon = "assets/app.ICO", NoTrayIcon = true, Files = ["assets/file.txt"] });
 		Assert.That(manifest.Icon, Is.EqualTo("assets/app.ICO"));
 		Assert.IsTrue(manifest.TrayIconSuppressed);
 		Assert.That(manifest.Files, Is.EqualTo(["assets/file.txt"]).AsCollection);
 
-		var numbered = AppManifest.Read(
-			"{\"trayIcon\":\"icons/library.dll\",\"trayIconNumber\":-12,\"files\":[]}");
-		Assert.That(numbered.TrayIconNumber, Is.EqualTo(-12L));
-		var named = AppManifest.Read(
-			"{\"trayIcon\":\"icons/library.dll\",\"trayIconResource\":\"ApplicationIcon\",\"files\":[]}");
-		Assert.That(named.TrayIconResource, Is.EqualTo("ApplicationIcon"));
-
-		var repeated = AppManifest.Read("""
-			{"Name":false,"future":{"items":[null,1]},"title":"first","title":"last",
-			 "description":"first","description":null,"noTrayIcon":true,"noTrayIcon":null,
-			 "consoleApp":false,"consoleApp":null,"trayIconNumber":1,"trayIconNumber":null,
-			 "files":["old.txt"],"files":["new.txt"]}
-			""");
-		Assert.That(repeated.Write(), Is.EqualTo("""{"title":"last","files":["new.txt"]}"""));
-		Assert.That(AppManifest.Read("{}").Files, Is.Empty);
-
-		foreach (var number in new[] { long.MinValue, long.MaxValue })
-			Assert.That(AppManifest.Read($"{{\"trayIcon\":\"icons.dll\",\"trayIconNumber\":{number}}}").TrayIconNumber,
-				Is.EqualTo(number));
-
-		foreach (var number in new[] { "1.0", "1e0", "\"1\"", "true", "9223372036854775808", "-9223372036854775809" })
-			Assert.Throws<InvalidDataException>(() =>
-				AppManifest.Read($"{{\"trayIcon\":\"icons.dll\",\"trayIconNumber\":{number}}}"), number);
+		foreach (var number in new[] { long.MinValue, -12L, long.MaxValue })
+			Assert.That(RoundTrip(new() { TrayIcon = "icons.dll", TrayIconNumber = number }).TrayIconNumber, Is.EqualTo(number));
 	}
 
 	[Test]
@@ -164,16 +115,16 @@ public class AppManifestTests : TestRunner
 			new() { TrayIcon = "icons/library.dll", TrayIconResource = "ApplicationIcon" },
 		];
 
-		foreach (var key in typeof(AppManifest).GetProperties()
-			.Where(p => p.IsDefined(typeof(System.Text.Json.Serialization.JsonPropertyNameAttribute))))
+		// The manifest's public properties are its keys.
+		var keys = typeof(AppManifest).GetProperties();
+		foreach (var key in keys)
 			Assert.That(samples.Any(sample => key.GetValue(sample) != null), $"No sample sets '{key.Name}'.");
 
 		foreach (var sample in samples)
 		{
-			Assert.That(AppManifest.Read(sample.Write()).Write(), Is.EqualTo(sample.Write()));
-			// The graph's binary copy is what a launch reads; the icons it names come from the same resources.
-			Assert.That(AppManifest.FromBinary(sample.WriteBinary(), _ => new MemoryStream(MinimalIcon()), "sample").Write(),
-				Is.EqualTo(sample.Write()));
+			var read = RoundTrip(sample);
+			foreach (var key in keys)
+				Assert.That(key.GetValue(read), Is.EqualTo(key.GetValue(sample)), key.Name);
 		}
 
 		Assert.That(AppManifest.FromBinary(null, _ => null, "none"), Is.Null);
@@ -194,12 +145,12 @@ public class AppManifestTests : TestRunner
 	public void ApplicationIdValidation(string id, bool valid)
 	{
 		Assert.That(AppManifest.IsValidApplicationId(id), Is.EqualTo(valid));
-		var json = $"{{\"applicationId\":{System.Text.Json.JsonSerializer.Serialize(id)},\"files\":[]}}";
+		var manifest = new AppManifest { ApplicationId = id };
 
 		if (valid)
-			Assert.That(AppManifest.Read(json).ApplicationId, Is.EqualTo(id));
+			Assert.That(RoundTrip(manifest).ApplicationId, Is.EqualTo(id));
 		else
-			Assert.That(Assert.Throws<InvalidDataException>(() => AppManifest.Read(json)).Message, Does.Contain("'applicationId' must be an application identifier"));
+			Assert.That(Assert.Throws<InvalidDataException>(() => RoundTrip(manifest)).Message, Does.Contain("'applicationId' must be an application identifier"));
 	}
 
 	[TestCase(null, "declared.product", "declared.product")]
@@ -214,37 +165,33 @@ public class AppManifestTests : TestRunner
 	[Test]
 	public void TrayDefaults()
 	{
-		var json = "{\"trayIcon\":\"assets/tray.png\",\"trayIconNumber\":-12,\"files\":[]}";
-		var assembly = BuildAssemblyWithManifest(Encoding.UTF8.GetBytes(json),
-			(AppManifest.TrayIconResourceName, MinimalIcon()));
-		using var script = new Script(assembly.GetType("AppManifestMarker", throwOnError: true));
+		var manifest = new AppManifest { TrayIcon = "assets/tray.png", TrayIconNumber = -12 };
+		using var script = new Script(LoadProgram(manifest.WriteBinary(), (AppManifest.TrayIconResourceName, MinimalIcon())));
 		Assert.That(Accessors.A_IconFile, Is.Empty);
 		Assert.That(Accessors.A_IconNumber, Is.EqualTo(1L));
 	}
 
-	private static Assembly BuildAssemblyWithManifest(string json) =>
-		BuildAssemblyWithManifest(Encoding.UTF8.GetBytes(json));
+	private static AppManifest RoundTrip(AppManifest manifest) =>
+		AppManifest.FromBinary(manifest.WriteBinary(), _ => new MemoryStream(MinimalIcon()), "The #App manifest");
 
-	private static Assembly BuildAssemblyWithManifest(byte[] bytes,
-		params (string Name, byte[] Bytes)[] additionalResources)
+	private static Type LoadProgram(byte[] manifest, params (string Name, byte[] Bytes)[] resources)
 	{
-		var syntax = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("internal sealed class AppManifestMarker { }");
-		var reference = Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
-		var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
-			"AppManifestTest_" + Guid.NewGuid().ToString("N"), [syntax], [reference],
-			new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
-				Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
-		var resources = new List<Microsoft.CodeAnalysis.ResourceDescription> { new(
-			AppManifest.ResourceName, () => new MemoryStream(bytes, writable: false), isPublic: true) };
-
-		foreach (var (name, resourceBytes) in additionalResources)
-			resources.Add(new Microsoft.CodeAnalysis.ResourceDescription(name,
-				() => new MemoryStream(resourceBytes, writable: false), isPublic: true));
-
-		using var output = new MemoryStream();
-		var result = compilation.Emit(output, manifestResources: resources);
-		Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-		return Assembly.Load(output.ToArray());
+		var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+		{
+			SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nx := 1\n",
+			CompilationName = "manifest_program",
+		});
+		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+		var graph = compilation.CompiledGraph;
+		graph = graph with
+		{
+			Application = graph.Application with
+			{
+				Manifest = manifest,
+				Resources = resources.ToDictionary(resource => resource.Name, resource => resource.Bytes, StringComparer.Ordinal),
+			},
+		};
+		return CompiledUnitLoader.Load(graph, isCompiled: false).GetType(graph.EntryUnit.Descriptor.ProgramTypeName, throwOnError: true);
 	}
 
 	private static byte[] MinimalIcon() =>
