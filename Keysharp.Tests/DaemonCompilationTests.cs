@@ -339,6 +339,107 @@ public class DaemonCompilationTests
 		}
 	}
 
+#if WINDOWS
+	// A low process can write the folder, so its record names a medium process in vain. A daemon's own record still counts.
+	[Category("Misc"), Category("Curated")]
+	[TestCase(false)]
+	[TestCase(true)]
+	public void LockFileDoesNotChooseWhatIsKilled(bool replace)
+	{
+		using var identity = WindowsIdentity.GetCurrent();
+		if (CompileDaemonSecurity.GetIntegrityLevel(identity.AccessToken) != CompileDaemonSecurity.MediumIntegrity)
+			Assert.Ignore("The expectations are those of a medium process.");
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp.exe")))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Directory.CreateTempSubdirectory("keysharp-daemon-record-").FullName;
+		var owned = new List<Process>();
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			var low = Path.Combine(directory, "low");
+			var plain = Path.Combine(directory, "plain");
+			var lowRuntime = Directory.CreateDirectory(Path.Combine(low, "runtime")).FullName;
+			Directory.CreateDirectory(Path.Combine(plain, "runtime"));
+			// What is created in the folder inherits low.
+			var label = RunBytes(StartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe"), directory, "0", false,
+				lowRuntime, "/setintegritylevel", "(OI)(CI)L"));
+			Assert.That(label.ExitCode, Is.Zero, label.Error);
+
+			string LockFile(string root) => Path.Combine(root, "runtime", $"keysharp-compile-server-{CompileDaemonProtocol.UserKey}.lock");
+			void StopByRecord(string root)
+			{
+				var stop = Run(Path.Combine(installation, "Keysharp.exe"), root, "1", false, "--daemon", "stop");
+				Assert.That(stop.ExitCode, Is.Zero, stop.Error);
+				Assert.That(File.Exists(LockFile(root)), Is.False, "stop left the record");
+			}
+			Process StartDaemon()
+			{
+				var daemon = Process.Start(StartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", low, "1", false,
+					Path.Combine(installation, "Keysharp.dll"), "--daemon"));
+				owned.Add(daemon);
+				_ = daemon.StandardOutput.ReadToEndAsync();
+				var error = daemon.StandardError.ReadToEndAsync();
+				Assert.That(SpinWait.SpinUntil(() =>
+				{
+					try
+					{
+						using var file = new FileStream(LockFile(low), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+						using var reader = new StreamReader(file);
+						return reader.ReadToEnd().StartsWith($"{daemon.Id}|", StringComparison.Ordinal);
+					}
+					catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+				}, 30000), Is.True, () => "The daemon took no ownership. " + (error.IsCompletedSuccessfully ? error.Result : ""));
+				return daemon;
+			}
+
+			var victim = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "PING.EXE"), "-n 300 127.0.0.1")
+			{
+				UseShellExecute = false,
+				CreateNoWindow = true,
+			});
+			owned.Add(victim);
+			var forged = $"{victim.Id}|{victim.ProcessName}|{victim.StartTime.ToUniversalTime().Ticks}|another-build";
+			File.WriteAllText(LockFile(low), forged);
+
+			Process daemon = null;
+			if (replace)
+				daemon = StartDaemon();
+			else
+				StopByRecord(low);
+			Assert.That(victim.WaitForExit(500), Is.False, "a low-labelled lock file had a medium process killed");
+
+			daemon ??= StartDaemon();
+			if (replace)
+			{
+				// Writing over the file keeps its label, so this is a daemon's own record from another build.
+				var record = File.ReadAllText(LockFile(low)).Split('|');
+				record[3] = "another-build";
+				File.WriteAllText(LockFile(low), string.Join('|', record));
+				var replacement = StartDaemon();
+				Assert.That(daemon.WaitForExit(5000), Is.True, "a daemon of another build was not replaced");
+				daemon = replacement;
+			}
+			StopByRecord(low);
+			Assert.That(daemon.WaitForExit(5000), Is.True, "the daemon was not stopped");
+
+			// Without a label the file is medium, as an earlier build writes it.
+			File.WriteAllText(LockFile(plain), forged);
+			StopByRecord(plain);
+			Assert.That(victim.WaitForExit(5000), Is.True, "an unlabelled record no longer stops a medium process");
+		}
+		finally
+		{
+			foreach (var process in owned)
+			{
+				Stop(process);
+				process.Dispose();
+			}
+			Directory.Delete(directory, true);
+		}
+	}
+#endif
+
 #if LINUX
 	[Test, Category("Misc"), Category("Curated")]
 	public void AutoStartedDaemonSurvivesTerminalInterrupt()

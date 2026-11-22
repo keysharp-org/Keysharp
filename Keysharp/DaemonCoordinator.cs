@@ -53,18 +53,17 @@ internal static class DaemonCoordinator
 		try
 		{
 			var owner = CompileDaemonOwner.Read();
-			var killed = true;
+			var spent = true;
 
 			if (owner != null && owner.Pid != Environment.ProcessId && IsLiveDaemon(owner))
 			{
-				TryKill(owner.Pid);
-				// Only drop the record once the process is actually gone. Deleting it after a failed kill -
-				// a daemon running as another user, say - would hide a live daemon from the next one, which
-				// would then start alongside it instead of replacing it.
-				killed = !IsLiveDaemon(owner);
+				// Deleting the record after a failed kill would hide a live daemon from the next one, which would then
+				// start alongside it instead of replacing it. A refused record is deleted, as a forged one would
+				// otherwise hold the slot.
+				spent = TryKill(owner);
 			}
 
-			if (killed && File.Exists(LockFile))
+			if (spent && File.Exists(LockFile))
 				File.Delete(LockFile);
 		}
 		catch { }
@@ -96,7 +95,7 @@ internal static class DaemonCoordinator
 				if (string.Equals(owner.Pipe, pipeName, StringComparison.Ordinal))
 					return false; // An identical-build daemon already owns the slot.
 
-				TryKill(owner.Pid); // Any different build: replace it so only one runs.
+				_ = TryKill(owner); // Any different build: replace it so only one runs, or take over a record it refuses.
 			}
 
 			// Clients authenticate the pipe server against this ownership record.
@@ -128,13 +127,16 @@ internal static class DaemonCoordinator
 		{
 			using var p = Process.GetProcessById(owner.Pid);
 
-			return !p.HasExited && string.Equals(p.ProcessName, owner.ProcName, StringComparison.OrdinalIgnoreCase) && StartStamp(p) == owner.StartStamp;
+			return IsRecordedProcess(p, owner);
 		}
 		catch
 		{
 			return false;
 		}
 	}
+
+	private static bool IsRecordedProcess(Process p, CompileDaemonOwner owner) =>
+		!p.HasExited && string.Equals(p.ProcessName, owner.ProcName, StringComparison.OrdinalIgnoreCase) && StartStamp(p) == owner.StartStamp;
 
 	private static void Release(Mutex mutex, bool acquired)
 	{
@@ -183,18 +185,37 @@ internal static class DaemonCoordinator
 		return acquired;
 	}
 
-	private static void TryKill(int pid)
+	/// <summary>
+	/// Kills the process the record names. Whoever can write the lock file chooses that process, so on Windows it must be
+	/// this user's and at or below the file's label. Returns whether the record is spent: its process is gone or refused.
+	/// </summary>
+	private static bool TryKill(CompileDaemonOwner owner)
 	{
 		try
 		{
-			using var p = Process.GetProcessById(pid);
+			using var p = Process.GetProcessById(owner.Pid);
+#if WINDOWS
+			// Opened before the checks, the handle keeps the pid from being reused, and p does the rest through it.
+			var process = p.Handle;
+#endif
+			if (!IsRecordedProcess(p, owner))
+				return true;
+#if WINDOWS
+			if (!CompileDaemonSecurity.IsOwnUserAtOrBelow(process, owner.LabelLevel))
+			{
+				CompileServer.Log($"left pid {owner.Pid} running: the lock file may only stop this user's processes at or below its integrity level.");
+				return true;
+			}
+#endif
 			p.Kill();
-			_ = p.WaitForExit(5000);
-			CompileServer.Log($"killed older compile daemon (pid {pid}).");
+			var exited = p.WaitForExit(5000);
+			CompileServer.Log($"killed older compile daemon (pid {owner.Pid}).");
+			return exited;
 		}
 		catch (Exception ex)
 		{
-			CompileServer.Log($"could not kill older daemon (pid {pid}): {ex.Message}");
+			CompileServer.Log($"could not kill older daemon (pid {owner.Pid}): {ex.Message}");
+			return !IsLiveDaemon(owner);
 		}
 	}
 
@@ -203,7 +224,12 @@ internal static class DaemonCoordinator
 		try
 		{
 			using var self = Process.GetCurrentProcess();
-			File.WriteAllText(LockFile, $"{Environment.ProcessId}|{self.ProcessName}|{StartStamp(self)}|{pipeName}");
+			var record = $"{Environment.ProcessId}|{self.ProcessName}|{StartStamp(self)}|{pipeName}";
+#if WINDOWS
+			CompileDaemonSecurity.ReplaceAtOwnLevel(LockFile, record);
+#else
+			File.WriteAllText(LockFile, record);
+#endif
 			return true;
 		}
 		catch

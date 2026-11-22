@@ -332,7 +332,8 @@ internal sealed record DaemonReply(CompileDaemonStatus Status, CompiledUnitLoade
 	internal static readonly DaemonReply Unavailable = new(CompileDaemonStatus.Unavailable);
 }
 
-internal sealed record CompileDaemonOwner(int Pid, string ProcName, long StartStamp, string Pipe)
+/// <param name="LabelLevel">On Windows, the level of the lock file's label, or null when it cannot be read.</param>
+internal sealed record CompileDaemonOwner(int Pid, string ProcName, long StartStamp, string Pipe, uint? LabelLevel)
 {
 	internal static CompileDaemonOwner Read()
 	{
@@ -340,9 +341,16 @@ internal sealed record CompileDaemonOwner(int Pid, string ProcName, long StartSt
 		{
 			if (!File.Exists(CompileDaemonProtocol.LockFile))
 				return null;
-			var parts = File.ReadAllText(CompileDaemonProtocol.LockFile).Split('|');
+			using var file = new FileStream(CompileDaemonProtocol.LockFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+			uint? label = null;
+#if WINDOWS
+			// From the handle the content is read from, as another file can take this one's place at the path.
+			label = CompileDaemonSecurity.GetLabelLevel(file.SafeFileHandle);
+#endif
+			using var reader = new StreamReader(file);
+			var parts = reader.ReadToEnd().Split('|');
 			if (parts.Length >= 4 && int.TryParse(parts[0], out var pid) && long.TryParse(parts[2], out var stamp))
-				return new(pid, parts[1], stamp, parts[3]);
+				return new(pid, parts[1], stamp, parts[3], label);
 		}
 		catch { }
 		return null;

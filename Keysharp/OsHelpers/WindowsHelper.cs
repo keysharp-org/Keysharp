@@ -18,8 +18,8 @@ internal class WindowsHelper
 	// Best-effort: a kill failure never blocks; only an explicit "No" at the optional prompt returns nonzero.
 	internal static int CloseRunningInstances(string exeDir, string[] args)
 	{
-		// Stop the compile daemon through its coordinator first: it may run as a different user, and
-		// StopOwner kills by the recorded PID regardless. The scan below mops up anything still holding files.
+		// Stop the compile daemon through its coordinator first, as the scan below finds none that dotnet hosts.
+		// The scan mops up anything still holding files.
 		try
 		{ DaemonCoordinator.StopOwner(); }
 		catch { }

@@ -468,6 +468,13 @@ public class RunnerTests : TestRunner
 		var current = CompileDaemonSecurity.GetIntegrityLevel(identity.AccessToken);
 		Assert.That(current, Is.Not.Null);
 		Assert.That(CompileDaemonClient.IsPermitted, Is.EqualTo(current <= CompileDaemonSecurity.MediumIntegrity));
+		using (var self = System.Diagnostics.Process.GetCurrentProcess())
+		{
+			Assert.That(CompileDaemonSecurity.IsOwnUserAtOrBelow(self.Handle, current), Is.True);
+			Assert.That(CompileDaemonSecurity.IsOwnUserAtOrBelow(self.Handle, current - 1), Is.False);
+			Assert.That(CompileDaemonSecurity.IsOwnUserAtOrBelow(self.Handle, null), Is.False, "a level that cannot be read is a refusal");
+			Assert.That(CompileDaemonSecurity.IsOwnUserAtOrBelow(0, current), Is.False, "a user that cannot be read is a refusal");
+		}
 
 		// A copy of this process's token can be lowered without elevation, which gives a second, known level.
 		const uint low = 0x1000;
@@ -848,13 +855,13 @@ public class RunnerTests : TestRunner
 		var waiting = server.WaitForConnectionAsync();
 		using var client = ConnectForRelabelling(name);
 		Assert.IsTrue(waiting.Wait(2000));
-		Assert.That(CompileDaemonSecurity.GetPipeIntegrityLevel(client.SafePipeHandle), Is.EqualTo(CompileDaemonSecurity.MediumIntegrity));
+		Assert.That(CompileDaemonSecurity.GetLabelLevel(client.SafePipeHandle), Is.EqualTo(CompileDaemonSecurity.MediumIntegrity));
 		Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(client.SafePipeHandle), Is.True);
 
 		foreach (var (label, level) in new[] { ("S-1-16-8191", 0x1FFFu), ("LW", 0x1000u) })
 		{
 			SetPipeLabel(client, label);
-			Assert.That(CompileDaemonSecurity.GetPipeIntegrityLevel(client.SafePipeHandle), Is.EqualTo(level));
+			Assert.That(CompileDaemonSecurity.GetLabelLevel(client.SafePipeHandle), Is.EqualTo(level));
 			Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(client.SafePipeHandle), Is.False, label);
 		}
 
@@ -862,7 +869,7 @@ public class RunnerTests : TestRunner
 		Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(client.SafePipeHandle), Is.True);
 
 		using var unreadable = new Microsoft.Win32.SafeHandles.SafePipeHandle(0, false);
-		Assert.That(CompileDaemonSecurity.GetPipeIntegrityLevel(unreadable), Is.Null);
+		Assert.That(CompileDaemonSecurity.GetLabelLevel(unreadable), Is.Null);
 		Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(unreadable), Is.False, "a label that cannot be read is a refusal");
 	}
 

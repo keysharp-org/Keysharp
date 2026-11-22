@@ -1,6 +1,7 @@
 #if WINDOWS
 
 using System.IO.Pipes;
+using System.Security.AccessControl;
 
 namespace Keysharp.Internals.Scripting;
 
@@ -9,6 +10,8 @@ internal static class CompileDaemonSecurity
 	internal static readonly string AccountId;
 	internal static readonly bool IsAboveMedium;
 	internal const uint MediumIntegrity = 0x2000;
+	private const uint CreateNew = 1;
+	private const uint GenericWrite = 0x40000000;
 	private const int KernelObject = 6;
 	private const int LabelSecurityInformation = 0x10;
 	private const byte InheritOnlyAce = 8;
@@ -58,15 +61,8 @@ internal static class CompileDaemonSecurity
 			if (!HasCompatiblePointerSize(process)
 				|| !GetProcessTimes(process, out var created, out _, out _, out _)
 				|| !CompileDaemonOwner.IsOwner(pipeName, (int)pid, DateTime.FromFileTimeUtc(created).Ticks)
-				|| !OpenProcessToken(process, TokenQuery, out var token))
+				|| !IsOwnUserAtOrBelow(process, MediumIntegrity))
 				return false;
-
-			using (token)
-			using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-			{
-				if (identity.User.Value != AccountId || IsAboveMediumLevel(GetIntegrityLevel(token)))
-					return false;
-			}
 
 			var commandLine = ReadCommandLine(process);
 			return MatchesServerImage(process, image, launcherAssembly, commandLine)
@@ -114,15 +110,53 @@ internal static class CompileDaemonSecurity
 	/// both levels can be read. No process can label a pipe above itself, so this holds whatever process id the pipe
 	/// reports for its server.
 	/// </summary>
-	internal static bool IsAtClientLevelOrAbove(SafePipeHandle pipe) => GetPipeIntegrityLevel(pipe) >= ownLevel;
+	internal static bool IsAtClientLevelOrAbove(SafePipeHandle pipe) => GetLabelLevel(pipe) >= ownLevel;
+
+	/// <summary>Whether a process is this user's and at or below a level. False when either cannot be read.</summary>
+	internal static bool IsOwnUserAtOrBelow(nint process, uint? level)
+	{
+		if (!OpenProcessToken(process, TokenQuery, out var token))
+			return false;
+		using (token)
+		using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+			return identity.User.Value == AccountId && GetIntegrityLevel(token) <= level;
+	}
+
+	/// <summary>
+	/// Replaces a file with one labelled at this process's level from its creation. Writing over it would keep the old
+	/// label, and a new file without one of its own inherits the folder's, either of which can be lower.
+	/// </summary>
+	internal static unsafe void ReplaceAtOwnLevel(string path, string text)
+	{
+		var descriptor = new RawSecurityDescriptor($"S:(ML;;NW;;;S-1-16-{ownLevel})");
+		var binary = new byte[descriptor.BinaryLength];
+		descriptor.GetBinaryForm(binary, 0);
+		if (File.Exists(path))
+		{
+			// Only what could be written over is replaced: a folder can let a lower process delete what it cannot write.
+			File.OpenHandle(path, FileMode.Open, FileAccess.Write).Dispose();
+			File.Delete(path);
+		}
+		fixed (byte* pointer = binary)
+		{
+			var attributes = new SecurityAttributes { Length = sizeof(SecurityAttributes), Descriptor = (nint)pointer };
+			using var file = new SafeFileHandle(WindowsAPI.CreateFile(path, GenericWrite, 0, (nint)(&attributes), CreateNew, 0, 0), true);
+			if (file.IsInvalid)
+				throw new Win32Exception();
+			RandomAccess.Write(file, Encoding.UTF8.GetBytes(text), 0);
+		}
+	}
 
 	// A level that cannot be read counts as above medium.
 	private static bool IsAboveMediumLevel(uint? level) => level is null or > MediumIntegrity;
 
-	/// <summary>The level a pipe's mandatory label gives it, medium without one, or null when it cannot be read.</summary>
-	internal static unsafe uint? GetPipeIntegrityLevel(SafePipeHandle pipe)
+	/// <summary>
+	/// The level the mandatory label of a pipe or file gives it, inherited or not, medium without one, or null when it
+	/// cannot be read.
+	/// </summary>
+	internal static unsafe uint? GetLabelLevel(SafeHandle handle)
 	{
-		if (GetSecurityInfo(pipe, KernelObject, LabelSecurityInformation, 0, 0, 0, out var sacl, out var descriptor) != 0)
+		if (GetSecurityInfo(handle, KernelObject, LabelSecurityInformation, 0, 0, 0, out var sacl, out var descriptor) != 0)
 			return null;
 		try
 		{
@@ -161,7 +195,7 @@ internal static class CompileDaemonSecurity
 	private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
 
 	[DllImport("advapi32.dll")]
-	private static extern uint GetSecurityInfo(SafePipeHandle handle, int objectType, int information,
+	private static extern uint GetSecurityInfo(SafeHandle handle, int objectType, int information,
 		nint owner, nint group, nint dacl, out nint sacl, out nint descriptor);
 
 	[DllImport("kernel32.dll", SetLastError = true)]
@@ -217,6 +251,14 @@ internal static class CompileDaemonSecurity
 		internal fixed byte Reserved1[16];
 		internal nint Reserved2, Reserved3, Reserved4, Reserved5, Reserved6, Reserved7, Reserved8, Reserved9, Reserved10, Reserved11;
 		internal UnicodeString Image, CommandLine;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct SecurityAttributes
+	{
+		internal int Length;
+		internal nint Descriptor;
+		internal int InheritHandle;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

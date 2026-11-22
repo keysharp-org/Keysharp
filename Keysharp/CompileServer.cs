@@ -64,9 +64,9 @@ internal static class CompileServer
 			return 1;
 		}
 
-		// Only one daemon runs per user. A daemon of any different build already up is killed and we take
-		// over; if an identical-build daemon already owns the slot we defer and exit. This keeps exactly
-		// one daemon alive across builds, even though their fingerprint-keyed pipe names differ.
+		// One daemon runs per user. A daemon of a different build already up is killed if its record allows
+		// that, and we take over; if an identical-build daemon already owns the slot we defer and exit. This
+		// keeps one daemon across builds, even though their fingerprint-keyed pipe names differ.
 		if (!DaemonCoordinator.TryBecomeOwner(PipeName))
 		{
 			Log("an identical-build compile daemon already owns the slot; exiting.");

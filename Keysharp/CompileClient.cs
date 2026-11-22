@@ -63,7 +63,7 @@ internal static class CompileClient
 
 	/// <summary>
 	/// Launches "<this host> --daemon" detached so it outlives the current process. The spawned daemon runs
-	/// DaemonCoordinator.TryBecomeOwner at startup, which kills any different-build daemon and defers to an
+	/// DaemonCoordinator.TryBecomeOwner at startup, which replaces a different-build daemon and defers to an
 	/// identical one, so racing spawns converge on a single owner.
 	/// A daemon which cannot be spawned only means compiling in-process, so the reason is not reported.
 	/// </summary>
