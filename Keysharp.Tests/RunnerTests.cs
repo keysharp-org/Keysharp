@@ -292,12 +292,46 @@ public class RunnerTests : TestRunner
 			Assert.That(Runner.Parse(["--compile", "--dest", "bad\0path", scriptPath]).ErrorText, Does.Contain("not a valid path"));
 
 			// The kind is part of the switch, so a word after --compile is the script.
-			foreach (var word in new[] { "exe", "exe-min", "asm", "dll" })
+			foreach (var (word, current) in new[] { ("exe", "--compile:exe"), ("EXE", "--compile:exe"), ("exe-min", "--compile:exe"),
+				("asm", "--compile"), ("dll", "--compile") })
 			{
 				var command = Runner.Parse(["--compile", word, scriptPath]);
 				Assert.That(command.Kind, Is.EqualTo(CliCommandKind.Error), word);
-				Assert.That(command.ErrorText, Does.StartWith($"Could not find the script file {Path.GetFullPath(word)}.")
-					.And.Contain("--compile:exe an executable"), word);
+				Assert.That(command.ErrorText, Is.EqualTo($"Could not find the script file {Path.GetFullPath(word)}."
+					+ $" --compile {word.ToLowerInvariant()} is now {current}."), word);
+			}
+
+			Assert.That(Runner.Parse(["--compile", "missing", scriptPath]).ErrorText, Does.Not.Contain("is now"));
+		}
+		finally
+		{
+			File.Delete(scriptPath);
+		}
+	}
+
+	[Test, Category("Internal"), Category("Curated")]
+	public void LauncherOnlyOptions()
+	{
+		string[] options = ["--compile:exe", "--daemon", "--kpm"
+#if WINDOWS
+			, "--install", "--uninstall", "--close-instances"
+#endif
+		];
+		var scriptPath = Path.GetTempFileName();
+
+		try
+		{
+#if WINDOWS
+			Assert.That(options.Select(option => Runner.Parse([option, scriptPath]).Kind),
+				Is.EquivalentTo(Enum.GetValues<CliCommandKind>().Where(kind => new CliCommand { Kind = kind }.RequiresLauncher)));
+#endif
+
+			foreach (var option in options)
+			{
+				// Checked first, as any other command would run instead of raising the error.
+				Assert.That(Runner.Parse([option, scriptPath]).RequiresLauncher, Is.True, option);
+				var error = Assert.Throws<Exception>(() => Keysharp.Builtins.Env.HandleCommandLineParams(["--script", option, scriptPath]));
+				Assert.That(error.Message, Does.EndWith($": {string.Join(", ", options)}."), option);
 			}
 		}
 		finally

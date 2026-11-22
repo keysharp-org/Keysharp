@@ -382,8 +382,8 @@ namespace Keysharp.Internals.Scripting
 
 			if (!fromstdin && !scriptName.IsNamedPipe() && !File.Exists(scriptName))
 				return CliCommand.Error($"Could not find the script file {scriptName}."
-					+ (compileAsm && Path.GetFileName(scriptName).ToLowerInvariant() is "exe" or "exe-min" or "asm" or "dll"
-						? " The output kind is part of the switch: --compile writes a .cks, and --compile:exe an executable." : ""));
+					+ (compileAsm && Path.GetFileName(scriptName).ToLowerInvariant() is ("exe" or "exe-min" or "asm" or "dll") and var word
+						? $" --compile {word} is now --compile{(word is "exe" or "exe-min" ? ":exe" : "")}." : ""));
 
 			if (!compileAsm && !compileExe && !transpile && compileDestPath.Length != 0)
 				return CliCommand.Error("--dest is only valid with --compile, --compile:exe or --transpile.");
