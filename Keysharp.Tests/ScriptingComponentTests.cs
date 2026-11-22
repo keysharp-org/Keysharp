@@ -648,115 +648,6 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	[Test]
-	public void UnchangedSourceReuse()
-	{
-		var root = NewComponentRoot();
-		_ = Directory.CreateDirectory(root);
-		var main = Path.Combine(root, "main.ahk");
-		var library = Path.Combine(root, "library.ahk");
-		var optional = Path.Combine(root, "optional.ahk");
-		var module = Path.Combine(root, "Shapes.ahk");
-		var compiler = new CompilerComponent();
-		Keysharp.Compilation.UnitCodeCache.Clear();
-
-		try
-		{
-			IScriptCompilationResult Result(string script, bool reuse = true, params string[] defines)
-			{
-				var result = compiler.Compile(new ScriptCompileRequest
-				{
-					ScriptPath = script,
-					CompilationName = "unchanged-source",
-					Output = ScriptCompilationOutput.InMemory,
-					Defines = defines,
-					ReuseUnchangedUnits = reuse,
-				});
-				Assert.IsTrue(result.Success, result.ErrorText);
-				return result;
-			}
-
-			static byte[] Image(IScriptCompilationResult result) => result.CompiledGraph.EntryUnit.CodeImage;
-			byte[] Compile(bool reuse = true, params string[] defines) => Image(Result(main, reuse, defines));
-
-			File.WriteAllText(main, "#Warning unchanged-source-warning\n#Include \"library.ahk\"\n#Include *i optional.ahk\n#Import \"Shapes\" { Area }\n#import \"Ks\" { CompileScript }\nvalue := Twice(Area(2))\n");
-			File.WriteAllText(library, "Twice(x) => x * 2\n");
-			File.WriteAllText(module, "Area(side) => side * side\n");
-
-			var compiled = Result(main);
-			var first = Image(compiled);
-			var again = Result(main);
-			Assert.That(Image(again), Is.SameAs(first));
-			Assert.That(compiled.WarningText, Does.Contain("unchanged-source-warning"));
-			Assert.That(again.WarningText, Is.EqualTo(compiled.WarningText));
-			Assert.That(again.RequiredComponents, Is.EquivalentTo(compiled.RequiredComponents));
-			Assert.That(compiled.RequiredComponents, Is.Not.Empty);
-
-			// What is handed back is what compiling again produces.
-			var compiledAgain = Compile(reuse: false);
-			Assert.That(compiledAgain, Is.Not.SameAs(first));
-			Assert.That(compiledAgain, Is.EqualTo(first));
-
-			Assert.That(Compile(true, "EXTRA"), Is.Not.SameAs(first));
-
-			File.WriteAllText(library, "Twice(x) => x + x\n");
-			Assert.That(Compile(), Is.Not.EqualTo(first));
-			File.WriteAllText(library, "Twice(x) => x * 2\n");
-			Assert.That(Compile(), Is.SameAs(first));
-
-			// An implementation edit to an import changes that unit, not its importer's code.
-			File.WriteAllText(module, "Area(side) => side * side * 1\n");
-			var edited = Result(main);
-			Assert.That(Image(edited), Is.SameAs(first));
-			Assert.That(edited.CompiledGraph.Units.Select(unit => unit.Descriptor.CodeId), Is.Not.EquivalentTo(compiled.CompiledGraph.Units.Select(unit => unit.Descriptor.CodeId)));
-			File.WriteAllText(module, "Area(side) => side * side\n");
-			Assert.That(Compile(), Is.SameAs(first));
-
-			// A file that starts to exist changes the program though no file read before has changed.
-			File.WriteAllText(optional, "extra := 1\n");
-			Assert.That(Compile(), Is.Not.EqualTo(first));
-			File.Delete(optional);
-			Assert.That(Compile(), Is.SameAs(first));
-
-			// A directory that starts to exist moves a later #Include though the same files are read with the same text.
-			var nested = Path.Combine(root, "nested");
-			_ = Directory.CreateDirectory(nested);
-			var ordered = Path.Combine(nested, "ordered.ahk");
-			File.WriteAllText(Path.Combine(nested, "part.ahk"), "order .= \"part\"\n");
-			File.WriteAllText(ordered, "order := \"\"\n#Include *i redirect\n#Include *i ..\\part.ahk\norder .= \"main\"\n#Include *i %A_ScriptDir%\\part.ahk\n");
-			var partLast = Image(Result(ordered));
-			Assert.That(Image(Result(ordered)), Is.SameAs(partLast));
-			_ = Directory.CreateDirectory(Path.Combine(nested, "redirect"));
-			Assert.That(Image(Result(ordered)), Is.Not.EqualTo(partLast));
-
-			// These inputs remain supported when their metadata comes from outside the script body.
-			foreach (var uncovered in new[]
-			{
-				"#CSharp\npublic static object One() => 1L;\n#EndCSharp\nvalue := One()\n",
-				"#App { Files: [\"library.ahk\"] }\nvalue := 1\n",
-				"#DllLoad \"*i %A_MyDocuments%\\unchanged-source-missing.dll\"\nvalue := 1\n",
-			})
-			{
-				File.WriteAllText(main, uncovered);
-				_ = Compile();
-				CompiledUnitFormat.Validate(Result(main).CompiledGraph);
-			}
-
-			// A path built from the script's own location is covered.
-			File.WriteAllText(main, "#DllLoad \"*i %A_ScriptDir%\\unchanged-source-missing.dll\"\nvalue := 1\n");
-			var local = Compile();
-			Assert.That(Compile(), Is.SameAs(local));
-		}
-		finally
-		{
-			Keysharp.Compilation.UnitCodeCache.Clear();
-
-			try
-			{ Directory.Delete(root, true); }
-			catch { }
-		}
-	}
-
-	[Test]
 	public void CodeImageIgnoresSourceCoordinates()
 	{
 		var root = NewComponentRoot();
@@ -779,7 +670,6 @@ public class ScriptingComponentTests : TestRunner
 					ScriptPath = Path.Combine(directory, "main.ahk"),
 					CompilationName = "source-metadata",
 					Output = ScriptCompilationOutput.InMemory,
-					ReuseUnchangedUnits = true,
 				});
 				Assert.That(result.Success, Is.True, result.ErrorText);
 				Assert.That(result.CompiledGraph, Is.Not.Null);
@@ -855,7 +745,6 @@ public class ScriptingComponentTests : TestRunner
 					SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#DllLoad \"*i %A_ComSpec%\"\nx := 1\n",
 					CompilationName = "unit-dll-input",
 					Output = ScriptCompilationOutput.InMemory,
-					ReuseUnchangedUnits = true,
 				});
 				Assert.That(result.Success, Is.True, result.ErrorText);
 				return result;
@@ -951,8 +840,6 @@ public class ScriptingComponentTests : TestRunner
 					CompilationName = "unit-app-assets",
 					Output = ScriptCompilationOutput.Assembly,
 					OutputDirectory = root,
-					ReuseUnchangedUnits = true,
-					ReportUnitReuse = true,
 				});
 				Assert.That(result.Success, Is.True, result.ErrorText);
 				return result;
@@ -963,7 +850,6 @@ public class ScriptingComponentTests : TestRunner
 			var next = Compile("other payload");
 			Assert.That(next.CompiledGraph.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.CompiledGraph.EntryUnit.Descriptor.CodeId));
 			Assert.That(next.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
-			Assert.That(next.UnitReuseReport.Images.Single().Status, Is.EqualTo("hit"));
 			Assert.That(next.AssemblyBytes, Is.Not.EqualTo(first.AssemblyBytes));
 			string Asset(IScriptCompilationResult result)
 			{

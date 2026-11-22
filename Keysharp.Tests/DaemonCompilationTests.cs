@@ -39,10 +39,8 @@ public class DaemonCompilationTests
 	[Test, Category("Misc"), Category("Curated")]
 	public void ExistingDaemonAndLocalFallback()
 	{
-#if WINDOWS
-		if (CompileDaemonSecurity.IsElevated)
-			Assert.Ignore("The integration fixture owns its server process; elevation uses a detached unelevated daemon.");
-#endif
+		if (!CompileDaemonClient.IsPermitted)
+			Assert.Ignore("A process above medium integrity has no compile daemon.");
 		var launcherName = OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp";
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
 			Assert.Ignore("Keysharp launcher is not built.");
@@ -122,7 +120,30 @@ public class DaemonCompilationTests
 			}
 			CheckParent("1", false);
 			CheckParent("0", true);
+#if WINDOWS
+			// The same daemon, valid in all else, behind a pipe below its clients: every path compiles locally.
+			var pipe = File.ReadAllText(Directory.GetFiles(Path.Combine(directory, "runtime"), "keysharp-compile-server-*.lock").Single()).Split('|')[3];
+			using (var relabel = RunnerTests.ConnectForRelabelling(pipe))
+				RunnerTests.SetPipeLabel(relabel, "LW");
+			Assert.That(Run(launcher, directory, "1", false, "--daemon", "ping", sealedHost).ExitCode, Is.Not.Zero);
+			CheckParent("1", true);
+			foreach (var arguments in new string[][]
+			{
+				["--errorstdout", sealedHost],
+				["--errorstdout", "--validate", sealedHost],
+				["--errorstdout", "--compile", "--dest", Path.Combine(directory, "refused.cks"), sealedHost],
+			})
+			{
+				var refused = Run(launcher, directory, "1", false, arguments);
+				Assert.That(refused.ExitCode, Is.Zero, refused.Output + refused.Error);
+			}
 			Stop(daemon);
+			Assert.That(daemonError.Wait(5000), Is.True, "Daemon diagnostics did not close.");
+			Assert.That(daemonError.Result.Split($"compiled '{sealedHost}'").Length - 1, Is.EqualTo(2),
+				"only the ping and the run from before the pipe was lowered reached the daemon");
+#else
+			Stop(daemon);
+#endif
 			CheckParent("1", true);
 			completed = true;
 		}
@@ -148,10 +169,8 @@ public class DaemonCompilationTests
 	[Test, Category("Misc"), Category("Curated")]
 	public void ArtifactOutputUsesExistingDaemon()
 	{
-#if WINDOWS
-		if (CompileDaemonSecurity.IsElevated)
-			Assert.Ignore("The integration fixture owns its unelevated daemon process.");
-#endif
+		if (!CompileDaemonClient.IsPermitted)
+			Assert.Ignore("A process above medium integrity has no compile daemon.");
 		var launcherName = OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp";
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
 			Assert.Ignore("Keysharp launcher is not built.");
@@ -214,22 +233,32 @@ public class DaemonCompilationTests
 			UnitReuseReport Reuse(string error) => UnitReuseReport.FromJson(error.Split('\n')
 				.Single(line => line.StartsWith(Runner.UnitReuseReportPrefix, StringComparison.Ordinal))[Runner.UnitReuseReportPrefix.Length..].TrimEnd('\r'));
 
-			// Repeated compiles share the same warm compiler.
+			// A .cks just compiled from an imported source, beside it, supplies that import no code.
+			var library = Compile("--errorstdout", "--compile", Path.Combine(source, "library.ahk"));
+			Assert.That(library.ExitCode, Is.Zero, library.Error);
+			Assert.That(File.Exists(Path.Combine(source, "library.cks")), Is.True);
+			void CompiledEverything(string error)
+			{
+				var report = Reuse(error);
+				Assert.That(report.Instances.Any(instance => !instance.IsEntryInstance), Is.True, error);
+				Assert.That(report.Instances.All(instance => instance.Lowered), Is.True, error);
+				Assert.That(report.Images.Select(image => (image.CodeId, image.Status, image.Origin)),
+					Is.EqualTo(report.Instances.Select(instance => (instance.CodeId, "emit", "emitted"))), error);
+			}
+
+			// Repeated compiles share the same warm compiler, which compiles everything each time.
 			var before = Requests(main);
 			var first = Compile("--errorstdout", "--compile", "--dest", artifact, main);
 			Assert.That(first.ExitCode, Is.Zero, first.Error);
 			Assert.That(first.Output, Is.Empty, first.Error);
 			Assert.That(first.Error, Does.Contain("artifact-warning"));
 			Handled(main, before);
-			Assert.That(Reuse(first.Error).Images, Is.Not.Empty, first.Error);
-			Assert.That(Reuse(first.Error).Images.All(image => image.Status == "hit"), Is.True, first.Error);
+			CompiledEverything(first.Error);
 			before = Requests(main);
 			var next = Compile("--errorstdout", "--compile", "--dest", artifact, main);
 			Assert.That(next.ExitCode, Is.Zero, next.Error);
 			Handled(main, before);
-			Assert.That(Reuse(next.Error).Images.All(image => image.Status == "hit"), Is.True, next.Error);
-			Assert.That(Reuse(next.Error).Instances.Any(instance => !instance.IsEntryInstance), Is.True, next.Error);
-			Assert.That(Reuse(next.Error).Instances.Where(instance => !instance.IsEntryInstance).All(instance => !instance.Lowered), Is.True, next.Error);
+			CompiledEverything(next.Error);
 
 			var resourceName = AppManifest.FileResourceName("payload.txt");
 			var payload = CompiledArtifactReader.Read(artifact, 64 << 20, 64 << 20, name => name == resourceName);

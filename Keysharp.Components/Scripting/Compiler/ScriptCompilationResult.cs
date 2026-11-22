@@ -23,16 +23,13 @@ namespace Keysharp.Compilation
 		internal ApplicationMetadata Application { get; set; } = new();
 		/// <summary>The #App assembly attributes, which an artifact's bootstrap carries.</summary>
 		internal IReadOnlyList<(string Attr, string Value)> ApplicationAttributes { get; set; } = [];
-		/// <summary>The C# of each instance's unit, in graph order, as it is compiled; null for a unit taken from an
-		/// earlier request's lowering, which was not lowered.</summary>
-		internal IReadOnlyList<Lazy<CompilationUnitSyntax>> UnitTrees { get; set; }
+		/// <summary>The C# of each source unit, in graph order, as it is compiled.</summary>
+		internal IReadOnlyList<CompilationUnitSyntax> UnitTrees { get; set; }
 		internal IReadOnlyList<string> UnitCodeHeaders { get; set; }
 		/// <summary>The request is a <see cref="ScriptCompilationOutput.CSharpProject"/>, which needs <see cref="UnitParts"/>.</summary>
 		internal bool ExportsProject { get; set; }
 		/// <summary>Parallel to <see cref="UnitTrees"/> when <see cref="ExportsProject"/>; otherwise null.</summary>
 		internal IReadOnlyList<UnitSourceParts> UnitParts { get; set; }
-		/// <summary>The units taken from earlier requests' lowerings, and what this request's lowering records for later ones.</summary>
-		internal Syntax.SourceReuseState SourceReuse { get; set; }
 		/// <summary>Describes the given bound modules, in order, with the address of each module by code name; set by a
 		/// successful lowering.</summary>
 		internal Func<IReadOnlyList<string>, Func<string, CompiledModuleAddress>, ImmutableArray<CompiledModuleInterface>> DescribeModules { get; set; }
@@ -49,8 +46,6 @@ namespace Keysharp.Compilation
 		/// <summary>The top-level module class each warning of <see cref="SourceMetadata"/> was found in, or null.</summary>
 		internal IReadOnlyList<string> WarningScopes { get; set; }
 		internal Syntax.SourceUnitPlan UnitPlan { get; set; }
-		/// <summary>Compiled artifacts beside the imported source files, which may seed the unit code cache.</summary>
-		internal IReadOnlyList<string> ArtifactCandidates { get; set; } = [];
 		/// <summary>The unit reuse report, when the request asked for one and compilation succeeded.</summary>
 		internal UnitReuseReport UnitReuseReport { get; set; }
 		internal IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> ReferenceSnapshot { get; set; }

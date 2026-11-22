@@ -172,7 +172,6 @@ internal sealed class ModuleImports(ScriptUnits units)
 			IncludeDirectory = ScriptDirectory,
 			Defines = application?.Defines ?? [],
 			Output = ScriptCompilationOutput.InMemory,
-			ReuseUnchangedUnits = true,
 			Import = new()
 			{
 				ModuleName = name,

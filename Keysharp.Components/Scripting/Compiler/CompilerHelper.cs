@@ -718,7 +718,7 @@ namespace Keysharp.Compilation
 		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null) =>
 			CreateCompilationUnit(fileName, name, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile);
 
-		private ScriptCompilationResult CreateCompilationUnit(string fileName, string name, ScriptCompilationOutput output, string includeDirOverride, IEnumerable<string> defines, bool allowPackageRestore, bool? sourceIsFile, string outputDirectory, int codePage, string includeFile, bool reuseSource = false, bool lowerAll = false)
+		private ScriptCompilationResult CreateCompilationUnit(string fileName, string name, ScriptCompilationOutput output, string includeDirOverride, IEnumerable<string> defines, bool allowPackageRestore, bool? sourceIsFile, string outputDirectory, int codePage, string includeFile)
 		{
 			var compilation = new ScriptCompilationResult { ExportsProject = output == ScriptCompilationOutput.CSharpProject };
 			var errors = compilation.Errors;
@@ -747,7 +747,7 @@ namespace Keysharp.Compilation
 				var buildName = name ?? (isFile ? Path.GetFileNameWithoutExtension(scriptPath) : "*");
 
 				var mainScriptPath = isFile ? scriptPath : null;
-				var (prog, parseDiags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source, includeDir, mainScriptPath, defines, mainScriptPath, includeFile, captureHashInputs: reuseSource);
+				var (prog, parseDiags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source, includeDir, mainScriptPath, defines, mainScriptPath, includeFile);
 
 				if (parseDiags.Count > 0)
 				{
@@ -757,7 +757,7 @@ namespace Keysharp.Compilation
 				}
 				else
 				{
-					Lower(compilation, scriptPath, includeDir, allowPackageRestore, reuseSource, lowerAll,
+					Lower(compilation, scriptPath, includeDir, allowPackageRestore,
 						lowerer => lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory));
 				}
 			}
@@ -766,7 +766,7 @@ namespace Keysharp.Compilation
 				_ = e.Line.TryCoerceInt(out var line);
 				_ = errors.Add(new CompilerError(e.File, line, e.Column, "0", e.Message));
 			}
-			catch (Exception e) when (e is not Syntax.SourceReuseMismatchException)
+			catch (Exception e)
 			{
 				_ = errors.Add(new CompilerError { ErrorText = e.Message + "\n\nStack trace:\n" + e.StackTrace.ToString() });
 			}
@@ -778,8 +778,8 @@ namespace Keysharp.Compilation
 		/// Lowers a request with a new lowerer and takes what the lowering produced into <paramref name="compilation"/>. A
 		/// diagnostic that names no file is reported against <paramref name="errorFile"/>, or else <paramref name="scriptPath"/>.
 		/// </summary>
-		private static void Lower(ScriptCompilationResult compilation, string scriptPath, string includeDir, bool allowPackageRestore, bool reuseSource,
-			bool lowerAll, Func<Syntax.Lowerer, IReadOnlyDictionary<string, ClassDeclarationSyntax>> build, string errorFile = null)
+		private static void Lower(ScriptCompilationResult compilation, string scriptPath, string includeDir, bool allowPackageRestore,
+			Func<Syntax.Lowerer, IReadOnlyDictionary<string, ClassDeclarationSyntax>> build, string errorFile = null)
 		{
 			var errors = compilation.Errors;
 			errorFile ??= scriptPath;
@@ -793,8 +793,6 @@ namespace Keysharp.Compilation
 					compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && packages.Count > 0;
 					return errors.HasErrors ? null : CompilationReferences(includeDir, true, compilation.Packages);
 				},
-				ReuseSourceUnits = reuseSource,
-				LowerAllUnits = lowerAll,
 			};
 			compilation.ModuleClasses = build(lowerer);
 			compilation.SourceMetadata = lowerer.SourceMetadata;
@@ -802,8 +800,6 @@ namespace Keysharp.Compilation
 			compilation.ScopeAliases = lowerer.ScopeAliases;
 			compilation.WarningScopes = lowerer.WarningScopes;
 			compilation.UnitPlan = lowerer.UnitPlan;
-			compilation.ArtifactCandidates = lowerer.ArtifactCandidates;
-			compilation.SourceReuse = lowerer.SourceReuse;
 			if (compilation.ModuleClasses != null && lowerer.Diagnostics.Count == 0)
 				compilation.DescribeModules = lowerer.DescribeBoundModules;
 
@@ -866,45 +862,23 @@ namespace Keysharp.Compilation
 
 		// `defines` are the preprocessor symbols for THIS compilation — from `--define:NAME`, or from a caller such as
 		// Ks.RunScript. They are per-compilation rather than ambient so a nested compile can choose its own.
-		public (byte[] Bytes, string Text, ScriptCompilationResult Compilation) CompileCodeToByteArray(string fileName, string nameNoExt, string exeDir = null, bool emitCode = false, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, bool allowPackageRestore = true, IEnumerable<string> includeComponents = null, string includeDirOverride = null, IEnumerable<string> excludeComponents = null, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null, bool reuseUnchanged = false, bool emitArtifact = true, bool reportUnitReuse = false, List<Diagnostic> diagnosticSink = null, bool reuseSource = true)
+		public (byte[] Bytes, string Text, ScriptCompilationResult Compilation) CompileCodeToByteArray(string fileName, string nameNoExt, string exeDir = null, bool emitCode = false, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, bool allowPackageRestore = true, IEnumerable<string> includeComponents = null, string includeDirOverride = null, IEnumerable<string> excludeComponents = null, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null, bool emitArtifact = true, bool reportUnitReuse = false, List<Diagnostic> diagnosticSink = null)
 		{
 			var asm = Assembly.GetExecutingAssembly();
 			exeDir ??= Path.GetFullPath(Path.GetDirectoryName(asm.Location.IsNullOrEmpty() ? Environment.ProcessPath : asm.Location));
 			var writesArtifact = output != ScriptCompilationOutput.InMemory;
-			// The request again, lowering every unit and recording them anew: where a reused unit's record cannot tell this
-			// request apart.
-			(byte[] Bytes, string Text, ScriptCompilationResult Compilation) Lowered(string reason = null)
-			{
-				if (reason != null && reportUnitReuse)
-					Console.Error.WriteLine("Keysharp source reuse: lowering all units: " + reason);
-				return CompileCodeToByteArray(fileName, nameNoExt, exeDir,
-					emitCode, output, defines, allowPackageRestore, includeComponents, includeDirOverride, excludeComponents, sourceIsFile, outputDirectory,
-					codePage, includeFile, reuseUnchanged, emitArtifact, reportUnitReuse, diagnosticSink, reuseSource: false);
-			}
-			ScriptCompilationResult compilation;
-			try
-			{
-				compilation = CreateCompilationUnit(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory,
-					codePage, includeFile, reuseUnchanged && !emitCode, lowerAll: !reuseSource);
-			}
-			catch (Syntax.SourceReuseMismatchException mismatch) when (reuseSource)
-			{
-				return Lowered(mismatch.Message);
-			}
-
+			var compilation = CreateCompilationUnit(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory,
+				codePage, includeFile);
 			return BuildLowered(compilation, nameNoExt, exeDir, emitCode, defines, includeComponents, excludeComponents,
-				reuseUnchanged, emitArtifact, reportUnitReuse, diagnosticSink, writesArtifact, reuseSource ? Lowered : null);
+				emitArtifact, reportUnitReuse, diagnosticSink, writesArtifact);
 		}
 
 		/// <summary>
 		/// Emits a lowered request's unit graph and, when <paramref name="emitArtifact"/> is set, the artifact around it.
-		/// <paramref name="lowered"/> compiles the request again lowering every unit, given why a reused unit turned out not to
-		/// match, or is null when no unit can be reused.
 		/// </summary>
 		private (byte[] Bytes, string Text, ScriptCompilationResult Compilation) BuildLowered(ScriptCompilationResult compilation, string nameNoExt,
 			string exeDir, bool emitCode, IEnumerable<string> defines, IEnumerable<string> includeComponents,
-			IEnumerable<string> excludeComponents, bool reuseUnchanged, bool emitArtifact, bool reportUnitReuse, List<Diagnostic> diagnosticSink,
-			bool writesArtifact, Func<string, (byte[] Bytes, string Text, ScriptCompilationResult Compilation)> lowered)
+			IEnumerable<string> excludeComponents, bool emitArtifact, bool reportUnitReuse, List<Diagnostic> diagnosticSink, bool writesArtifact)
 		{
 			var errs = compilation.Errors;
 			var assemblyName = compilation.Manifest?.Name ?? nameNoExt ?? "*";
@@ -915,7 +889,6 @@ namespace Keysharp.Compilation
 			if (errs.HasErrors || compilation.ModuleClasses == null)
 			{
 				compilation.DescribeModules = null;
-				compilation.SourceReuse = null;
 				var (errors, warnings) = GetCompilerErrors(errs);
 
 				var sb = new StringBuilder(1024);
@@ -937,27 +910,22 @@ namespace Keysharp.Compilation
 			catch (Exception exception)
 			{
 				compilation.DescribeModules = null;
-				compilation.SourceReuse = null;
 				return (null, "Preparing compilation inputs failed: " + exception.Message, compilation);
 			}
 
 			compilation.DiagnosticSink = diagnosticSink;
-			var reusedSourceUnits = false;
 			try
 			{
-				var scope = new UnitEmissionScope(reuseUnchanged && !emitCode, reportUnitReuse);
-				foreach (var candidate in compilation.ArtifactCandidates)
-					scope.OfferArtifact(candidate);
-				if (BuildUnitGraph(compilation, exeDir, defines, assemblyName, scope, emitCode) is { } failure)
+				var images = reportUnitReuse ? new List<UnitImageReport>() : null;
+				if (BuildUnitGraph(compilation, exeDir, defines, assemblyName, images, emitCode) is { } failure)
 					return (null, failure, compilation);
-				reusedSourceUnits = compilation.SourceReuse?.Reused.Count > 0;
 				// PrettyPrinter.Print walks a whole syntax tree and is comparatively expensive, so the C# is printed only when a
 				// caller wants it (emitCode, e.g. --transpile). Debug test runs also validate PrettyPrinter against Roslyn's own
 				// normalizer, which walks each unit's tree twice more: seconds on a large script.
 #if DEBUG
 				if (Script.IsTestHost)
-					foreach (var tree in compilation.UnitTrees.Where(tree => tree != null))
-						if (PrettyPrinter.Print(tree.Value, exact: true) != tree.Value.NormalizeWhitespace("\t", Environment.NewLine).ToString())
+					foreach (var tree in compilation.UnitTrees)
+						if (PrettyPrinter.Print(tree, exact: true) != tree.NormalizeWhitespace("\t", Environment.NewLine).ToString())
 							throw new Exception("Code formatting mismatch");
 #endif
 				// The application deploys what any unit of its graph needs, a selected artifact's included, then the caller's policy.
@@ -967,11 +935,7 @@ namespace Keysharp.Compilation
 				compilation.RequiredComponents = [.. compilation.RequiredComponents.Concat(units.SelectMany(unit => unit.Descriptor.RequiredComponents))
 					.Concat(includeComponents ?? []).Except(excludeComponents ?? [], StringComparer.OrdinalIgnoreCase).Distinct(StringComparer.OrdinalIgnoreCase)];
 				if (reportUnitReuse)
-					compilation.UnitReuseReport = UnitReuseReport.Create(compilation.CompiledGraph, scope.Images, compilation.SourceReuse?.ReusedInstances);
-			}
-			catch (Syntax.SourceReuseMismatchException mismatch) when (lowered != null)
-			{
-				return lowered(mismatch.Message);
+					compilation.UnitReuseReport = UnitReuseReport.Create(compilation.CompiledGraph, compilation.UnitPlan.Sealed.Length, images);
 			}
 			catch (UnitEmitException failure)
 			{
@@ -984,8 +948,6 @@ namespace Keysharp.Compilation
 			finally
 			{
 				compilation.DescribeModules = null;
-				// Site conversion delegates capture the lowerer; only the graph and reuse report survive this request.
-				compilation.SourceReuse = null;
 			}
 
 			if (compilation.InlineWarnings is { Length: > 0 } inlineWarnings)
@@ -998,8 +960,6 @@ namespace Keysharp.Compilation
 				compilation.AppendWarnings(sbw.ToString());
 			}
 
-			if (VerifySourceReuse && reusedSourceUnits && lowered != null)
-				CompareWithLowered(compilation, lowered(null));
 			return (emitArtifact ? BuildArtifact(compilation, assemblyName, exeDir, writesArtifact) : compilation.CompiledGraph.EntryUnit.CodeImage,
 				compilation.GeneratedCode, compilation);
 		}

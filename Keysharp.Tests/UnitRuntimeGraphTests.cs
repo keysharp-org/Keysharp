@@ -20,18 +20,16 @@ public class UnitRuntimeGraphTests : TestRunner
 	{
 		directory = Path.Combine(Path.GetTempPath(), "ks-runtime-graph-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(directory);
-		UnitCodeCache.Clear();
 	}
 
 	[TearDown]
 	public void RemoveRuntimeFixture()
 	{
-		UnitCodeCache.Clear();
 		Directory.Delete(directory, recursive: true);
 	}
 
 	[Test]
-	public void MainEditsReuseCanonicalDependencyImages()
+	public void MainEditsKeepCanonicalDependencyImages()
 	{
 		Write("Lib.ahk", "Value() => 42\n");
 		var main = Write("main.ahk", Directives + "#Import \"Lib.ahk\" as Lib\nx := Lib.Value()\n");
@@ -40,11 +38,8 @@ public class UnitRuntimeGraphTests : TestRunner
 		File.AppendAllText(main, "y := 2\n");
 		var edited = Compile(main);
 		Assert.That(edited.CompiledGraph.GetUnit(library.Descriptor.CodeId).CodeImage, Is.EqualTo(library.CodeImage));
-		Assert.That(edited.UnitReuseReport.Images.Single(image => image.CodeId == library.Descriptor.CodeId).Status, Is.EqualTo("hit"));
-		Assert.That(edited.UnitReuseReport.Images.Count(image => image.Status == "emit"), Is.EqualTo(1));
 		var bytes = Transport(edited);
 		Assert.That(Transport(edited), Is.EqualTo(bytes), "transport does not bind or rewrite images");
-		Assert.That(UnitCodeCache.RetainedBytes, Is.LessThanOrEqualTo(UnitCodeCache.Capacity));
 	}
 
 	[Test]
@@ -58,27 +53,6 @@ public class UnitRuntimeGraphTests : TestRunner
 		File.WriteAllText(main, Directives + "#Import \"Other.ahk\" as Other\n#Import \"Lib.ahk\" as Lib\nx := Lib.Value()\n");
 		var added = Compile(main);
 		Assert.That(added.CompiledGraph.GetUnit(library.Descriptor.CodeId).CodeImage, Is.EqualTo(library.CodeImage));
-		Assert.That(added.UnitReuseReport.Images.Single(image => image.CodeId == library.Descriptor.CodeId).Status, Is.EqualTo("hit"));
-		Assert.That(added.UnitReuseReport.Images.Count(image => image.Status == "emit"), Is.EqualTo(2));
-	}
-
-	[Test]
-	public void DependencyChangesEmitOnlyTheirImporters()
-	{
-		var dependency = Write("B.ahk", "Value() => 1\n");
-		Write("A.ahk", "#Import \"B.ahk\" as B\nValue() => B.Value()\n");
-		Write("Other.ahk", "Other() => 7\n");
-		var main = Write("main.ahk", Directives + "#Import \"A.ahk\" as A\n#Import \"Other.ahk\" as Other\nx := A.Value()\n");
-		_ = Compile(main);
-		// A body edit leaves B's interface, so only B is emitted. A new export changes it and the name A's metadata
-		// references B by, so A's interface changes as well and the main is emitted too.
-		File.WriteAllText(dependency, "Value() => 2\n");
-		var edited = Compile(main);
-		Assert.That(edited.UnitReuseReport.Images.Count(image => image.Status == "hit"), Is.EqualTo(3));
-		Assert.That(edited.UnitReuseReport.Images.Count(image => image.Status == "emit"), Is.EqualTo(1));
-		File.WriteAllText(dependency, "Value() => 2\nAdded() => 3\n");
-		var exported = Compile(main);
-		Assert.That(exported.UnitReuseReport.Images.Count(image => image.Status == "emit"), Is.EqualTo(3));
 	}
 
 	[Test]
@@ -91,7 +65,7 @@ public class UnitRuntimeGraphTests : TestRunner
 		File.WriteAllText(library, "; heading\n\n#Warning current warning\nValue() => A_LineNumber\n");
 		var edited = Compile(main);
 		var after = CompiledUnitFormat.ReadRuntime(new MemoryStream(Transport(edited)));
-		Assert.That(edited.UnitReuseReport.Images.All(image => image.Status == "hit"), Is.True);
+		Assert.That(edited.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
 		var libraryId = first.CompiledGraph.Instances.Single(instance => instance != first.CompiledGraph.EntryInstance).CodeId;
 		var beforeSource = before.Instances.Single(instance => instance.CodeId == libraryId).Source;
 		var afterSource = after.Instances.Single(instance => instance.CodeId == libraryId).Source;
@@ -101,7 +75,8 @@ public class UnitRuntimeGraphTests : TestRunner
 		Directory.Move(Path.Combine(directory, "before"), Path.Combine(directory, "elsewhere"));
 		var relocated = Compile(Path.Combine(directory, "elsewhere", "main.ahk"));
 		var moved = CompiledUnitFormat.ReadRuntime(new MemoryStream(Transport(relocated)));
-		Assert.That(relocated.UnitReuseReport.Images.All(image => image.Status == "hit"), Is.True);
+		Assert.That(moved.GetUnit(libraryId).CodeImage, Is.EqualTo(before.GetUnit(libraryId).CodeImage), "relocation keeps the code");
+		Assert.That(relocated.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
 		Assert.That(moved.Instances.SelectMany(instance => instance.Source.Files).Any(file => file.Name.Contains("elsewhere")), Is.True);
 	}
 
@@ -307,11 +282,11 @@ public class UnitRuntimeGraphTests : TestRunner
 		Assert.That(view.Units.Count(unit => unit.Descriptor.CodeId == copies.Key), Is.EqualTo(1));
 		Assert.That(view.GetUnit(copies.Key).CodeImage, Is.EqualTo(result.CompiledGraph.GetUnit(copies.Key).CodeImage));
 		Assert.That(Execute(bytes), Is.EqualTo("PASS"));
-		Assert.That(Execute(Transport(Compile(main))), Is.EqualTo("PASS"), "a repeated execution gets fresh state from reused canonical bytes");
+		Assert.That(Execute(Transport(Compile(main))), Is.EqualTo("PASS"), "a repeated execution gets fresh state from equal canonical bytes");
 	}
 
 	[Test]
-	public void ReusedImporterLoadsBodyEditWithStableAssemblyName()
+	public void UnchangedImporterLoadsBodyEditWithStableAssemblyName()
 	{
 		var library = Write("Lib.ahk", Directives + "Value() => 11\n");
 		var main = Write("main.ahk", Directives + "#Import \"Lib.ahk\" as Lib\nFileAppend(Lib.Value(), \"*\")\n");
@@ -324,13 +299,11 @@ public class UnitRuntimeGraphTests : TestRunner
 		Assert.Multiple(() =>
 		{
 			Assert.That(edited.CompiledGraph.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.CompiledGraph.EntryUnit.Descriptor.CodeId));
-			Assert.That(edited.CompiledGraph.EntryUnit.CodeImage, Is.SameAs(first.CompiledGraph.EntryUnit.CodeImage));
+			Assert.That(edited.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
 			Assert.That(replacement.Descriptor.CodeId, Is.Not.EqualTo(original.Descriptor.CodeId));
 			Assert.That(replacement.Descriptor.NameId, Is.EqualTo(original.Descriptor.NameId));
 			Assert.That(replacement.Descriptor.InterfaceId, Is.EqualTo(original.Descriptor.InterfaceId));
 			Assert.That(edited.CompiledGraph.Units.Any(unit => unit.Descriptor.CodeId == original.Descriptor.CodeId), Is.False);
-			Assert.That(edited.UnitReuseReport.Images.Single(image => image.CodeId == edited.CompiledGraph.EntryInstance.CodeId).Status, Is.EqualTo("hit"));
-			Assert.That(edited.UnitReuseReport.Images.Single(image => image.CodeId == replacement.Descriptor.CodeId).Status, Is.EqualTo("emit"));
 		});
 		Assert.That(Execute(Transport(edited)), Is.EqualTo("29"));
 	}
@@ -365,19 +338,6 @@ public class UnitRuntimeGraphTests : TestRunner
 		Assert.That(Execute(Transport(Compile(main))), Is.EqualTo("PASS"), "both selected implementations load with fresh state again");
 	}
 
-	[Test]
-	public void CanonicalCacheUsesOneBudget()
-	{
-		foreach (var id in new[] { 'A', 'B', 'C' })
-		{
-			var image = new byte[UnitCodeCache.Capacity / 2 - 512];
-			UnitCodeCache.Store(new CompiledUnit { CodeImage = image, Descriptor = new() { CodeId = new string(id, 64), CodeImageHash = Convert.ToHexString(SHA256.HashData(image)) } }, UnitImageOrigin.Memory);
-		}
-		Assert.That(UnitCodeCache.Find(new string('A', 64), out _), Is.Null, "the oldest canonical entry is evicted");
-		Assert.That(UnitCodeCache.Count, Is.EqualTo(2));
-		Assert.That(UnitCodeCache.RetainedBytes, Is.LessThanOrEqualTo(UnitCodeCache.Capacity));
-	}
-
 	private string Write(string relative, string text)
 	{
 		var file = Path.Combine(directory, relative);
@@ -388,7 +348,7 @@ public class UnitRuntimeGraphTests : TestRunner
 
 	private static IScriptCompilationResult Compile(string file)
 	{
-		var result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = file, Output = ScriptCompilationOutput.InMemory, ReuseUnchangedUnits = true, ReportUnitReuse = true });
+		var result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = file, Output = ScriptCompilationOutput.InMemory });
 		Assert.That(result.Success, Is.True, result.ErrorText);
 		return result;
 	}

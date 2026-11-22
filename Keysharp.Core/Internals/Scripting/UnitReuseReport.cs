@@ -1,18 +1,20 @@
 namespace Keysharp.Internals.Scripting;
 
 /// <summary>
-/// The opt-in record of one compile request's unit graph: which canonical images it emitted or reused, and which
-/// instances bind them. Paths describe instances for a reader; they are never part of a code identity.
+/// The opt-in record of one compile request's unit graph: which canonical images it emitted, which an imported artifact
+/// pins, and which instances bind them. Paths describe instances for a reader; they are never part of a code identity.
 /// </summary>
 public sealed record UnitReuseReport
 {
 	private static readonly JsonSerializerOptions jsonOptions = new() { MaxDepth = 64 };
 
 	public UnitInstanceReport[] Instances { get; init; } = Array.Empty<UnitInstanceReport>();
-	/// <summary>One record per unit lookup in dependency order, so a CodeId bound by two instances has one emit and one hit.</summary>
+	/// <summary>One record per instance, in instance order.</summary>
 	public UnitImageReport[] Images { get; init; } = Array.Empty<UnitImageReport>();
 
-	public static UnitReuseReport Create(CompiledUnitGraph graph, IEnumerable<UnitImageReport> images, IReadOnlySet<int> reusedSource = null)
+	/// <summary>Creates the report of <paramref name="graph"/>, whose first <paramref name="pinnedInstances"/> instances
+	/// come from imported artifacts and whose others were compiled from source.</summary>
+	public static UnitReuseReport Create(CompiledUnitGraph graph, int pinnedInstances, IEnumerable<UnitImageReport> images)
 	{
 		ArgumentNullException.ThrowIfNull(graph);
 		return new UnitReuseReport
@@ -31,7 +33,7 @@ public sealed record UnitReuseReport
 					Includes = source.Files.Where(file => !roots.Contains(file)).Select(FilePath).ToArray(),
 					Modules = source.ModuleNames.Select(module => module.Name).ToArray(),
 					SourceSiteCount = source.Sites.Length,
-					Lowered = reusedSource?.Contains(index) != true,
+					Lowered = index >= pinnedInstances,
 				};
 			}).ToArray(),
 			Images = images?.ToArray() ?? Array.Empty<UnitImageReport>(),
@@ -59,11 +61,11 @@ public sealed record UnitInstanceReport
 	public string[] Includes { get; init; } = Array.Empty<string>();
 	public string[] Modules { get; init; } = Array.Empty<string>();
 	public int SourceSiteCount { get; init; }
-	/// <summary>False for a source unit this request took from an earlier request's lowering instead of lowering it.</summary>
+	/// <summary>True for a unit compiled from source, false for one an imported artifact pins.</summary>
 	public bool Lowered { get; init; } = true;
 }
 
-/// <summary>One lookup of a canonical image.</summary>
+/// <summary>The canonical image of one instance.</summary>
 public sealed record UnitImageReport
 {
 	public string CodeId { get; init; } = "";
@@ -71,8 +73,20 @@ public sealed record UnitImageReport
 	public long CodeImageSize { get; init; }
 	/// <summary><c>emit</c> when this request compiled the image, otherwise <c>hit</c>.</summary>
 	public string Status { get; init; } = "";
-	/// <summary><c>emitted</c>, or where a hit came from: <c>request</c>, <c>memory</c> or <c>artifact</c>, or <c>sealed</c> for a unit an imported artifact pins.</summary>
+	/// <summary><c>emitted</c>, or <c>sealed</c> for a unit an imported artifact pins.</summary>
 	public string Origin { get; init; } = "";
 	/// <summary>Time spent compiling this image when it was emitted, including its dependency references; 0 for a hit.</summary>
 	public double EmitMilliseconds { get; init; }
+
+	internal static UnitImageReport Pinned(CompiledUnit unit) => Of(unit) with { Status = "hit", Origin = "sealed" };
+
+	internal static UnitImageReport Emitted(CompiledUnit unit, TimeSpan elapsed) =>
+		Of(unit) with { Status = "emit", Origin = "emitted", EmitMilliseconds = Math.Round(elapsed.TotalMilliseconds, 1) };
+
+	private static UnitImageReport Of(CompiledUnit unit) => new()
+	{
+		CodeId = unit.Descriptor.CodeId,
+		CodeImageHash = unit.Descriptor.CodeImageHash,
+		CodeImageSize = unit.CodeImage.LongLength,
+	};
 }

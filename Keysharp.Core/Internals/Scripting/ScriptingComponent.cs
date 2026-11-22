@@ -231,9 +231,6 @@ public sealed class ScriptCompileRequest
 	public string OutputDirectory { get; init; }
 	public bool EmitGeneratedCode { get; init; }
 	public bool AllowPackageRestore { get; init; } = true;
-	/// <summary>Allows reuse of canonical code when its bound inputs match. Source metadata and diagnostics are
-	/// produced for each request. Shared code-image arrays must not be modified.</summary>
-	public bool ReuseUnchangedUnits { get; init; }
 	/// <summary>Asks for <see cref="IScriptCompilationResult.UnitReuseReport"/>.</summary>
 	public bool ReportUnitReuse { get; init; }
 	/// <summary>
@@ -280,7 +277,7 @@ public interface IScriptCompilationResult
 	ScriptSupportFile[] SupportFiles { get; }
 	/// <summary>The files of a successful <see cref="ScriptCompilationOutput.CSharpProject"/> request; otherwise empty.</summary>
 	ScriptProjectFile[] ProjectFiles { get; }
-	/// <summary>The reusable code and this request's source metadata, or null when compilation failed.</summary>
+	/// <summary>The compiled code and this request's source metadata, or null when compilation failed.</summary>
 	CompiledUnitGraph CompiledGraph { get; }
 	/// <summary>Writes this request's graph for execution. Export interfaces remain in its canonical artifact, except for an
 	/// import, whose graph describes the application to the next import.</summary>
@@ -311,7 +308,7 @@ public interface IScriptCompilationResult
 	/// </summary>
 	bool PackageRestoreNeeded { get; }
 
-	/// <summary>Which canonical unit images the compile emitted or reused and which instances bind them, when the
+	/// <summary>Which canonical unit images the compile emitted or imported and which instances bind them, when the
 	/// request set <see cref="ScriptCompileRequest.ReportUnitReuse"/> and compilation succeeded; otherwise null.</summary>
 	UnitReuseReport UnitReuseReport { get; }
 

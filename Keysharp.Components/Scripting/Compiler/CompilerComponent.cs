@@ -35,12 +35,12 @@ public sealed class CompilerComponent : IScriptCompiler
 			? AppContext.BaseDirectory
 			: request.RuntimeDirectory;
 		var project = request.Output == ScriptCompilationOutput.CSharpProject;
-		// A project's unit is lowered and emitted afresh: its C# is the export, and the emission checks that it compiles.
+		// A project's C# is the export, and emitting its unit checks that it compiles.
 		var (bytes, text, compilation) = helper.CompileCodeToByteArray(
 			hasPath ? request.ScriptPath : request.SourceText, request.CompilationName, runtimeDirectory,
 			request.EmitGeneratedCode, request.Output, request.Defines, request.AllowPackageRestore,
 			additionalComponents, request.IncludeDirectory, excludedComponents, hasPath, request.OutputDirectory, request.CodePage, request.IncludeFile,
-			request.ReuseUnchangedUnits && !project, emitArtifact: false, reportUnitReuse: request.ReportUnitReuse && !project, reuseSource: !project);
+			emitArtifact: false, reportUnitReuse: request.ReportUnitReuse && !project);
 		ScriptProjectFile[] projectFiles = null;
 		if (project && bytes != null)
 		{
@@ -116,9 +116,8 @@ public sealed class CompilerComponent : IScriptCompiler
 			compilation.Manifest?.Name ?? request.CompilationName ?? "*", runtimeDirectory, request.Output != ScriptCompilationOutput.InMemory);
 		public string GeneratedCode => compilation?.GeneratedCode;
 		public string CompiledCode => Success && compilation.UnitTrees != null ? compiledCode ??= string.Join(Environment.NewLine,
-			compilation.UnitTrees.Select((tree, index) => tree == null ? null
-				: compilation.UnitCodeHeaders[index] + Environment.NewLine + PrettyPrinter.Print(tree.Value, exact: true))
-			.Where(code => code != null)) : null;
+			compilation.UnitTrees.Select((tree, index) =>
+				compilation.UnitCodeHeaders[index] + Environment.NewLine + PrettyPrinter.Print(tree, exact: true))) : null;
 		public string ErrorText { get; }
 		public string WarningText => compilation?.Warnings;
 		public string InlineCode => compilation?.InlineCode;

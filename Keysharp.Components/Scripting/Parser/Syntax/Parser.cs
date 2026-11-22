@@ -94,7 +94,7 @@ namespace Keysharp.Parsing.Syntax
 		// including for the module files such a script imports. includeFile is the file --include names. imported is whether
 		// the file is such a module file, in which __Main is another file's module.
 		public static (ProgramNode program, List<string> diagnostics) ParseWithDiagnostics(string source, string includeDir = null, string scriptFile = null, IEnumerable<string> defines = null, string mainScriptPath = null, string includeFile = null, string scriptDir = null,
-			bool imported = false, int firstSite = 1, bool captureHashInputs = false)
+			bool imported = false, int firstSite = 1)
 		{
 			var diags = new List<string>();
 			var parser = new Parser(includeDir, defines, mainScriptPath, new ModuleDeclarationContext(imported));
@@ -110,7 +110,6 @@ namespace Keysharp.Parsing.Syntax
 				// retroactively route an earlier syntax error.
 				parser._errorStdOut = false;
 				var prog = parser.ParseProgram();
-				if (captureHashInputs) prog.ParseWitness = parser.CreateParseWitness();
 				// Publish the parser-owned final symbol set without another copy.
 				prog.Defines = parser._defines;
 				prog.ErrorStdOut = parser._errorStdOut;

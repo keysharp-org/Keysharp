@@ -23,7 +23,7 @@ public partial class CompilerHelper
 			throw new InvalidOperationException($"The runtime in {root} has no dependency manifest to deploy it from.");
 
 		var files = new ProjectFileSet();
-		AddCode(files, tree.Value, parts);
+		AddCode(files, tree, parts);
 		AddBootstrap(files, compilation, graph);
 		// A neutral extension prevents MSBuild from transforming raw .resx or .licx data.
 		var resources = compilation.ResourceSnapshot.OrderBy(entry => entry.Key, StringComparer.Ordinal)

@@ -632,7 +632,6 @@ namespace Keysharp.Internals.Scripting
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.Assembly,
 				OutputDirectory = asmPath == "*" ? null : Path.GetDirectoryName(Path.GetFullPath(asmPath)),
 				AllowPackageRestore = !command.Validate,
-				ReuseUnchangedUnits = true,
 				ReportUnitReuse = command.ReportUnitReuse,
 			});
 
@@ -958,6 +957,7 @@ namespace Keysharp.Internals.Scripting
 			{platformHelp}
 			Options may be prefixed with "-" or "--". AutoHotkey-compatible run options may also use "/".
 			The KEYSHARP_DAEMON environment variable (1/0/true/false/on/off) forces the compile daemon on or off.
+			On Windows, processes above medium integrity never use or start it.
 			""";
 		}
 

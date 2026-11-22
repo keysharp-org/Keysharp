@@ -452,17 +452,71 @@ public class RunnerTests : TestRunner
 	[Test, Category("Internal")]
 	public void DaemonFallback()
 	{
-		var retryFailure = false;
-#if WINDOWS
-		retryFailure = CompileDaemonSecurity.IsElevated;
-#endif
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(null, false), Is.True);
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(DaemonReply.Unavailable, false), Is.True);
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.Compiled), true), Is.False);
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), true), Is.True);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), false), Is.EqualTo(retryFailure));
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.CompileFailed), true), Is.EqualTo(retryFailure));
+		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), false), Is.False);
+		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.CompileFailed), true), Is.False);
 	}
+
+#if WINDOWS
+	[Test, Category("Internal")]
+	public void DaemonIntegrityLevel()
+	{
+		using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+		var current = CompileDaemonSecurity.GetIntegrityLevel(identity.AccessToken);
+		Assert.That(current, Is.Not.Null);
+		Assert.That(CompileDaemonClient.IsPermitted, Is.EqualTo(current <= CompileDaemonSecurity.MediumIntegrity));
+
+		// A copy of this process's token can be lowered without elevation, which gives a second, known level.
+		const uint low = 0x1000;
+		if (current < low)
+			Assert.Ignore("The test process runs below low integrity.");
+		const int tokenAllAccess = 0xF01FF, impersonation = 2, primary = 1;
+		Assert.That(OpenProcessToken(GetCurrentProcess(), tokenAllAccess, out var own), Is.True);
+		using (own)
+		{
+			Assert.That(DuplicateTokenEx(own, 0, 0, impersonation, primary, out var copy), Is.True);
+			using (copy)
+			{
+				var sid = new System.Security.Principal.SecurityIdentifier("S-1-16-" + low);
+				var bytes = new byte[sid.BinaryLength];
+				sid.GetBinaryForm(bytes, 0);
+				var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+				try
+				{
+					var label = new TokenLabel { Sid = pinned.AddrOfPinnedObject(), Attributes = 0x20 };
+					Assert.That(SetTokenInformation(copy, 25, ref label, Marshal.SizeOf<TokenLabel>() + bytes.Length), Is.True);
+				}
+				finally { pinned.Free(); }
+
+				Assert.That(CompileDaemonSecurity.GetIntegrityLevel(copy), Is.EqualTo(low));
+			}
+		}
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct TokenLabel
+	{
+		internal nint Sid;
+		internal int Attributes;
+	}
+
+	[DllImport("kernel32.dll")]
+	private static extern nint GetCurrentProcess();
+
+	[DllImport("advapi32.dll")]
+	private static extern bool OpenProcessToken(nint process, int access, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token);
+
+	[DllImport("advapi32.dll")]
+	private static extern bool DuplicateTokenEx(Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token, int access, nint attributes,
+		int impersonationLevel, int type, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle copy);
+
+	[DllImport("advapi32.dll")]
+	private static extern bool SetTokenInformation(Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token, int informationClass,
+		ref TokenLabel information, int length);
+#endif
 
 	[Test, Category("Internal"), Category("Curated")]
 	public async Task ScriptEndpointStartup()
@@ -780,6 +834,59 @@ public class RunnerTests : TestRunner
 		Assert.That(CompileDaemonSecurity.IsExpectedServer(client, name, Environment.ProcessPath,
 			typeof(Keysharp.Main.Program).Assembly.Location), Is.False);
 	}
+
+	[Test, Category("Internal")]
+	public void CompileDaemonPipeLabel()
+	{
+		using var identity = WindowsIdentity.GetCurrent();
+		if (CompileDaemonSecurity.GetIntegrityLevel(identity.AccessToken) != CompileDaemonSecurity.MediumIntegrity)
+			Assert.Ignore("The expectations are those of a medium client.");
+		var name = "keysharp-daemon-test-" + Guid.NewGuid().ToString("N");
+		// As the daemon makes it, so without a label.
+		using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+			PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+		var waiting = server.WaitForConnectionAsync();
+		using var client = ConnectForRelabelling(name);
+		Assert.IsTrue(waiting.Wait(2000));
+		Assert.That(CompileDaemonSecurity.GetPipeIntegrityLevel(client.SafePipeHandle), Is.EqualTo(CompileDaemonSecurity.MediumIntegrity));
+		Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(client.SafePipeHandle), Is.True);
+
+		foreach (var (label, level) in new[] { ("S-1-16-8191", 0x1FFFu), ("LW", 0x1000u) })
+		{
+			SetPipeLabel(client, label);
+			Assert.That(CompileDaemonSecurity.GetPipeIntegrityLevel(client.SafePipeHandle), Is.EqualTo(level));
+			Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(client.SafePipeHandle), Is.False, label);
+		}
+
+		SetPipeLabel(client, "ME");
+		Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(client.SafePipeHandle), Is.True);
+
+		using var unreadable = new Microsoft.Win32.SafeHandles.SafePipeHandle(0, false);
+		Assert.That(CompileDaemonSecurity.GetPipeIntegrityLevel(unreadable), Is.Null);
+		Assert.That(CompileDaemonSecurity.IsAtClientLevelOrAbove(unreadable), Is.False, "a label that cannot be read is a refusal");
+	}
+
+	/// <summary>Connects with the right to change the pipe's label.</summary>
+	internal static NamedPipeClientStream ConnectForRelabelling(string name)
+	{
+		var client = new NamedPipeClientStream(".", name, PipeAccessRights.ReadWrite | PipeAccessRights.TakeOwnership,
+			PipeOptions.None, TokenImpersonationLevel.Identification, HandleInheritability.None);
+		client.Connect(5000);
+		return client;
+	}
+
+	/// <summary>Labels the pipe, which every client's handle of it then shows.</summary>
+	internal static void SetPipeLabel(NamedPipeClientStream client, string level)
+	{
+		var descriptor = new System.Security.AccessControl.RawSecurityDescriptor($"S:(ML;;NW;;;{level})");
+		var bytes = new byte[descriptor.BinaryLength];
+		descriptor.GetBinaryForm(bytes, 0);
+		Assert.That(SetKernelObjectSecurity(client.SafePipeHandle, 0x10, bytes), Is.True,
+			() => "SetKernelObjectSecurity failed: " + Marshal.GetLastWin32Error());
+	}
+
+	[DllImport("advapi32.dll", SetLastError = true)]
+	private static extern bool SetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafePipeHandle handle, int information, byte[] descriptor);
 
 	[Category("Internal")]
 	[TestCase("host --daemon", true)]

@@ -33,7 +33,6 @@ namespace Keysharp.Parsing.Syntax
 	internal sealed class ProgramNode : Node
 	{
 		public readonly List<Stmt> Body;
-		internal string ParseWitness;
 
 		/// <summary>The final preprocessor symbol set.</summary>
 		public IReadOnlyCollection<string> Defines = [];

@@ -693,18 +693,9 @@ namespace Keysharp.Compilation.Syntax
 
 			_moduleTops = [.. mods.Where(module => module.Enclosing == null).Select(module => module.CodeName),
 				.. _sealedModules.Where(module => module.Enclosing == null).Select(module => module.ClassName)];
-			FindReusableUnits();
 			var moduleClasses = new Dictionary<ModuleInfo, ClassDeclarationSyntax>();
 			foreach (var m in mods)
 			{
-				// A module of a unit taken from a record is not lowered; what its lowering added is added as recorded.
-				if (_replayedEffects.ContainsKey(m))
-				{
-					ReplayModule(m);
-					continue;
-				}
-				var (entryWarnings, compileWarningCount, warningCount, dllLoadCount) = SourceReuse == null ? default
-					: (CaptureWarnState(), CompileWarnings.Count, _warnings.Count, _sourceDllLoads.Count);
 				ClearPerModuleState();
 				_currentModuleClass = m.CodeName;
 				EnterClassScope(m.CodeName);
@@ -721,11 +712,10 @@ namespace Keysharp.Compilation.Syntax
 				// The module's own labels, as LowerProgramBody leaves them.
 				moduleClasses[m] = BuildModuleClass(m, _fieldDecls, members, _pendingLambdas,
 					_hotMembers, auto, declarations, importMembers, _moduleCompat, LabelsAttribute());
-				RecordModuleEffects(m, entryWarnings, compileWarningCount, warningCount, dllLoadCount);
 			}
 			(_classScope, _classScopeName) = (null, null);
 			CreateSourceUnitPlan();
-			var enclosed = mods.Where(module => !_replayedEffects.ContainsKey(module)).ToLookup(module => module.Enclosing);
+			var enclosed = mods.ToLookup(module => module.Enclosing);
 			ClassDeclarationSyntax WithNested(ModuleInfo module) => enclosed[module].Any()
 				? moduleClasses[module].AddMembers([.. enclosed[module].Select(WithNested)]) : moduleClasses[module];
 			InlineSources = BuildInlineSources();

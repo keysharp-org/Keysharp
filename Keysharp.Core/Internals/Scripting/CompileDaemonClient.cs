@@ -8,24 +8,29 @@ internal static class CompileDaemonClient
 {
 	private static readonly Lazy<CompileDaemonEndpoint> installedEndpoint = new(FindInstalledEndpoint);
 
-	internal static bool Enabled => Conversions.ParseBoolish(Environment.GetEnvironmentVariable("KEYSHARP_DAEMON")?.Trim())
+	internal static bool Enabled => IsRequested && IsPermitted;
+
+	/// <summary>
+	/// Whether this process may use, start or be a daemon. On Windows none above medium integrity may, elevated or not:
+	/// a client runs the code a daemon returns, and other processes of the user can write a medium one's memory.
+	/// </summary>
+	internal static bool IsPermitted =>
+#if WINDOWS
+		!CompileDaemonSecurity.IsAboveMedium;
+#else
+		true;
+#endif
+
+	private static bool IsRequested => Conversions.ParseBoolish(Environment.GetEnvironmentVariable("KEYSHARP_DAEMON")?.Trim())
 #if DEBUG
 		?? false;
 #else
 		?? true;
 #endif
 
-	internal static bool ShouldRetryLocally(DaemonReply reply, bool allowPackageRestore)
-	{
-		if (reply == null || reply.Status == CompileDaemonStatus.Unavailable
-			|| (reply.Status == CompileDaemonStatus.PackageRestoreNeeded && allowPackageRestore))
-			return true;
-#if WINDOWS
-		if (CompileDaemonSecurity.IsElevated && reply.Status is (CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded))
-			return true;
-#endif
-		return false;
-	}
+	internal static bool ShouldRetryLocally(DaemonReply reply, bool allowPackageRestore) =>
+		reply == null || reply.Status == CompileDaemonStatus.Unavailable
+		|| (reply.Status == CompileDaemonStatus.PackageRestoreNeeded && allowPackageRestore);
 
 	// Wait for a recorded owner's pipe between requests, without delaying local compilation when no daemon exists.
 	internal static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs = 50) =>
@@ -35,11 +40,9 @@ internal static class CompileDaemonClient
 	internal static DaemonReply TryCompile(ScriptCompileRequest request, CompileDaemonEndpoint endpoint,
 		int connectTimeoutMs = 0, string workingDirectory = null)
 	{
-		if (endpoint?.PipeName == null || request.EmitGeneratedCode)
+		if (!IsPermitted || endpoint?.PipeName == null || request.EmitGeneratedCode)
 			return DaemonReply.Unavailable;
 #if WINDOWS
-		if (CompileDaemonSecurity.IsElevated && Path.GetFileNameWithoutExtension(Environment.ProcessPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-			return DaemonReply.Unavailable;
 		using var client = new NamedPipeClientStream(".", endpoint.PipeName, PipeDirection.InOut,
 			PipeOptions.None, TokenImpersonationLevel.Identification);
 #else
@@ -310,8 +313,6 @@ internal static class CompileDaemonProtocol
 			OutputDirectory = outputDirectory.Length == 0 ? null : outputDirectory,
 			// Daemons leave restoration to the caller; a RunScript child keeps the source request's permission.
 			AllowPackageRestore = allowPackageRestore,
-			// Most launches are of a script that has not changed since this daemon last compiled it.
-			ReuseUnchangedUnits = true,
 		};
 	}
 }

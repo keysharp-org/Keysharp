@@ -72,8 +72,7 @@ public static class Program
 					else
 						return RunCompiledResult(reply, command.ScriptArgs);
 
-				// Elevated Windows callers retry locally because source and package lookup can hide access denial.
-				// Ordinary runs with unrestored packages also retry, allowing restoration.
+				// Ordinary runs with unrestored packages retry locally, allowing restoration.
 				case CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded
 					when !CompileDaemonClient.ShouldRetryLocally(reply, !command.Validate):
 					return Runner.ReportCompileFailure(command, reply.ErrorText, reply.ErrorStdOut);
@@ -147,7 +146,6 @@ public static class Program
 			CodePage = r.CodePage,
 			IncludeFile = r.IncludeFile,
 			Output = ScriptCompilationOutput.Executable,
-			ReuseUnchangedUnits = true,
 			ReportUnitReuse = r.ReportUnitReuse,
 		});
 

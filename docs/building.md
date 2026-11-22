@@ -43,17 +43,16 @@ profile and skip training. Delete `obj/compile-profile` to force fresh training.
 
 ## Compiled scripts
 
-Keysharp compiles the main script and imported files into reusable units. Files
+Keysharp compiles the main script and imported files into units. Files
 in an import cycle, or files that must compile together, share a unit. A `.cks`
 packages the whole program, including its imports, into one assembly. Running it
 needs the installed runtime but no compiler, unless the script itself compiles
 new source through a function such as `RunScript`.
 
-The daemon shares its unit cache across source runs, validation and compilation.
+The daemon keeps one compiler warm for source runs, validation and compilation.
 For compiled output, it packages the artifact; the caller writes it and its
 support files. Without the daemon, a multi-script `--compile` run shares one
-in-process cache. Source locations are stored separately, so comments, blank
-lines and file relocation can reuse code while keeping diagnostics current. See the
+in-process compiler. See the
 [command-line reference](reference.md#additions-and-improvements) for output
 formats and version compatibility.
 

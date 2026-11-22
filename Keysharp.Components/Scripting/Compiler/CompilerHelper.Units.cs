@@ -38,10 +38,11 @@ public partial class CompilerHelper
 	/// metadata, computes its CodeId from its code and the InterfaceIds of the instances it binds, and is emitted
 	/// against the images those instances use. Every unit is built the same way, the one holding the application's file
 	/// included: which module a run enters, and how the application starts, are the graph's schedule and application
-	/// metadata. Returns the error text when a unit fails to emit.
+	/// metadata. Adds one record per instance to <paramref name="images"/> unless it is null. Returns the error text when
+	/// a unit fails to emit.
 	/// </summary>
 	private string BuildUnitGraph(ScriptCompilationResult compilation, string exeDir, IEnumerable<string> defines,
-		string applicationName, UnitEmissionScope scope, bool emitCode)
+		string applicationName, List<UnitImageReport> images, bool emitCode)
 	{
 		var plan = compilation.UnitPlan ?? throw new InvalidOperationException("The compilation has no unit plan.");
 		var partition = plan.Partition;
@@ -68,7 +69,7 @@ public partial class CompilerHelper
 				assetScopes.Add(instance.Assets);
 			}
 			unit.Instance = new UnitInstance { CodeId = instance.Instance.CodeId, Bindings = [.. unit.Slots], Source = instance.Source, AssetScope = assetScope };
-			scope.UsePinned(unit.Unit);
+			images?.Add(UnitImageReport.Pinned(unit.Unit));
 		}
 
 		var topClasses = compilation.ModuleClasses;
@@ -82,13 +83,9 @@ public partial class CompilerHelper
 			? ShapeHash("unit", units[place.Instance].Descriptor.InterfaceId, place.Slot.ToString(CultureInfo.InvariantCulture), place.TypeName)
 			: throw new InvalidOperationException($"Module {top} is referenced before its unit is built.");
 
-		var trees = new List<Lazy<CompilationUnitSyntax>>(units.Length);
+		var trees = new List<CompilationUnitSyntax>(units.Length);
 		var headers = new List<string>(units.Length);
 		var parts = compilation.ExportsProject ? new List<UnitSourceParts>(units.Length) : null;
-		// Units taken from earlier requests' lowerings, and records of this request's for later ones, stored once all are built.
-		var reuse = compilation.SourceReuse;
-		var groupsByPath = reuse == null ? null : plan.Groups.ToDictionary(group => group.Path ?? "", group => group.Index, Keysharp.Parsing.Syntax.Parser.SourcePathComparer);
-		var records = new List<SourceUnitRecord>();
 		try
 		{
 		var libraryReferences = CompilationReferences(exeDir, false);
@@ -98,13 +95,12 @@ public partial class CompilerHelper
 		var inlineTrees = BuildInlineTrees(compilation, parseOptions);
 		static string Top(string module) => module.IndexOf('.') is var dot and >= 0 ? module[..dot] : module;
 		// Units are ordered, named, slotted, described and emitted dependencies first: an importer's CodeId has its
-		// dependencies' InterfaceIds, which a unit not cached has only once it is emitted.
+		// dependencies' InterfaceIds, which a unit has only once it is emitted.
 		for (var position = 0; position < partition.Units.Length; position++)
 		{
 			var index = sealedCount + position;
-			var record = reuse?.Reused.GetValueOrDefault(position);
-			var unit = units[index] = new PlannedUnit { Groups = record != null ? [.. record.Groups.Select(group => groupsByPath[group.Path])]
-				: CanonicalOrder(plan, partition.Units[position].Groups, scopeHashes, compilation.ScopeAliases, ExternalColor) };
+			var unit = units[index] = new PlannedUnit
+				{ Groups = CanonicalOrder(plan, partition.Units[position].Groups, scopeHashes, compilation.ScopeAliases, ExternalColor) };
 			foreach (var group in unit.Groups)
 				unit.Modules.AddRange(plan.Groups[group].Modules);
 			// Each group's initial module is named by its place in the unit, whichever file the application is. Any other
@@ -136,28 +132,6 @@ public partial class CompilerHelper
 					Bind(transitive);
 			if (unit.Slots.Any(slot => slot >= index))
 				throw new InvalidOperationException("A unit depends on a unit that is emitted after it.");
-
-			// A unit taken from an earlier request's lowering: its code is that request's, and its source metadata this one's.
-			if (record != null)
-			{
-				if (record.ReferenceKey != (libraryReferenceKey ??= ReferenceKey(libraryReferences)))
-					throw new SourceReuseMismatchException("The framework references changed.");
-				unit.Unit = scope.Reuse(record.CodeId) ?? throw new SourceReuseMismatchException($"Unit {record.CodeId} is no longer cached.");
-				var reusedSites = new List<int> { 0 };
-				reusedSites.AddRange(record.Sites.Select(reuse.FromParsed));
-				if (unit.Unit.Descriptor.SourceSiteCount != reusedSites.Count)
-					throw new SourceReuseMismatchException($"Unit {record.CodeId} addresses another number of sites.");
-				trees.Add(null);
-				headers.Add(null);
-				reuse.ReusedInstances.Add(index);
-				unit.Instance = new UnitInstance
-				{
-					CodeId = record.CodeId,
-					Bindings = [.. unit.Slots],
-					Source = UnitSource(compilation, plan, unit, reusedSites, places) with { CodeId = record.CodeId },
-				};
-				continue;
-			}
 
 			// What an alias stands for in this unit's code: its own class, or the class of the instance bound to a slot.
 			NameSyntax ReferenceTo(string top)
@@ -199,7 +173,6 @@ public partial class CompilerHelper
 				.ToArray();
 			var instanceSource = UnitSource(compilation, plan, unit, siteOrder, places);
 
-			// The tree is needed only to emit or print the unit, so a cache hit never builds it.
 			var isPartial = ownInline.Length != 0;
 			var tree = CreateUnitTree(topClasses, scopes, unit.Slots.Count, hasOperators, operatorScopes);
 			trees.Add(tree);
@@ -295,27 +268,17 @@ public partial class CompilerHelper
 				RequiredComponents = components,
 				RequiredProviders = providers,
 			};
-			// A unit with inline C# reports that C#'s warnings from its emission, so it is never reused across requests.
-			unit.Unit = scope.GetOrEmit(codeId, () => EmitUnit(compilation, tree.Value, ownInline, descriptor,
-				[.. unit.Slots.Select(instance => units[instance].Unit)], references, exeDir), reusable: ownInline.Length == 0);
+			var started = Stopwatch.GetTimestamp();
+			unit.Unit = EmitUnit(compilation, tree, ownInline, descriptor,
+				[.. unit.Slots.Select(instance => units[instance].Unit)], references, exeDir);
+			images?.Add(UnitImageReport.Emitted(unit.Unit, Stopwatch.GetElapsedTime(started)));
 			unit.Instance = new UnitInstance
 			{
 				CodeId = codeId,
 				Bindings = [.. unit.Slots],
 				Source = instanceSource with { CodeId = codeId },
 			};
-			// A later request may take this lowering when nothing it read differs: not the application's unit, whose
-			// lowering holds the request's own data, nor one with inline C# or a selected artifact's code in reach.
-			var recordedSites = reuse == null ? null : siteOrder.Skip(1).Select(reuse.ToParsed).ToArray();
-			if (reuse != null && ownInline.Length == 0 && unit.Groups.All(reuse.GroupStates.ContainsKey) && unit.Slots.All(slot => slot >= sealedCount)
-				&& unit.Modules.All(reuse.Effects.ContainsKey) && !recordedSites.Contains(null))
-				records.Add(new SourceUnitRecord(reuse.Fingerprint, referenceKey, [.. unit.Groups.Select(group => reuse.GroupStates[group])],
-					[.. unit.Groups.Select(group => plan.Groups[group].Modules.Select(module => reuse.Effects[module]).ToArray())],
-					[.. recordedSites.Select(site => site.Value)], codeId,
-					[.. partition.Units[position].Dependencies.Select(dependency => (SourceUnitRecord.UnitKey(partition.Units[dependency].Groups
-						.Select(group => plan.Groups[group].Path)), units[sealedCount + dependency].Descriptor.CodeId))]));
 		}
-		foreach (var unitRecord in records) UnitCodeCache.StoreSource(unitRecord);
 		}
 		finally
 		{
@@ -323,7 +286,7 @@ public partial class CompilerHelper
 			// Written also when a unit's C# fails to compile, for finding the fault in it.
 			if (emitCode)
 				compilation.GeneratedCode = string.Join(Environment.NewLine, trees.Select((tree, index) =>
-					headers[index] + Environment.NewLine + PrettyPrinter.Print(tree.Value)));
+					headers[index] + Environment.NewLine + PrettyPrinter.Print(tree)));
 		}
 		compilation.UnitTrees = trees;
 		compilation.UnitCodeHeaders = headers;
@@ -355,51 +318,17 @@ public partial class CompilerHelper
 		return null;
 	}
 
-	// Keep the lazy factory independent of the request's binding and source-reuse state. The tree's members are the scopes'
-	// namespaces in order, then the program holder's.
-	private static Lazy<CompilationUnitSyntax> CreateUnitTree(IReadOnlyDictionary<string, ClassDeclarationSyntax> topClasses,
+	// The tree's members are the scopes' namespaces in order, then the program holder's.
+	private static CompilationUnitSyntax CreateUnitTree(IReadOnlyDictionary<string, ClassDeclarationSyntax> topClasses,
 		IReadOnlyList<(string Top, string Name, int Offset, NameSyntax[] Targets)> scopes, int slotCount, bool hasOperators, string[] operatorScopes)
-		=> new(() => SyntaxFactory.CompilationUnit()
+		=> SyntaxFactory.CompilationUnit()
 			.WithExterns(SyntaxFactory.List(Enumerable.Range(0, slotCount).Select(slot => SyntaxFactory.ExternAliasDirective(DependencyAlias + slot))))
 			.AddMembers([.. scopes.Select(scope => Lowerer.ScopeNamespace(RenameClass(topClasses[scope.Top], scope.Name)
 					.AddMembers(Lowerer.ScopeSitesDeclaration(scope.Offset)), scope.Targets)),
 				SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName("Keysharp.CompiledMain"))
-					.AddMembers(UnitProgram(hasOperators ? [Lowerer.OperatorManifest(operatorScopes)] : []))]));
+					.AddMembers(UnitProgram(hasOperators ? [Lowerer.OperatorManifest(operatorScopes)] : []))]);
 
 	private static string GetModuleMetadataName(string codeName) => ProgramTypeName + "+" + codeName.Replace('.', '+');
-
-	/// <summary>
-	/// Compiles each request that takes units from earlier lowerings once more, lowering all, and requires the same graph,
-	/// source metadata and warnings. Replay reproduces only the lowering effects it lists, so Debug builds always check
-	/// that the list is complete; <c>KEYSHARP_VERIFY_SOURCE_REUSE=1</c> enables the check in a release daemon.
-	/// </summary>
-	internal static bool VerifySourceReuse { get; set; } =
-#if DEBUG
-		true;
-#else
-		Environment.GetEnvironmentVariable("KEYSHARP_VERIFY_SOURCE_REUSE") == "1";
-#endif
-
-	private static void CompareWithLowered(ScriptCompilationResult reused, (byte[] Bytes, string Text, ScriptCompilationResult Compilation) lowered)
-	{
-		var full = lowered.Compilation?.CompiledGraph ?? throw new InvalidOperationException("Lowering every unit failed where reusing some succeeded: " + lowered.Text);
-		var graph = reused.CompiledGraph;
-		string Json<T>(T value) => JsonSerializer.Serialize(value, unitInterfaceJsonOptions);
-		void Same(string what, string left, string right)
-		{
-			if (left != right)
-				throw new InvalidOperationException($"A request reusing source units differs in {what} from one lowering them:\n{left}\n{right}");
-		}
-		Same("instances", Json(graph.Instances.Select(instance => new { instance.CodeId, instance.Bindings, instance.AssetScope })),
-			Json(full.Instances.Select(instance => new { instance.CodeId, instance.Bindings, instance.AssetScope })));
-		for (var index = 0; index < graph.Instances.Length; index++)
-			Same($"instance {index}'s source metadata", Json(graph.Instances[index].Source), Json(full.Instances[index].Source));
-		Same("schedule", Json(graph.Schedule), Json(full.Schedule));
-		Same("application", Json(graph.Application with { Resources = null }), Json(full.Application with { Resources = null }));
-		Same("warnings", reused.Warnings ?? "", lowered.Compilation.Warnings ?? "");
-		Same("components", string.Join(',', reused.RequiredComponents.Order()), string.Join(',', lowered.Compilation.RequiredComponents.Order()));
-		Same("providers", string.Join(',', reused.RequiredProviders.Order()), string.Join(',', lowered.Compilation.RequiredProviders.Order()));
-	}
 
 	/// <summary>
 	/// The unit's part of the program's source metadata, in its own layout: the sites of its classes as
@@ -497,8 +426,8 @@ public partial class CompilerHelper
 	/// unit, which is built first, takes <paramref name="external"/>'s color. Colors start from shapes and are refined by
 	/// each group's ordered references and by who references it at which place, until the partition is stable. While
 	/// groups are still alike, the first of the first such cell is individualized and the colors refined again. Where
-	/// alike groups are not interchangeable, the request order picks among them, which can only cost a cache miss: the
-	/// CodeId hashes the code that order produces.</para>
+	/// alike groups are not interchangeable, the request order picks among them, which can only give the unit another
+	/// CodeId, as that hashes the code the order produces.</para>
 	/// </summary>
 	private static int[] CanonicalOrder(SourceUnitPlan plan, int[] groups, IReadOnlyDictionary<string, string> scopeHashes,
 		IReadOnlyDictionary<string, string[]> scopeAliases, Func<string, string> external)

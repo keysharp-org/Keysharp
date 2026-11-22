@@ -496,6 +496,62 @@ public class CompiledUnitGraphTests : TestRunner
 	}
 
 	[Test, Category("Module"), Category("Internal")]
+	public void CompiledModuleBesideSource()
+	{
+		var root = NewRoot();
+		try
+		{
+			Directory.CreateDirectory(root);
+			var library = Path.Combine(root, "Lib.ahk");
+			var artifact = Path.Combine(root, "Lib.cks");
+			var main = Path.Combine(root, "main.ahk");
+			File.WriteAllText(library, Directives + "Value() => 1\n");
+			File.WriteAllBytes(artifact, Compile(library, ScriptCompilationOutput.Assembly, root).AssemblyBytes);
+
+			// What the program prints, and for each of its units whether it was compiled here or pinned by a .cks.
+			void Check(string imports, string value, string expected, params string[] origins)
+			{
+				File.WriteAllText(main, Directives + imports + $"FileAppend({value}, \"*\")\n");
+				foreach (var output in new[] { ScriptCompilationOutput.InMemory, ScriptCompilationOutput.Assembly })
+				{
+					var result = new CompilerComponent().Compile(new ScriptCompileRequest
+					{
+						ScriptPath = main,
+						CompilationName = "main",
+						Output = output,
+						OutputDirectory = root,
+						ReportUnitReuse = true,
+					});
+					Assert.That(result.Success, Is.True, result.ErrorText);
+					var report = result.UnitReuseReport;
+					Assert.That(report.Images.Select(image => image.Origin), Is.EqualTo(origins), $"{output}: {imports}");
+					Assert.That(report.Instances.Select(instance => instance.Lowered), Is.EqualTo(origins.Select(origin => origin == "emitted")), imports);
+					if (output == ScriptCompilationOutput.InMemory)
+						Assert.That(Execute(result.CompiledGraph), Is.EqualTo(expected), imports);
+				}
+			}
+
+			const string byName = "#Import \"Lib\" as Lib\n", bySource = "#Import \"Lib.ahk\" as Lib\n", named = "#Import \"Lib.cks\" as Compiled\n";
+
+			// With source, a .cks beside it is ignored, also one that was just compiled from that very source.
+			Check(byName, "Lib.Value()", "1", "emitted", "emitted");
+			Check(bySource, "Lib.Value()", "1", "emitted", "emitted");
+			Check(named + byName, "Compiled.Value() Lib.Value()", "11", "sealed", "emitted", "emitted");
+			File.WriteAllText(library, Directives + "Value() => 2\n");
+			Check(byName, "Lib.Value()", "2", "emitted", "emitted");
+			// An import that names the .cks uses that file.
+			Check(named, "Compiled.Value()", "1", "sealed", "emitted");
+			Check(named + byName, "Compiled.Value() Lib.Value()", "12", "sealed", "emitted", "emitted");
+			// Without source, an import without an extension uses the .cks, and one that names the source finds nothing.
+			File.Delete(library);
+			Check(byName, "Lib.Value()", "1", "sealed", "emitted");
+			File.WriteAllText(main, Directives + bySource);
+			Assert.That(Fail(main), Does.Contain("module not found: Lib.ahk"));
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
+	[Test, Category("Module"), Category("Internal")]
 	public void SourceMapRoundTrip()
 	{
 		var root = NewRoot();

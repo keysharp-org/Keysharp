@@ -14,9 +14,6 @@ namespace Keysharp.Compilation.Syntax
 			public List<string> SearchPath;
 			// The artifact instance whose modules a sealed group holds.
 			public SealedInstance Sealed;
-			// An imported file's parse: the sites it numbered and, when units may be reused, its consumed inputs.
-			public int FirstSite, SiteCount;
-			public string ParseWitness;
 			public readonly Dictionary<string, ModuleInfo> Names = new(StringComparer.OrdinalIgnoreCase);
 		}
 
@@ -28,8 +25,6 @@ namespace Keysharp.Compilation.Syntax
 		private ModuleGroup _mainGroup;
 		private ModuleInfo _ahkModule;
 		private readonly Dictionary<string, ModuleGroup> _moduleFiles = new(SourcePathComparer);
-		/// <summary>The compiled artifact path beside each imported source file, which may seed the unit code cache.</summary>
-		internal List<string> ArtifactCandidates { get; } = [];
 		private readonly Dictionary<ImportDirective, ModuleSource> _importModules = new();
 		private readonly List<int> _includeParents = [];   // by inclusion, see AppendInclusions
 		private long _lastSourceOrder;
@@ -292,14 +287,11 @@ namespace Keysharp.Compilation.Syntax
 								group.Root = new ModuleInfo { Name = path, ClassName = FileModuleClass(file), Group = group,
 									Dir = System.IO.Path.GetDirectoryName(file) };
 								_moduleFiles.Add(file, group);
-								// Its compiled form beside it may hold matching units; the code cache reads it only on a miss.
-								ArtifactCandidates.Add(System.IO.Path.ChangeExtension(file, ".cks"));
 								try
 								{
 									var text = System.IO.File.ReadAllText(file);
-									group.FirstSite = _sourceSites.Count;
 									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath,
-										scriptDir: _includeDir, imported: true, firstSite: group.FirstSite, captureHashInputs: ReuseSourceUnits);
+										scriptDir: _includeDir, imported: true, firstSite: _sourceSites.Count);
 									_errorStdOutActive |= program.ErrorStdOut;
 									var fileName = System.IO.Path.GetFileName(file);
 									foreach (var diagnostic in diagnostics)
@@ -307,8 +299,6 @@ namespace Keysharp.Compilation.Syntax
 									if (diagnostics.Count > 0) continue;
 									AppendSourceOrder(program);
 									AddSourceTexts(file, text, program);
-									group.SiteCount = program.SourceSites.Count - 1;
-									group.ParseWitness = program.ParseWitness;
 									group.Root.MainInclusion = AppendInclusions(program);
 									var discoveredModules = PartitionModules(program.Body, group);
 									foreach (var discovered in discoveredModules)

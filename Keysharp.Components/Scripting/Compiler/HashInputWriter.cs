@@ -10,16 +10,6 @@ internal static class HashInputWriter
 		return Convert.ToHexString(hash.GetHashAndReset());
 	}
 
-	internal static void Text(BinaryWriter writer, string text)
-	{
-		writer.Write(text?.Length ?? -1);
-		if (text == null) return;
-		if (BitConverter.IsLittleEndian)
-			writer.Write(MemoryMarshal.AsBytes(text.AsSpan()));
-		else
-			foreach (var character in text) writer.Write((ushort)character);
-	}
-
 	private sealed class Sink(IncrementalHash hash) : Stream
 	{
 		public override bool CanRead => false;
