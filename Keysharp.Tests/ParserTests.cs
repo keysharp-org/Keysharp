@@ -475,10 +475,10 @@ public class ParserTests : TestRunner
 	}
 
 	private static Syntax.ProgramNode ParseHotstringSource(string source, string file = null,
-		string includeDirectory = null, Syntax.ModuleDeclarationContext context = null, string mainScriptPath = null)
+		string includeDirectory = null, bool imported = false)
 	{
 		var (program, diagnostics) = Syntax.Parser.ParseWithDiagnostics(source, includeDirectory, file,
-			mainScriptPath: mainScriptPath ?? file, declarationContext: context);
+			mainScriptPath: file, imported: imported);
 		Assert.That(diagnostics, Is.Empty, string.Join(Environment.NewLine, diagnostics));
 		return program;
 	}
@@ -580,17 +580,37 @@ public class ParserTests : TestRunner
 	}
 
 	[Test, Category("Parser"), Category("Internal")]
-	public void HotstringSharedDeclarationContext()
+	public void HotstringImportedFileInterpretation()
 	{
-		var directory = Path.Combine(Path.GetTempPath(), "ks_hotstring_context_" + Guid.NewGuid().ToString("N"));
-		var main = Path.Combine(directory, "main.ks");
-		var context = ParseHotstringSource("#Hotstring XT\n#Module Nested\n#Hotstring R\n#Module AHK\n#Hotstring X\n", main).DeclarationContext;
-		var library = ParseHotstringSource("::own::\"\n#Module __Main\n::main::Value := 1\n#Module __Main:Nested\n::nested::{\n#Module __Main:__Init\n::alias::Value := 2\n#Module AHK\n::global::Value := 3\n#Module __Init\n::own-again::\"\n#Module Nested\n::own-nested::\"\n",
-			Path.Combine(directory, "library.ks"), context: context, mainScriptPath: main);
-		Assert.That(library.DeclarationContext, Is.SameAs(context));
+		// An imported file's own modules are not the main script's of the same names, and AHK is one module under both.
+		var library = ParseHotstringSource("""
+			::own::"
+			#Module __Main
+			::main::"
+			#Hotstring X
+			#Module __Main:Nested
+			::nested::"
+			#Hotstring R
+			::nested-raw::{
+			#Module __Main:__Init
+			::alias::Value := 1
+			#Module AHK
+			::global::"
+			#Hotstring X
+			#Module __Main:AHK
+			::global-again::Value := 2
+			#Module __Init
+			::own-again::"
+			#Module Nested
+			::own-nested::{
+			    return
+			}
+
+			""", imported: true);
 		Assert.That(DescribeHotstrings(library), Is.EqualTo(new[]
 		{
-			"own: \"", "main: <code>", "nested: {", "alias: <code>", "global: <code>", "own-again: \"", "own-nested: \"",
+			"own: \"", "main: \"", "nested: \"", "nested-raw: {", "alias: <code>", "global: \"", "global-again: <code>",
+			"own-again: \"", "own-nested: <block>",
 		}));
 	}
 

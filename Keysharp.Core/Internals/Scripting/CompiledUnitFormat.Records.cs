@@ -181,10 +181,7 @@ public static partial class CompiledUnitFormat
 	{
 		if (descriptor == null || descriptor.Modules.IsDefault) return;
 		foreach (var module in descriptor.Modules)
-		{
 			WriteImmutable(writer, module?.Names ?? default, WriteName);
-			WriteText(writer, module?.HotstringOptions);
-		}
 	}
 
 	private static UnitDescriptor ReadInterfaces(BinaryReader reader, UnitDescriptor descriptor)
@@ -194,8 +191,7 @@ public static partial class CompiledUnitFormat
 		for (var i = 0; i < modules.Length; i++)
 		{
 			var names = ReadImmutable(reader, ReadName);
-			var hotstrings = ReadText(reader);
-			modules[i] = descriptor.Modules[i] is { } module ? module with { Names = names, HotstringOptions = hotstrings } : null;
+			modules[i] = descriptor.Modules[i] is { } module ? module with { Names = names } : null;
 		}
 		return descriptor with { Modules = ImmutableCollectionsMarshal.AsImmutableArray(modules) };
 	}

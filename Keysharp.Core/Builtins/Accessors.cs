@@ -1696,7 +1696,13 @@ namespace Keysharp.Builtins
 		public static object A_MaxThreadsBuffer
 		{
 			get => Script.TheScript.DeclarationDefaults.MaxThreadsBuffer;
-			set => Script.TheScript.DeclarationDefaults.MaxThreadsBuffer = ForceBool(value);
+			set
+			{
+				var script = Script.TheScript;
+				var buffer = ForceBool(value);
+				script.DeclarationDefaults.MaxThreadsBuffer = buffer;
+				script.StartupDefaults?.MaxThreadsBuffer = buffer;
+			}
 		}
 
 		/// <summary>
@@ -1709,7 +1715,12 @@ namespace Keysharp.Builtins
 			set
 			{
 				if (value.CoerceLong(out var v))
-					Script.TheScript.DeclarationDefaults.MaxThreadsPerHotkey = unchecked((uint)v);
+				{
+					var script = Script.TheScript;
+					var threads = unchecked((uint)v);
+					script.DeclarationDefaults.MaxThreadsPerHotkey = threads;
+					script.StartupDefaults?.MaxThreadsPerHotkey = threads;
+				}
 			}
 		}
 

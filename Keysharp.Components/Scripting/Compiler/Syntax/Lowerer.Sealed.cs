@@ -303,7 +303,6 @@ namespace Keysharp.Compilation.Syntax
 				_inlineDefines = [.. defines ?? []];
 				_staticFieldSink = _fieldDecls;
 				_includeDir = includeDir;
-				_declarationContext = new ModuleDeclarationContext(MainScriptPath);
 				LoadHost(host, ahk);
 
 				// The import resolves as a directive of the importing file would, so what is reached from there is reused.
@@ -376,9 +375,6 @@ namespace Keysharp.Compilation.Syntax
 				(_ahkModule = SealedModule(artifact, ahk)).IsAhk = true;
 			var root = System.IO.Path.GetDirectoryName(MainScriptPath) ?? _includeDir;
 			IdentifyFiles(artifact, root);
-			// A section reopening a module reads its hotstrings as that module's code would after its last section.
-			foreach (var module in _sealedModules.Where(module => module.Group.Sealed.Artifact == artifact))
-				_declarationContext.ResumeHotstringOptions(DeclarationKey(module), module.Sealed.HotstringOptions);
 		}
 
 		private void IdentifyFiles(SealedArtifact artifact, string root)
@@ -449,21 +445,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 		}
 
-		/// <summary>
-		/// The parse context's key for <paramref name="module"/>'s declaration state, which sections reopening it share.
-		/// AHK's and the application file's modules are keyed by that file, any other by its own.
-		/// </summary>
-		private ModuleDeclarationKey DeclarationKey(ModuleInfo module)
-		{
-			if (module.Extends != null) return DeclarationKey(module.Extends);
-			static string File(string path) => string.IsNullOrEmpty(path) || path == "*" ? "*" : System.IO.Path.GetFullPath(path);
-			if (module.IsAhk) return new(File(MainScriptPath), "AHK");
-			var mainFile = module.Group == (IsImport ? _hostEntry?.Group : _mainGroup);
-			return new(File(mainFile ? MainScriptPath : module.Group.Path), module == module.Group.Root ? "" : module.Name);
-		}
-
-		/// <summary>The #Hotstring options <paramref name="module"/>'s code ends with, as its interface records them.</summary>
-		private string FinalHotstringOptions(ModuleInfo module) => _declarationContext?.RecordHotstringOptions(DeclarationKey(module));
 
 		/// <summary>The application's module that a resolved file is, or null. An import finds it whether or not the file is
 		/// still on disk.</summary>

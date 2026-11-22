@@ -1,13 +1,14 @@
 namespace Keysharp.Parsing.Syntax
 {
-	// Keys compare as the context does: groups by the file system's path rule, module names ignoring case.
-	internal readonly record struct ModuleDeclarationKey(string Group, string Module)
+	// A file can name the main script's modules and its own, which are the same when it is the main script. Module names
+	// compare ignoring case, as the context does.
+	internal readonly record struct ModuleDeclarationKey(bool InMainScript, string Module)
 	{
 		public bool Equals(ModuleDeclarationKey other) =>
-			Parser.SourcePathComparer.Equals(Group, other.Group) && StringComparer.OrdinalIgnoreCase.Equals(Module, other.Module);
+			InMainScript == other.InMainScript && StringComparer.OrdinalIgnoreCase.Equals(Module, other.Module);
 
 		public override int GetHashCode() =>
-			HashCode.Combine(Parser.SourcePathComparer.GetHashCode(Group), StringComparer.OrdinalIgnoreCase.GetHashCode(Module));
+			HashCode.Combine(InMainScript, StringComparer.OrdinalIgnoreCase.GetHashCode(Module));
 	}
 
 	internal enum HotstringDirectiveKind { Options, EndChars, NoMouse }
@@ -68,32 +69,17 @@ namespace Keysharp.Parsing.Syntax
 	}
 
 	/// <summary>
-	/// The #Hotstring options of each module, which decide whether a hotstring body on its trigger's line is code. A
-	/// compilation continues a fork of its main parse's context through the parses of the files it imports, and includes
-	/// keep their caller's group. An imported file's sections of __Main or AHK therefore read the options the main
-	/// script's sections of them left, so the reading of their bodies depends on the main script as well as on the file.
+	/// The #Hotstring options of each module within one file and what it #Includes, which decide whether a hotstring body
+	/// on its trigger's line is code. Each file's parse has a context of its own, so another file's options never reach it,
+	/// also not in a module both have sections of, and a file reads the same whatever was parsed before it.
 	/// </summary>
-	internal sealed class ModuleDeclarationContext
+	/// <param name="imported">Whether the file is an imported one, whose modules are not the main script's.</param>
+	internal sealed class ModuleDeclarationContext(bool imported = false)
 	{
-		private readonly string _mainGroup;
 		private readonly Dictionary<ModuleDeclarationKey, HotstringDeclarationOptions> _options = [];
 
-		public ModuleDeclarationContext(string mainScriptPath = null) => _mainGroup = GetGroupPath(mainScriptPath);
-		private ModuleDeclarationContext(string mainGroup, Dictionary<ModuleDeclarationKey, HotstringDeclarationOptions> options) =>
-			(_mainGroup, _options) = (mainGroup, new(options));
-		private static string GetGroupPath(string path) => string.IsNullOrEmpty(path) || path == "*" ? "*" : Path.GetFullPath(path);
-
-		/// <summary>A copy to continue from, which leaves this context as it is.</summary>
-		public ModuleDeclarationContext Fork() => new(_mainGroup, _options);
-		public ModuleDeclarationKey GetRoot(string scriptFile) => new(GetGroupPath(scriptFile), "");
-
-		/// <summary>The options <paramref name="module"/>'s sections ended with, as option letters, or null for the defaults.</summary>
-		public string RecordHotstringOptions(ModuleDeclarationKey module) => _options.GetValueOrDefault(module) is var options && options != default
-			? (options.Execute ? "X" : "") + (options.Raw ? "R" : "") : null;
-
-		/// <summary>Continues the options a compiled module recorded, which a run-time import reopening it starts from.</summary>
-		public void ResumeHotstringOptions(ModuleDeclarationKey module, string options) =>
-			_options[module] = default(HotstringDeclarationOptions).Apply(options);
+		/// <summary>The file's initial module.</summary>
+		public ModuleDeclarationKey Root { get; } = new(!imported, "");
 
 		/// <summary>
 		/// Follows the token at <paramref name="index"/>. A hotstring trigger sets <paramref name="trigger"/> to its options
@@ -101,7 +87,7 @@ namespace Keysharp.Parsing.Syntax
 		/// source a #Module selects <paramref name="module"/>, and a #Hotstring changes that module's options. Returns
 		/// whether the token began a #Module.
 		/// </summary>
-		public bool Follow(ModuleDeclarationKey root, List<Token> tokens, int index, bool active,
+		public bool Follow(List<Token> tokens, int index, bool active,
 			ref ModuleDeclarationKey module, ref HotstringDeclarationOptions trigger)
 		{
 			var token = tokens[index];
@@ -117,7 +103,7 @@ namespace Keysharp.Parsing.Syntax
 				for (var k = index + 3; k + 1 < tokens.Count && tokens[k].Kind == TokenKind.Colon && !tokens[k].LeadingWhitespace
 					&& tokens[k + 1].Kind == TokenKind.Identifier && !tokens[k + 1].LeadingWhitespace; k += 2)
 					name += ":" + tokens[k + 1].Text;
-				module = Resolve(root, name);
+				module = Resolve(name);
 				return true;
 			}
 			else if (active && IsDirective(tokens, index, "hotstring")
@@ -129,18 +115,18 @@ namespace Keysharp.Parsing.Syntax
 		private static bool IsDirective(List<Token> tokens, int index, string name) => tokens[index].Kind == TokenKind.Hash
 			&& index + 2 < tokens.Count && tokens[index + 1].IsKeyword(name) && tokens[index + 2].Kind == TokenKind.Identifier;
 
-		public ModuleDeclarationKey Resolve(ModuleDeclarationKey root, string name)
+		public ModuleDeclarationKey Resolve(string name)
 		{
 			var parts = name.Trim().Split(':');
 			var index = ModuleNames.SkipInitialQualifiers(parts, out var main);
-			var group = main ? _mainGroup : root.Group;
+			var inMain = main || Root.InMainScript;
 			if (index == parts.Length - 1)
 			{
-				if (ModuleNames.IsMain(parts[index])) return new(_mainGroup, "");
-				if (ModuleNames.IsInitial(parts[index])) return new(group, "");
+				if (ModuleNames.IsMain(parts[index])) return new(true, "");
+				if (ModuleNames.IsInitial(parts[index])) return new(inMain, "");
 			}
-			if (ModuleNames.IsAhk(parts[index])) group = _mainGroup;
-			return new(group, string.Join(":", parts, index, parts.Length - index));
+			if (ModuleNames.IsAhk(parts[index])) inMain = true;
+			return new(inMain, string.Join(":", parts, index, parts.Length - index));
 		}
 	}
 }

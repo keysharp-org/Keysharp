@@ -727,7 +727,8 @@ public sealed class ScriptUnits
 		// Bootstrap runs in module context before native input or capability checks can need its providers.
 		if (launching && added.Startup.Length != 0 && application.ErrorStdOut) script.ErrorStdOut = true;
 		foreach (var section in added.Startup)
-			_ = launching ? CallStack.RunModule(section.Module, section.Bind()) : CallStack.RunModuleThread(section.Module, section.Bind(), launching);
+			_ = launching ? CallStack.RunModule(section.Module, section.Bind(), startup: true)
+				: CallStack.RunModuleThread(section.Module, section.Bind(), launching, startup: true);
 		if (added.Capabilities.Length != 0)
 		{
 			if (launching && application.CapabilityErrorStdOut) script.ErrorStdOut = true;

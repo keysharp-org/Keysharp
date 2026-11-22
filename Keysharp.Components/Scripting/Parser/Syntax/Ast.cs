@@ -45,11 +45,6 @@ namespace Keysharp.Parsing.Syntax
 		public IReadOnlyList<int> IncludeParents = [];
 		/// <summary>The location of each site the parse numbered: entry i is site i plus the first site's number less one, and entry 0 is none.</summary>
 		public IReadOnlyList<ParsedSourceSite> SourceSites = [];
-		/// <summary>
-		/// The modules' #Hotstring options as the parse left them. A compilation continues from a fork, so lowering and
-		/// the parses of imported files leave this one unchanged.
-		/// </summary>
-		public ModuleDeclarationContext DeclarationContext;
 		public ProgramNode(List<Stmt> body) => Body = body;
 	}
 

@@ -251,8 +251,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Creates context-sensitive hotkeys, hotstrings and remaps. Each module starts without a condition and resumes its own when reopened, where AutoHotkey clears it at every module switch. Static declarations register by module load order before any module body runs.",
-                     "tested-by":  "hotkey-hotstring-parsing.ahk; Gui/guitest.ks; DirectiveTests.SuspendExemptModuleOrder"
+                     "notes":  "Creates context-sensitive hotkeys, hotstrings and remaps. The condition is the module's within a file and its #Includes, resumed when that file reopens the module, where AutoHotkey clears it at every module switch; an imported file starts without one. Static declarations register by module load order before any module body runs.",
+                     "tested-by":  "hotkey-hotstring-parsing.ahk; Gui/guitest.ks; DirectiveTests.SuspendExemptModuleOrder; DirectiveTests.ModuleDeclarationSettings; module-startup-state.ahk"
                  },
                  {
                      "category":  "Environment/System",
@@ -272,8 +272,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Changes its module's hotstring defaults, which reopening the module resumes. X decides at compile time whether a same-line body is code, and T or R whether a lone { there opens a block. EndChars and NoMouse affect the shared recognizer. Keysharp adds `I<n>` (0 through 100), overriding #InputLevel. Invalid options raise ValueError.",
-                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel; module-startup-state.ahk; ParserTests.HotstringModuleInterpretation; ParserTests.HotstringIncludeInterpretation; ParserTests.HotstringSharedDeclarationContext"
+                     "notes":  "Changes the defaults of its module within the file and its #Includes; an imported file starts from the defaults, and Hotstring calls use those of the file owning the module. X decides at compile time whether a same-line body is code, and T or R whether a lone { there opens a block. EndChars and NoMouse affect the shared recognizer. Keysharp adds `I<n>` (0 through 100), overriding #InputLevel. Invalid options raise ValueError.",
+                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel; module-startup-state.ahk; ParserTests.HotstringModuleInterpretation; ParserTests.HotstringIncludeInterpretation; ParserTests.HotstringImportedFileInterpretation; DirectiveTests.ModuleDeclarationSettings"
                  },
                  {
                      "category":  "Environment/System",
@@ -327,7 +327,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets its module's input level (0 through 100, omitted: 0) for subsequent hotkeys and hotstrings without an explicit I default, and for Hotkey and Hotstring calls from the module. Invalid values are rejected during parsing.",
+                     "notes":  "Sets the input level (0 through 100, omitted: 0) for subsequent hotkeys and hotstrings of its module in the same file without an explicit I default, and, in the file owning the module, for Hotkey and Hotstring calls from it. Invalid values are rejected during parsing.",
                      "tested-by":  "directive-misc.ahk; HotstringTests.HotstringInputLevel; ParserTests.InputLevel; DirectiveTests.ModuleDeclarationSettings"
                  },
                  {
@@ -359,7 +359,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Makes its module's subsequent hotkeys, and those its Hotkey calls create, buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached.",
+                     "notes":  "Makes subsequent hotkeys of its module in the same file, and, in the file owning the module, those its Hotkey calls create, buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached.",
                      "tested-by":  "directive-misc.ahk; DirectiveTests.ModuleDeclarationSettings"
                  },
                  {
@@ -370,7 +370,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the maximum number of simultaneous threads for its module's subsequent hotkeys and hotstrings, and for those its Hotkey and Hotstring calls create.",
+                     "notes":  "Sets the maximum number of simultaneous threads for subsequent hotkeys and hotstrings of its module in the same file, and, in the file owning the module, for those its Hotkey and Hotstring calls create.",
                      "tested-by":  "directive-misc.ahk; DirectiveTests.ModuleDeclarationSettings; module-startup-state.ahk"
                  },
                  {
@@ -381,8 +381,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. Reopening resumes the module's own hotkey and hotstring directive settings. A:B declares a nested module, a Keysharp extension.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; module-startup-state.ahk; ParserTests.HotstringModuleInterpretation; ParserTests.HotstringSharedDeclarationContext"
+                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. Reopening resumes the module's hotkey and hotstring directive settings from the same file and its #Includes, while another file starts from the defaults. A:B declares a nested module, a Keysharp extension.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; module-startup-state.ahk; ParserTests.HotstringModuleInterpretation; ParserTests.HotstringImportedFileInterpretation; DirectiveTests.ModuleDeclarationSettings"
                  },
                  {
                      "category":  "Environment/System",
@@ -403,8 +403,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Keysharp-only: imports as an #Import in the calling file would, reusing loaded modules even if their source changed or disappeared. Script modules take precedence over built-ins. Pinned packages are applied and module ownership is registered before publication; reopened modules retain their logical owner and defaults. A continued hard capability error stops the remaining import phases. Loading a new module requires the compiler component.",
-                     "tested-by":  "ModuleTests.RuntimeImportPreservesResetHotstringOptions; RuntimeImportLifecycleTests.ImportPreservesHostPackageRestoreRequirement; RuntimeImportLifecycleTests.ImportsUseHostPackages; ModuleTests.ImportAtRunTime; ModuleTests.ImportIntoCustomAhk; ModuleTests.ImportLoadedWithoutSource; ModuleTests.ImportOwnNamedModule; RuntimeImportLifecycleTests.ContinuedRequirementErrorStopsImportedStartup; RuntimeImportLifecycleTests.ImportedPackagesAreReadyBeforeStartup; RuntimeImportLifecycleTests.ImportRejectsAConflictingPinnedPackage; RuntimeImportLifecycleTests.ReopenedSectionsHaveTheirOwnerBeforeStartup; RuntimeImportLifecycleTests.VisibleImportedModulesAreRegisteredWithTheRunningScript; DaemonCompilationTests.ExistingDaemonAndLocalFallback; DaemonCompilationTests.ImportRequestRoundTrip"
+                     "notes":  "Keysharp-only: imports as an #Import in the calling file would, reusing loaded modules even if their source changed or disappeared. Script modules take precedence over built-ins. Pinned packages are applied and module ownership is registered before publication; reopened modules retain their owner, and the importing file's declarations in them start from no #HotIf and the state after #Startup. A continued hard capability error stops the remaining import phases. Loading a new module requires the compiler component.",
+                     "tested-by":  "DirectiveTests.ModuleDeclarationSettings; module-startup-state.ahk; RuntimeImportLifecycleTests.ImportPreservesHostPackageRestoreRequirement; RuntimeImportLifecycleTests.ImportsUseHostPackages; ModuleTests.ImportAtRunTime; ModuleTests.ImportIntoCustomAhk; ModuleTests.ImportLoadedWithoutSource; ModuleTests.ImportOwnNamedModule; RuntimeImportLifecycleTests.ContinuedRequirementErrorStopsImportedStartup; RuntimeImportLifecycleTests.ImportedPackagesAreReadyBeforeStartup; RuntimeImportLifecycleTests.ImportRejectsAConflictingPinnedPackage; RuntimeImportLifecycleTests.ReopenedSectionsHaveTheirOwnerBeforeStartup; RuntimeImportLifecycleTests.VisibleImportedModulesAreRegisteredWithTheRunningScript; DaemonCompilationTests.ExistingDaemonAndLocalFallback; DaemonCompilationTests.ImportRequestRoundTrip"
                  },
                  {
                      "category":  "Core Language",
@@ -499,7 +499,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup. All Startup sections finish in dependency order before capability checks and declaration setup. All static declarations register in module load order before any module body runs. Reopened sections and includes retain source order within a module. Results are ignored; an uncaught error stops startup. Normal expression continuations and calls to multiline functions are supported.",
+                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup. All Startup sections finish in dependency order before capability checks and declaration setup, and their changes to declaration defaults seed every file's declarations in that module. All static declarations register in module load order before any module body runs. Reopened sections and includes retain source order within a module. Results are ignored; an uncaught error stops startup. Normal expression continuations and calls to multiline functions are supported.",
                      "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; module-startup-state.ahk"
                  },
                  {
@@ -520,7 +520,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Exempts subsequent hotkey and hotstring declarations in its module from suspension. Each module starts without exemption and retains its setting when reopened. It does not affect runtime Hotkey() or Hotstring() calls.",
+                     "notes":  "Exempts subsequent hotkey and hotstring declarations of its module in the same file from suspension. Each file starts without exemption and resumes its setting when it reopens the module. It does not affect runtime Hotkey() or Hotstring() calls.",
                      "tested-by":  "directive-misc.ahk; DirectiveTests.SuspendExempt; DirectiveTests.SuspendExemptModuleOrder"
                   },
                   {
@@ -553,7 +553,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Forces the hook for its module's subsequent keyboard hotkeys, and for those its Hotkey calls create.",
+                     "notes":  "Forces the hook for subsequent keyboard hotkeys of its module in the same file, and, in the file owning the module, for those its Hotkey calls create.",
                      "tested-by":  "directive-misc.ahk; DirectiveTests.ModuleDeclarationSettings"
                  },
                  {
@@ -1595,7 +1595,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1606,7 +1606,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1617,7 +1617,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1628,7 +1628,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1639,7 +1639,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1650,7 +1650,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1672,7 +1672,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1694,7 +1694,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1705,7 +1705,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1716,7 +1716,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1727,7 +1727,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, which its later hotstrings and Hotstring calls take. Read-only.",
+                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -6824,7 +6824,7 @@
                      "linux_x11":  "partial",
                      "linux_wayland":  "partial",
                      "macos":  "partial",
-                     "notes":  "Creates, modifies, enables, or disables hotstrings. Mutable option defaults belong to the calling module; functions and callbacks use their declaring module. EndChars and MouseReset affect the shared recognizer. Static X/T/R bodies retain compile-time interpretation. Keysharp adds I<n> (0 through 100); omitted I preserves existing levels. Invalid options raise ValueError.",
+                     "notes":  "Creates, modifies, enables, or disables hotstrings. Mutable option defaults belong to the calling module and start from its owning file's #Hotstring; changes seed declarations only when #Startup makes them. Functions and callbacks use their declaring module. EndChars and MouseReset affect the shared recognizer. Static X/T/R bodies retain compile-time interpretation. Keysharp adds I<n> (0 through 100); omitted I preserves existing levels. Invalid options raise ValueError.",
                      "tested-by":  "Gui/guitest.ks; HotstringTests.HotstringInputLevel; module-startup-state.ahk"
                  },
                  {
@@ -11843,7 +11843,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets or sets the calling module's #MaxThreadsBuffer setting, which its later hotkeys take."
+                     "notes":  "Gets or sets the calling module's #MaxThreadsBuffer setting, initially its owning file's, which its later Hotkey calls take. Only a change by #Startup seeds declarations."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -11853,7 +11853,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets or sets the calling module's #MaxThreadsPerHotkey setting, which its later hotkeys and hotstrings take."
+                     "notes":  "Gets or sets the calling module's #MaxThreadsPerHotkey setting, initially its owning file's, which its later Hotkey and Hotstring calls take. Only a change by #Startup seeds declarations."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",

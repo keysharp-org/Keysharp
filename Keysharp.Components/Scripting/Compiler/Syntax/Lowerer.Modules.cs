@@ -26,7 +26,6 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private ModuleGroup _mainGroup;
-		private ModuleDeclarationContext _declarationContext;
 		private ModuleInfo _ahkModule;
 		private readonly Dictionary<string, ModuleGroup> _moduleFiles = new(SourcePathComparer);
 		/// <summary>The compiled artifact path beside each imported source file, which may seed the unit code cache.</summary>
@@ -75,6 +74,10 @@ namespace Keysharp.Compilation.Syntax
 
 		// The module __Main names.
 		private ModuleInfo MainRoot => IsImport ? _hostEntry : _mainGroup.Root;
+
+		// The file whose declaration settings Hotkey, Hotstring and the A_ variables use in a module: the one that declares
+		// its root, which is the main script for __Main's modules and AHK, whichever files create or reopen them.
+		private ModuleGroup OwningFile(ModuleInfo module) => module.IsAhk ? MainRoot.Group : (module.Extends ?? module).Group;
 
 		private ModuleSource FindNamedModule(ModuleGroup group, string name)
 		{
@@ -201,6 +204,7 @@ namespace Keysharp.Compilation.Syntax
 					var next = DeclareModule(directive, body, group, mods) ?? current;
 					current = next;
 					if (current.Group != group) _foreignReopens.Add((group, current.Group));
+					if (OwningFile(current) != group) current.OtherFiles.TryAdd(group, directive);
 					modules[directive.Inclusion] = current;
 					if (current.Compat == null) modes[directive.Inclusion] = current.Compat = group.Root.Compat;
 				}
@@ -295,7 +299,7 @@ namespace Keysharp.Compilation.Syntax
 									var text = System.IO.File.ReadAllText(file);
 									group.FirstSite = _sourceSites.Count;
 									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath,
-										scriptDir: _includeDir, declarationContext: _declarationContext, firstSite: group.FirstSite, captureHashInputs: ReuseSourceUnits);
+										scriptDir: _includeDir, imported: true, firstSite: group.FirstSite, captureHashInputs: ReuseSourceUnits);
 									_errorStdOutActive |= program.ErrorStdOut;
 									var fileName = System.IO.Path.GetFileName(file);
 									foreach (var diagnostic in diagnostics)

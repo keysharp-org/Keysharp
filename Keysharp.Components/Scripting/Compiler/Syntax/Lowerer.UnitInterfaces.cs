@@ -75,7 +75,6 @@ namespace Keysharp.Compilation.Syntax
 					Compatibility = compatibility.ToString(),
 					HasStartup = lowerer._startupModules.Contains(module.CodeName),
 					Extends = module.Extends == null ? null : address(module.Extends.CodeName),
-					HotstringOptions = lowerer.FinalHotstringOptions(module),
 					Names = [.. names],
 				};
 			}

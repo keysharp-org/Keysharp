@@ -165,6 +165,10 @@ namespace Keysharp.Internals.Threading
 		// A_Index while no loop runs, which a script may assign.
 		internal long indexOutsideLoops;
 		internal object hotCriterion;
+		// The defaults of the file whose declarations the thread is registering in another file's module.
+		internal Keysharp.Internals.Input.Keyboard.DeclarationDefaults fileDefaults;
+		// Whether the thread is running a #Startup section, whose changes to declaration defaults seed every file's.
+		internal bool runsStartup;
 		internal long hwndLastUsed = 0;
 		internal long lastFoundForm;
 		private Random randomGenerator;
@@ -254,6 +258,8 @@ namespace Keysharp.Internals.Threading
 			caughtException = null;
 			indexOutsideLoops = 0;
 			hotCriterion = null;
+			fileDefaults = null;
+			runsStartup = false;
 			hwndLastUsed = 0;
 			lastFoundForm = 0;
 			randomGenerator = null;

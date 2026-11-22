@@ -988,13 +988,23 @@ namespace Keysharp.Runtime
 
 		private readonly ConcurrentDictionary<Type, DeclarationDefaults> declarationDefaults = new();
 		private readonly DeclarationDefaults unownedDeclarationDefaults = new();
+		// What #Startup changed in each module, apart from what directives and later run-time changes set.
+		private readonly ConcurrentDictionary<Type, DeclarationDefaults> startupDefaults = new();
 
 		/// <summary>
-		/// The declaration defaults of the module running on this thread, or of no module for hosts without a module
-		/// context. Each read is a dictionary lookup.
+		/// The declaration defaults of the file whose declarations this thread registers in another file's module, or
+		/// else of the module running on it, or of no module for hosts without a module context.
 		/// </summary>
-		internal DeclarationDefaults DeclarationDefaults => CurrentModuleType is { } module
-			? declarationDefaults.GetOrAdd(module, static _ => new()) : unownedDeclarationDefaults;
+		internal DeclarationDefaults DeclarationDefaults => Threads.CurrentThread.fileDefaults ?? (CurrentModuleType is { } module
+			? declarationDefaults.GetOrAdd(module, static _ => new()) : unownedDeclarationDefaults);
+
+		/// <summary>Where a change to the current module's defaults is also made while #Startup runs, or else null.</summary>
+		internal DeclarationDefaults StartupDefaults => Threads.CurrentThread.runsStartup && CurrentModuleType is { } module
+			? startupDefaults.GetOrAdd(module, static _ => new()) : null;
+
+		/// <summary>What another file's declarations in the current module start from.</summary>
+		internal DeclarationDefaults CreateFileDefaults() => CurrentModuleType is { } module && startupDefaults.TryGetValue(module, out var changed)
+			? changed.Clone() : new();
 
 		internal static bool ReturnsUnsetByDefault(Semver.SemVersion version) =>
 			version?.Major > 2 || (version?.Major == 2 && version.Minor >= 1);

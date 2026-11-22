@@ -512,41 +512,87 @@ public class DirectiveTests : TestRunner
 	[Test, Category("Directives")]
 	public void Misc() => Assert.IsTrue(TestScript("directive-misc", false));
 
-	// #InputLevel, #UseHook, #MaxThreadsPerHotkey, #MaxThreadsBuffer, #SuspendExempt and #Hotstring belong to the module
-	// declaring them, Hotkey uses its calling module's, and a module a run-time import reopens continues from its own.
-	[Test, Category("Directives"), Category("Internal")]
-	public void ModuleDeclarationSettings()
+	// A positional setting belongs to its module within its file, whatever the order of the imports. Calls use the owning
+	// file's settings and later changes, and only #Startup's changes seed another file's declarations.
+	[TestCase("first", "second"), TestCase("second", "first"), Category("Directives"), Category("Internal")]
+	public void ModuleDeclarationSettings(string earlier, string later)
 	{
 		var root = Path.Combine(Path.GetTempPath(), "ks-declaration-settings-" + Guid.NewGuid().ToString("N"));
 		_ = Directory.CreateDirectory(root);
 		try
 		{
+			const string header = "#Warn All, StdOut\n";
 			var main = Path.Combine(root, "main.ahk");
-			File.WriteAllText(main, """
-				#NoTrayIcon
-				#ErrorStdOut
+			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n" + header + $$"""
+				#Import Ks { A_MaxThreadsBuffer, A_MaxThreadsPerHotkey }
+				#Startup A_MaxThreadsPerHotkey := 2
+				#Startup Hotstring("P4")
 				#InputLevel 50
 				#MaxThreadsPerHotkey 3
 				#MaxThreadsBuffer true
 				#UseHook
 				#SuspendExempt
 				#Hotstring X
-				F1::return
-				:X0:aa::a
+				#HotIf true
+				^!+F13::return
+				:X0:kszqmain::a
 				#Import Other
+				#Import "{{earlier}}" as Earlier
+				#Import "{{later}}" as Later
+				Hotkey("^!+F17", (*) => 0)
+				Module.Import("__Main:Owned").MakeOwned()
+				MakeAhk()
+				A_MaxThreadsPerHotkey := 5
+				A_MaxThreadsBuffer := false
+				Hotstring("P8")
 				Module.Import("Reopen")
-				Hotkey("F5", (*) => 0)
+				Hotkey("^!+F18", (*) => 0)
+				Module.Import("Startup")
+				Module.Import("AfterStartup")
+				Hotkey("^!+F19", (*) => 0)
 
 				#Module Other
-				F2::return
-				::bb::b
+				^!+F14::return
+				::kszqother::b
 				#InputLevel 7
-				Hotkey("F3", (*) => 0)
+				Hotkey("^!+F15", (*) => 0)
 
 				#Module __Main
-				F4::return
+				^!+F16::return
 				""");
-			File.WriteAllText(Path.Combine(root, "Reopen.ahk"), "#Module __Main\nF6::return\n::rr::Ran := 1\n");
+			// Both files declare in each module before setting it, so neither passes whatever the other left.
+			string Contributor(string name, string keys) => header + $"""
+				#Module __Main
+				{keys}F13::return
+				::kszq{name}text::[
+				#HotIf true
+				#InputLevel 9
+				#MaxThreadsPerHotkey 4
+				#MaxThreadsBuffer true
+				#UseHook
+				#SuspendExempt
+				#Hotstring X P9
+				{keys}F14::return
+				::kszq{name}code::return
+				#Module __Main:Owned
+				{keys}F15::return
+				#InputLevel 8
+				#MaxThreadsPerHotkey 6
+				#Module AHK
+				{keys}F16::return
+				#InputLevel 8
+				#MaxThreadsPerHotkey 6
+				#Module __Main
+				{keys}F17::return
+
+				""";
+			File.WriteAllText(Path.Combine(root, "first.ahk"), Contributor("first", "^!#")
+				+ "#Module __Main:Owned\nMakeOwned() => Hotkey(\"^!+F20\", (*) => 0)\n"
+				+ "#Module AHK\nMakeAhk() => Hotkey(\"^!+F21\", (*) => 0)\n");
+			File.WriteAllText(Path.Combine(root, "second.ahk"), Contributor("second", "^+#"));
+			File.WriteAllText(Path.Combine(root, "Reopen.ahk"), header + "#Module __Main\n^!+F22::return\n::kszqruntime::[\n");
+			File.WriteAllText(Path.Combine(root, "Startup.ahk"), header + "#Module __Main\n#Startup A_MaxThreadsBuffer := true\n^!+F23::return\n");
+			File.WriteAllText(Path.Combine(root, "AfterStartup.ahk"), header + "#Module __Main\n^!+F24::return\n");
 			var request = new ScriptCompileRequest { ScriptPath = main, CompilationName = "declaration-settings", Output = ScriptCompilationOutput.InMemory };
 			var compilation = new CompilerComponent().Compile(request);
 			Assert.That(compilation.CompiledGraph, Is.Not.Null, compilation.ErrorText);
@@ -562,25 +608,50 @@ public class DirectiveTests : TestRunner
 				_ = Script.TheScript.Units.AutoExecSection();
 			});
 
-			void Check(string name, long level, uint threads, bool buffer, bool hook, bool exempt)
+			void Check(string name, long level, uint threads, bool buffer, bool hook, bool exempt, bool condition = false)
 			{
 				var hotkey = s.HotkeyData.shk.Single(hotkey => hotkey.Name == name);
 				var variant = hotkey.firstVariant;
-				Assert.That((variant.inputLevel, variant.maxThreads, variant.maxThreadsBuffer, hotkey.keybdHookMandatory, variant.suspendExempt),
-					Is.EqualTo((level, threads, buffer, hook, exempt)), name);
+				Assert.That((variant.inputLevel, variant.maxThreads, variant.maxThreadsBuffer, hotkey.keybdHookMandatory, variant.suspendExempt, variant.hotCriterion != null),
+					Is.EqualTo((level, threads, buffer, hook, exempt, condition)), name);
 			}
-			Check("F1", 50, 3, true, true, true);
-			Check("F2", 0, 1, false, false, false);
-			Check("F3", 7, 1, false, true, false);
-			Check("F4", 50, 3, true, true, true);
-			// Hotkey applies its module's settings, but not #SuspendExempt, which only declarations take.
-			Check("F5", 50, 3, true, true, false);
-			Check("F6", 50, 3, true, true, true);
-			HotstringDefinition Hotstring(string text) => hsm.Hotstrings.ToArray().Single(hotstring => hotstring.str == text);
-			Assert.That((Hotstring("aa").inputLevel, Hotstring("aa").replacement), Is.EqualTo((50L, "a")));
-			Assert.That(Hotstring("bb").inputLevel, Is.Zero);
-			// The reopened section reads its hotstring as code, as __Main's #Hotstring X has it.
-			Assert.That((Hotstring("rr").inputLevel, Hotstring("rr").replacement), Is.EqualTo((50L, (string)null)));
+			Check("^!+F13", 50, 3, true, true, true, true);
+			Check("^!+F14", 0, 1, false, false, false);
+			Check("^!+F15", 7, 1, false, true, false);
+			Check("^!+F16", 50, 3, true, true, true, true);
+			// Hotkey applies the owning file's settings, but not #SuspendExempt and #HotIf, which only declarations take.
+			Check("^!+F17", 50, 3, true, true, false);
+			foreach (var keys in new[] { "^!#", "^+#" })
+			{
+				Check(keys + "F13", 0, 2, false, false, false);
+				Check(keys + "F14", 9, 4, true, true, true, true);
+				Check(keys + "F15", 0, 1, false, false, false);
+				Check(keys + "F16", 0, 1, false, false, false);
+				Check(keys + "F17", 9, 4, true, true, true, true);
+			}
+			// The main script owns __Main's nested modules and AHK, and sets nothing in either.
+			Check("^!+F20", 0, 1, false, false, false);
+			Check("^!+F21", 0, 1, false, false, false);
+			// Run-time changes act on calls and seed no file, while an import's #Startup does both.
+			Check("^!+F18", 50, 5, false, true, false);
+			Check("^!+F22", 0, 2, false, false, false);
+			Check("^!+F23", 0, 2, true, false, false);
+			Check("^!+F24", 0, 2, true, false, false);
+			Check("^!+F19", 50, 5, true, true, false);
+
+			void CheckHotstring(string text, long level, long priority, string replacement)
+			{
+				var hotstring = hsm.Hotstrings.ToArray().Single(hotstring => hotstring.str == text);
+				Assert.That((hotstring.inputLevel, hotstring.priority, hotstring.replacement), Is.EqualTo((level, priority, replacement)), text);
+			}
+			CheckHotstring("kszqmain", 50, 4, "a");
+			CheckHotstring("kszqother", 0, 0, "b");
+			foreach (var name in new[] { "first", "second" })
+			{
+				CheckHotstring($"kszq{name}text", 0, 4, "[");
+				CheckHotstring($"kszq{name}code", 9, 9, null);
+			}
+			CheckHotstring("kszqruntime", 0, 4, "[");
 		}
 		finally
 		{

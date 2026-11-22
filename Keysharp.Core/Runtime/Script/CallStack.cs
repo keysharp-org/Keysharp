@@ -299,14 +299,15 @@ namespace Keysharp.Runtime
 		/// </summary>
 		/// <param name="launching">Whether the script is starting, which always has a thread to spare. An import made later
 		/// without one raises an error rather than run the section in the importing thread.</param>
-		public static object RunModuleThread(Type module, Func<object> section, bool launching = true)
+		/// <param name="startup">Whether the section is a #Startup section.</param>
+		public static object RunModuleThread(Type module, Func<object> section, bool launching = true, bool startup = false)
 		{
 			var script = Script.TheScript;
 			var threads = script.Threads;
 			var importerInsideTry = threads.CurrentThread.insideTry;
 
 			if (!threads.TryPushThreadVariables(0, false, false, true, true, out var tv, ThreadKind.Auto))
-				return launching ? RunModule(module, section) : Errors.ErrorOccurred("Too many threads to start an imported module.");
+				return launching ? RunModule(module, section, startup) : Errors.ErrorOccurred("Too many threads to start an imported module.");
 
 			// An error a section raises reaches the code importing it, which a try there handles as for any call.
 			if (!launching)
@@ -314,7 +315,7 @@ namespace Keysharp.Runtime
 
 			try
 			{
-				return RunModule(module, section);
+				return RunModule(module, section, startup);
 			}
 			catch (Exception ex) when (tv.requestedExitCode != null && !script.hasExited
 				&& Keysharp.Internals.Flow.TryGetException<Keysharp.Builtins.Flow.UserRequestedExitException>(ex, out _))
@@ -327,12 +328,14 @@ namespace Keysharp.Runtime
 			}
 		}
 
-		/// <summary>Registers a module's declarations without inheriting or leaking a thread's hot criterion.</summary>
+		/// <summary>Registers a module's declarations without inheriting or leaking a thread's hot criterion or a file's defaults.</summary>
 		public static object RunModuleDeclarations(Type module, Func<object> section)
 		{
 			var thread = TheScript.Threads.CurrentThread;
 			var previousCriterion = thread.hotCriterion;
+			var previousDefaults = thread.fileDefaults;
 			thread.hotCriterion = null;
+			thread.fileDefaults = null;
 			try
 			{
 				return RunModule(module, section);
@@ -340,18 +343,23 @@ namespace Keysharp.Runtime
 			finally
 			{
 				thread.hotCriterion = previousCriterion;
+				thread.fileDefaults = previousDefaults;
 			}
 		}
 
 		/// <summary>Runs a module section in its own call stack frame and module context.</summary>
-		public static object RunModule(Type module, Func<object> section)
+		/// <param name="startup">Whether the section is a #Startup section, whose changes to declaration defaults seed every file's.</param>
+		public static object RunModule(Type module, Func<object> section, bool startup = false)
 		{
+			var thread = TheScript.Threads.CurrentThread;
+			var previousStartup = thread.runsStartup;
 			var stack = Current;
 			var depth = stack.Push(MethodPropertyHolder.GetOrAdd(section.Method));
 			var previous = stack.Module;
 			var previousCompatibility = Script.currentCompatibilityLevel;
 			stack.Module = ModuleData.GetOrCreate(module);
 			Script.currentCompatibilityLevel = stack.Module.CompatibilityLevel;
+			thread.runsStartup = startup;
 
 			try
 			{
@@ -366,6 +374,7 @@ namespace Keysharp.Runtime
 				stack.Pop(depth);
 				stack.Module = previous;
 				Script.currentCompatibilityLevel = previousCompatibility;
+				thread.runsStartup = previousStartup;
 			}
 		}
 

@@ -468,6 +468,8 @@ namespace Keysharp.Compilation.Syntax
 			public readonly HashSet<string> GlobalDeclarations = new(StringComparer.OrdinalIgnoreCase);   // named by a global declaration at any depth
 			public List<Stmt> Body = new();
 			public readonly List<DirectiveStmt> BodyDirectives = new();
+			// Each file other than the owning one with sections of the module, by the #Module that first opened it there.
+			public readonly Dictionary<ModuleGroup, DirectiveStmt> OtherFiles = new();
 			public readonly List<DeclStmt> GlobalDeclarationStatements = new();
 			// Top-level and control-flow imports bind in the module; callable/class imports retain their lexical scope.
 			public List<ImportDirective> ModuleBindings = new();
@@ -638,7 +640,6 @@ namespace Keysharp.Compilation.Syntax
 
 		private IReadOnlyDictionary<string, ClassDeclarationSyntax> BuildMultiModule(ProgramNode prog, string name)
 		{
-			_declarationContext = prog.DeclarationContext?.Fork();
 			AppendSourceOrder(prog);
 			_mainGroup = new ModuleGroup { Path = MainScriptPath };
 			_mainGroup.Root = new ModuleInfo { Name = "__Main", ClassName = "__Main", Group = _mainGroup, Dir = _includeDir, MainInclusion = AppendInclusions(prog) };
@@ -948,6 +949,10 @@ namespace Keysharp.Compilation.Syntax
 		{
 			// A definition anywhere in the body, nested in a block too, adds its registration through AddDhhr.
 			_dhhr.Clear();
+			// Declaration settings are a file's own. Only the main script's modules can be opened from another file and it is
+			// parsed first, so the owning file's declarations precede these calls and each other file's follow its call.
+			foreach (var opening in module.OtherFiles.Values)
+				AddDhhr(opening, CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.BeginFileDeclarations"));
 			var body = module.Body;
 			foreach (var s in body)
 			{

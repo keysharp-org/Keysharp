@@ -91,12 +91,13 @@ namespace Keysharp.Parsing.Syntax
 		// scriptFile is the parsed file's full path (when known): it stamps the top-level tokens so %A_LineFile% in an
 		// #include resolves to the real file (not just its directory) and diagnostics name the file. mainScriptPath is the
 		// compiled script's path, for %A_ScriptFullPath% and %A_ScriptName%; it is null when that script is source text,
-		// including for the module files such a script imports. includeFile is the file --include names.
+		// including for the module files such a script imports. includeFile is the file --include names. imported is whether
+		// the file is such a module file, in which __Main is another file's module.
 		public static (ProgramNode program, List<string> diagnostics) ParseWithDiagnostics(string source, string includeDir = null, string scriptFile = null, IEnumerable<string> defines = null, string mainScriptPath = null, string includeFile = null, string scriptDir = null,
-			ModuleDeclarationContext declarationContext = null, int firstSite = 1, bool captureHashInputs = false)
+			bool imported = false, int firstSite = 1, bool captureHashInputs = false)
 		{
 			var diags = new List<string>();
-			var parser = new Parser(includeDir, defines, mainScriptPath, declarationContext ?? new ModuleDeclarationContext(mainScriptPath ?? scriptFile));
+			var parser = new Parser(includeDir, defines, mainScriptPath, new ModuleDeclarationContext(imported));
 			// As in AutoHotkey, a file counts as included already while it is being parsed, so an #Include of it is skipped.
 			if (!string.IsNullOrWhiteSpace(scriptFile))
 				_ = parser._included.Add(System.IO.Path.GetFullPath(scriptFile));
@@ -115,14 +116,13 @@ namespace Keysharp.Parsing.Syntax
 				prog.ErrorStdOut = parser._errorStdOut;
 				prog.IncludedSources = parser._includedSources;
 				prog.IncludeParents = parser._includeParents;
-				prog.DeclarationContext = parser._declarationContext;
 				AssignSourceSites(prog, scriptFile, firstSite);
 				return (prog, diags);
 			}
 			catch (Keysharp.Builtins.ParseException ex)
 			{
 				diags.Add(ex.Message);
-				return (new ProgramNode(new List<Stmt>()) { ErrorStdOut = parser._errorStdOut, DeclarationContext = parser._declarationContext }, diags);
+				return (new ProgramNode(new List<Stmt>()) { ErrorStdOut = parser._errorStdOut }, diags);
 			}
 		}
 
@@ -1055,11 +1055,11 @@ namespace Keysharp.Parsing.Syntax
 		{
 			scriptDir ??= System.IO.Path.GetDirectoryName(_mainScriptPath) ?? _includeDir;
 			var moduleFile = sourceTokens.Count > 0 ? sourceTokens[0].File : null;
-			var declarationRoot = _declarationContext.GetRoot(moduleFile);
+			var declarationRoot = _declarationContext.Root;
 			var (rootBackCompat, rootBackCompatSet) = (true, false);
 			var knownModules = new HashSet<ModuleDeclarationKey>
 			{
-				declarationRoot, _declarationContext.Resolve(declarationRoot, ModuleNames.Main), _declarationContext.Resolve(declarationRoot, ModuleNames.Ahk)
+				declarationRoot, _declarationContext.Resolve(ModuleNames.Main), _declarationContext.Resolve(ModuleNames.Ahk)
 			};
 			var outp = new List<Token>(sourceTokens.Count);
 			var includeDepth = 0;
@@ -1229,7 +1229,7 @@ namespace Keysharp.Parsing.Syntax
 						continue;
 					}
 					// Only creating a module changes the mode, not reopening one.
-					if (_declarationContext.Follow(declarationRoot, src, i, emit, ref declarationModule, ref hotstringOptions)
+					if (_declarationContext.Follow(src, i, emit, ref declarationModule, ref hotstringOptions)
 						&& knownModules.Add(declarationModule))
 						backCompat = rootBackCompat;
 					if (emit)

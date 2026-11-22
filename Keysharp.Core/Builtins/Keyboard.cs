@@ -344,7 +344,6 @@ break_twice:;
 			var defaults = script.DeclarationDefaults;
 			var ht = script.HookThread;
 			var kbdMouseSender = ht.kbdMsSender;
-			var xOption = false;
 			// Any object is the callback, which AHK's Hotstring takes unchecked; anything else, a number too, is text.
 			string action = null;
 
@@ -387,9 +386,8 @@ break_twice:;
 			}
 			else if (replacementVal == null && onOffToggle == null && name.Length > 0 && name[0] != ':') //Check if only one param was passed. Equivalent to #Hotstring <name>.
 			{
-				HotstringDefinition.ParseOptions(name, ref defaults.Priority, ref defaults.KeyDelay, ref defaults.SendMode, ref defaults.CaseSensitive
-												 , ref defaults.ConformToCase, ref defaults.DoBackspace, ref defaults.OmitEndChar, ref defaults.SendRaw, ref defaults.EndCharRequired
-												 , ref defaults.DetectWhenInsideWord, ref defaults.DoReset, ref xOption, ref defaults.SuspendExempt, ref defaults.HotstringInputLevel);
+				if (defaults.SetHotstringOptions(name))
+					_ = script.StartupDefaults?.SetHotstringOptions(name);
 				return DefaultObject;
 			}
 

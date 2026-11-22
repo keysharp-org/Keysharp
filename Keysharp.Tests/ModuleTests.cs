@@ -861,43 +861,6 @@ public partial class ModuleTests : TestRunner
 		("Other.ahk", "LocalChild() => Module.Import(\"Child\")\nMainChild() => Module.Import(\"__Main:Child\")\n#Module Child\nValue() => \"other\"\n"),
 	]);
 
-	[TestCase("X"), TestCase("R"), TestCase("T"), Category("Module"), Category("Internal")]
-	public void RuntimeImportPreservesResetHotstringOptions(string option)
-	{
-		var root = TempRoot("import-hotstring-reset");
-		Directory.CreateDirectory(root);
-		try
-		{
-			const string directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
-			var main = Path.Combine(root, "main.ahk");
-			File.WriteAllText(main, directives + "#Hotstring " + option + "\n");
-			File.WriteAllText(Path.Combine(root, "Reset.ahk"), directives + "#Module __Main\n#Hotstring " + option + "0\n");
-			var body = option == "X" ? "::resetoptions::[\n" : "::resetoptions::{\nvalue := 1\n}\n";
-			File.WriteAllText(Path.Combine(root, "Next.ahk"), directives + "#Module __Main\n" + body);
-			var compiler = new CompilerComponent();
-			var application = compiler.Compile(new() { ScriptPath = main, Output = ScriptCompilationOutput.InMemory });
-			Assert.That(application.Success, Is.True, application.ErrorText);
-
-			CompiledUnitGraph Import(CompiledUnitGraph host, string name)
-			{
-				var imported = compiler.Compile(new()
-				{
-					IncludeDirectory = root,
-					Output = ScriptCompilationOutput.InMemory,
-					// As the runtime keeps it, the host enters the application's entry module.
-					Import = new() { ModuleName = name, Importer = main, ScriptPath = main,
-						Host = host with { Schedule = host.Schedule with { Entry = application.CompiledGraph.Schedule.Entry } } },
-				});
-				Assert.That(imported.Success, Is.True, imported.ErrorText);
-				return imported.CompiledGraph;
-			}
-
-			// Compiling without loading the graphs checks body parsing without installing hotstring hooks.
-			_ = Import(Import(application.CompiledGraph, "Reset"), "Next");
-		}
-		finally { Directory.Delete(root, true); }
-	}
-
 	[Test, Category("Module")]
 	public void ImportAtRunTime() => RunFiles(TempRoot("run-time-import"), "module_import_run_time",
 	[

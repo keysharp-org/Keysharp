@@ -28,11 +28,6 @@ public sealed record CompiledModuleInterface
 	/// has loaded: its code is a module of its own, whose declarations are added to the reopened module's names.
 	/// </summary>
 	public CompiledModuleAddress Extends { get; init; }
-	/// <summary>
-	/// The #Hotstring options the module's code ends with which decide how a hotstring body is read (X, R and T), as
-	/// option letters, or null for the defaults. A run-time import's sections reopening the module continue from them.
-	/// </summary>
-	public string HotstringOptions { get; init; }
 	public ImmutableArray<CompiledModuleName> Names { get; init; } = [];
 
 	/// <summary>The binding of <paramref name="name"/>, which an explicit named import may take.</summary>

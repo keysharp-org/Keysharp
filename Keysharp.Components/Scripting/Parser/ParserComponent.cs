@@ -26,8 +26,7 @@ public sealed class ParserComponent : IScriptSyntaxValidator, IScriptTokenizer
 	internal static List<Token> TokenizeSource(string source)
 	{
 		var context = new ModuleDeclarationContext();
-		var root = context.GetRoot(null);
-		var module = root;
+		var module = context.Root;
 		HotstringDeclarationOptions options = default;
 		var lexer = new Lexer(source);
 		var tokens = lexer.Tokenize();
@@ -40,7 +39,7 @@ public sealed class ParserComponent : IScriptSyntaxValidator, IScriptTokenizer
 				i--;   // the body's place now holds the first token lexed after it
 			}
 			else
-				_ = context.Follow(root, tokens, i, true, ref module, ref options);
+				_ = context.Follow(tokens, i, true, ref module, ref options);
 		}
 
 		return tokens;

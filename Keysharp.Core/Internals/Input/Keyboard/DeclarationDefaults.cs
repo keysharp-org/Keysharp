@@ -1,10 +1,11 @@
 namespace Keysharp.Internals.Input.Keyboard
 {
 	/// <summary>
-	/// What one module's hotkeys and hotstrings are created with. Its positional directives set these in source order as
-	/// its declarations register, and Hotkey, Hotstring and the A_ accessors read and change the calling module's at run
-	/// time, so one module's directives never reach another module's hotkeys. A module's declarations register once,
-	/// starting from these defaults; running them again would start from the settings the first run left.
+	/// What hotkeys and hotstrings are created with. A module has one, which the positional directives of the file that
+	/// owns it set in source order as its declarations register, and which Hotkey, Hotstring and the A_ accessors read and
+	/// change at run time. Another file's declarations in the module register with a copy of what the module's #Startup
+	/// sections changed, which that file's directives then set. The owning file's declarations register once; running them
+	/// again would start from the settings the first run left.
 	/// </summary>
 	internal sealed class DeclarationDefaults
 	{
@@ -31,5 +32,16 @@ namespace Keysharp.Internals.Input.Keyboard
 		internal bool MaxThreadsBuffer;
 		// #SuspendExempt, which applies to declarations alone, as AutoHotkey stops applying it once the script has loaded.
 		internal bool DeclarationSuspendExempt;
+
+		internal DeclarationDefaults Clone() => (DeclarationDefaults)MemberwiseClone();
+
+		/// <summary>Applies the options of #Hotstring or Hotstring(Options), or returns false for invalid ones.</summary>
+		internal bool SetHotstringOptions(ReadOnlySpan<char> options)
+		{
+			var execute = false; // X is no default: it decides how declared bodies are read.
+			return HotstringDefinition.ParseOptions(options, ref Priority, ref KeyDelay, ref SendMode, ref CaseSensitive, ref ConformToCase,
+				ref DoBackspace, ref OmitEndChar, ref SendRaw, ref EndCharRequired, ref DetectWhenInsideWord, ref DoReset, ref execute,
+				ref SuspendExempt, ref HotstringInputLevel);
+		}
 	}
 }
