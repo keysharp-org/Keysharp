@@ -411,7 +411,7 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(Path.Combine(malformed, "component.json"),
 				// Declares the parser's full capability set on purpose: anything else is rejected as an
 				// incomplete descriptor, and this fixture is meant to fail on its missing assembly instead.
-				"{\"schemaVersion\":1,\"contractVersion\":3,\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}");
+				$"{{\"schemaVersion\":1,\"build\":\"{ScriptingComponentRegistry.CoreBuild}\",\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}}");
 			ScriptingComponentRegistry.SetSearchRootsForTests(root);
 			Assert.That(ScriptingComponentRegistry.IsAvailable(ScriptingCapability.SyntaxValidation), Is.False);
 			Assert.That(ScriptingComponentRegistry.TryGetSyntaxValidator(out _, out failure), Is.False);
@@ -437,25 +437,45 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	[Test]
-	public void DescriptorVersion()
+	public void ComponentBuild()
 	{
-		var root = NewComponentRoot();
+		var staleRoot = NewComponentRoot();
+		var currentRoot = NewComponentRoot();
+		const string staleBuild = "0.0.0.1+00000000-0000-0000-0000-000000000000";
+		var currentBuild = ScriptingComponentRegistry.CoreBuild;
 
 		try
 		{
-			CopyComponentPayload(root, "parser");
-			var descriptorPath = Path.Combine(ComponentDirectory(root, "parser"), "component.json");
-			File.WriteAllText(descriptorPath, File.ReadAllText(descriptorPath)
-				.Replace("\"contractVersion\":3", "\"contractVersion\":4", StringComparison.Ordinal));
-			ScriptingComponentRegistry.SetSearchRootsForTests(root);
-			Assert.That(ScriptingComponentRegistry.IsAvailable(ScriptingCapability.SyntaxValidation), Is.False);
+			foreach (var id in new[] { ScriptingComponentIds.Parser, ScriptingComponentIds.Compiler })
+			{
+				CopyComponentPayload(staleRoot, id);
+				CopyComponentPayload(currentRoot, id);
+				var descriptorPath = Path.Combine(ComponentDirectory(staleRoot, id), "component.json");
+				var descriptor = File.ReadAllText(descriptorPath);
+				Assert.That(descriptor, Does.Contain($"\"build\":\"{currentBuild}\""), $"the {id} is stamped with this build");
+				File.WriteAllText(descriptorPath, descriptor.Replace(currentBuild, staleBuild, StringComparison.Ordinal));
+			}
+
+			ScriptingComponentRegistry.SetSearchRootsForTests(staleRoot);
 			Assert.That(ScriptingComponentRegistry.TryGetSyntaxValidator(out _, out var failure), Is.False);
-			Assert.That(failure, Does.Contain("No installed 'parser' scripting component"));
+			Assert.That(failure, Does.Contain(staleBuild).And.Contain(currentBuild));
+			Assert.That(ScriptingComponentRegistry.TryGetCompiler(out _, out failure), Is.False);
+			Assert.That(failure, Does.Contain(staleBuild).And.Contain(currentBuild));
+			Assert.That(ScriptingComponentRegistry.TryGetPayload(ScriptingComponentIds.Compiler, out _, out failure), Is.False);
+			Assert.That(failure, Does.Contain(staleBuild).And.Contain(currentBuild), "a component of another build is not deployed");
+
+			ScriptingComponentRegistry.SetSearchRootsForTests(staleRoot, currentRoot);
+			Assert.IsTrue(ScriptingComponentRegistry.TryGetSyntaxValidator(out _, out failure), failure);
+			Assert.IsTrue(ScriptingComponentRegistry.TryGetCompiler(out _, out failure), failure);
 		}
 		finally
 		{
 			try
-			{ Directory.Delete(root, true); }
+			{ Directory.Delete(staleRoot, true); }
+			catch { }
+
+			try
+			{ Directory.Delete(currentRoot, true); }
 			catch { }
 		}
 	}
@@ -473,7 +493,7 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(Path.Combine(broken, "component.json"),
 				// Declares the parser's full capability set on purpose: anything else is rejected as an
 				// incomplete descriptor, and this fixture is meant to fail on its missing assembly instead.
-				"{\"schemaVersion\":1,\"contractVersion\":3,\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}");
+				$"{{\"schemaVersion\":1,\"build\":\"{ScriptingComponentRegistry.CoreBuild}\",\"id\":\"parser\",\"version\":\"1.0.0\",\"assembly\":\"missing.dll\",\"type\":\"Missing.Parser\",\"capabilities\":[\"SyntaxValidation\",\"Tokenization\"],\"files\":[\"missing.dll\"]}}");
 			CopyComponentPayload(validRoot, "parser");
 			var canonical = ComponentDirectory(validRoot, "parser");
 			var ignored = ComponentDirectory(validRoot, "unrelated");

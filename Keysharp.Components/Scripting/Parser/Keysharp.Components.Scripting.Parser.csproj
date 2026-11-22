@@ -31,11 +31,10 @@
 		<DefineConstants Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(DefineConstants);LEGACY;WINDOWS</DefineConstants>
 	</PropertyGroup>
 	<ItemGroup>
-		<ProjectReference Include="..\Contracts\Keysharp.Components.Scripting.csproj" Private="false" />
 		<ProjectReference Include="..\..\..\Keysharp.Core\Keysharp.Core.csproj" Private="false" />
-		<None Update="component.json" CopyToOutputDirectory="Always" />
 		<_ComponentPayloadName Include="Keysharp.Components.Scripting.Parser.dll;Keysharp.Components.Scripting.Parser.deps.json;component.json" />
 	</ItemGroup>
+	<Import Project="..\ComponentDescriptor.targets" />
 	<Target Name="ValidateComponentPayload" AfterTargets="Build">
 		<Error Condition="!Exists('$(TargetDir)%(_ComponentPayloadName.Identity)')" Text="Parser component payload is missing %(_ComponentPayloadName.Identity)." />
 	</Target>

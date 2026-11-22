@@ -13,8 +13,8 @@ namespace Keysharp.Compilation.Syntax
 		private sealed record MemberBinding(string Owner, string Member, ModuleBindingKind Storage, ExportK Kind,
 			string Name, string Constant = null, ModuleInfo Module = null, Stmt Declaration = null,
 			System.Reflection.MemberInfo Builtin = null, bool Inline = false, bool Synthetic = false, ModuleSource ImportedModule = null,
-			MemberDeclarationSyntax InlineDeclaration = null, Keysharp.Components.Scripting.CompiledClass SealedClass = null, string SealedClassType = null,
-			Keysharp.Components.Scripting.CompiledCallable SealedCallable = null);
+			MemberDeclarationSyntax InlineDeclaration = null, CompiledClass SealedClass = null, string SealedClassType = null,
+			CompiledCallable SealedCallable = null);
 
 		private sealed record ModuleImport(ImportRef Bound, ImportDirective Directive);
 		private ModuleInfo _boundModule;

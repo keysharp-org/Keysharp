@@ -6,7 +6,6 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Text;
-using Keysharp.Components.Scripting;
 
 namespace Keysharp.Compilation;
 

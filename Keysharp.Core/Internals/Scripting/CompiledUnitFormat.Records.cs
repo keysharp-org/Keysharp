@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 
-namespace Keysharp.Components.Scripting;
+namespace Keysharp.Internals.Scripting;
 
 // Each record is written field by field in declaration order. A reference may be null and a list null or empty, as the
 // records allow, so a reader hands validation exactly what was written. A field added to a record needs a line in

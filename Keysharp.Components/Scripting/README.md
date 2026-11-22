@@ -5,7 +5,7 @@ Keysharp treats source processing as two optional, first-party deployment units:
 - `parser` contains the lexer, parser, internal AST, and Roslyn-free syntax validation.
 - `compiler` contains lowering and Roslyn compilation. It depends on the parser assembly internally, but does not advertise syntax validation; a host which asks to validate syntax must have the dedicated `parser` unit.
 
-`Keysharp.Core` references only the small `Keysharp.Components.Scripting` contract assembly. A compiled script which does not process source therefore needs neither implementation unit nor Roslyn.
+`Keysharp.Core` references neither unit and declares what it exchanges with them: the component interfaces, in the `Keysharp.Components.Scripting` namespace, and the compiled-unit graph, in `Keysharp.Internals.Scripting`. A compiled script which does not process source therefore needs neither implementation unit nor Roslyn.
 
 ## Application configuration boundary
 
@@ -20,12 +20,14 @@ Standalone directives select compiler or execution policy: front-end behavior, l
 The IDs are fixed. This boundary supports optional first-party packaging and capability discovery; it is not a general third-party provider-selection API. Each `component.json` declares:
 
 - `schemaVersion`: the descriptor format version;
-- `contractVersion`: the host/component API version;
+- `build`: the `Keysharp.Core` build the unit was built with, as version and MVID;
 - `id`: `parser` or `compiler`;
 - the implementation assembly and type;
 - the exact capability and payload files.
 
-The registry rejects unknown IDs, capabilities, schema versions, and contract versions. `ComponentAvailable` means the matching unit was found, validated, and loaded successfully. Search roots may contain another copy of the same unit, so a broken earlier copy falls through to a valid later one.
+The units use Core internals, so each works only with the Core it was built with. The build writes `build` into the copy of `component.json` that it deploys, in place of the source file's `{core-build}`, and the registry skips a unit of another build; when no other copy loads, the failure names both builds. Rebuilding Core alone therefore needs the units rebuilt too.
+
+The registry rejects unknown IDs, capabilities, and schema versions. `ComponentAvailable` means the matching unit was found, validated, and loaded successfully. Search roots may contain another copy of the same unit, so a broken earlier copy falls through to a valid later one.
 
 ## Deployment
 
@@ -35,4 +37,4 @@ Compiler requirements are recorded while lowering statically visible `RunScript`
 
 When daemon use is enabled, `RunScript` and `CompileScript` first try an existing compatible daemon from a matching Keysharp installation, avoiding loading the compiler into the calling process. They never start a daemon and fall back to local compilation when none is available. Discovery requires the matching launcher and compiler payload beside the runtime; isolated compiled hosts use their local compiler. `KEYSHARP_DAEMON` uses the launcher's policy: enabled by default in release builds and disabled in debug builds. `RunScript` also falls back locally when packages need restoring; `CompileScript` never restores packages. `ValidateScript` always uses the parser in the calling process.
 
-The custom load context shares only assemblies whose type identity crosses the boundary: Core, the scripting and package contracts, and Semver. Other dependencies resolve relative to the unit, avoiding broad host-version substitution.
+The custom load context shares only assemblies whose type identity crosses the boundary: Core, the package contract, and Semver. Other dependencies resolve relative to the unit, avoiding broad host-version substitution.

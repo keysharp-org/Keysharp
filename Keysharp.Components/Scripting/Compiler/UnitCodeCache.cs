@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Keysharp.Components.Scripting;
 using Keysharp.Internals.Scripting;
 
 namespace Keysharp.Compilation;

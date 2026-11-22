@@ -50,6 +50,11 @@ public class KeyviewCompilationTests
 		// Keyview runs the runtime graph; packaging an artifact would only be unwrapped again.
 		public byte[] AssemblyBytes => throw new NotSupportedException();
 		public CompiledUnitGraph CompiledGraph => null;
+		public ScriptSupportFile[] SupportFiles => [];
+		public ScriptProjectFile[] ProjectFiles => [];
+		public UnitReuseReport UnitReuseReport => null;
+		public bool ErrorStdOut => false;
+		public bool PackageRestoreNeeded => false;
 		public void WriteRuntimeGraph(Stream stream) => stream.WriteByte(7);
 		public string GeneratedCode => code;
 		public string CompiledCode { get { ++FullReads; return "// Exact code" + Environment.NewLine + code; } }

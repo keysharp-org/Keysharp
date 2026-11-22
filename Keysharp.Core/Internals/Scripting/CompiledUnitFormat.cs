@@ -2,8 +2,7 @@ using System.Buffers.Binary;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
-// The carrier and its checks live with the runtime that reads untrusted graphs; the contracts keep only the records.
-namespace Keysharp.Components.Scripting;
+namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// The graph carrier shared by daemon transport, compiled artifacts and the runtime loader. Its writers and readers are

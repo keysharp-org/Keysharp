@@ -1,7 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-
 namespace Keysharp.Components.Scripting;
 
 public static class ScriptingComponentIds
@@ -281,9 +277,9 @@ public interface IScriptCompilationResult
 	bool Success { get; }
 	byte[] AssemblyBytes { get; }
 	/// <summary>The support files the caller deploys beside this output.</summary>
-	ScriptSupportFile[] SupportFiles => Array.Empty<ScriptSupportFile>();
+	ScriptSupportFile[] SupportFiles { get; }
 	/// <summary>The files of a successful <see cref="ScriptCompilationOutput.CSharpProject"/> request; otherwise empty.</summary>
-	ScriptProjectFile[] ProjectFiles => Array.Empty<ScriptProjectFile>();
+	ScriptProjectFile[] ProjectFiles { get; }
 	/// <summary>The reusable code and this request's source metadata, or null when compilation failed.</summary>
 	CompiledUnitGraph CompiledGraph { get; }
 	/// <summary>Writes this request's graph for execution. Export interfaces remain in its canonical artifact, except for an
@@ -295,9 +291,8 @@ public interface IScriptCompilationResult
 	/// compile.</summary>
 	string GeneratedCode { get; }
 
-	/// <summary>The C# exactly as it is compiled, location stamps included, or null when compilation failed. The default
-	/// keeps older compiler components binary-compatible with this additive contract member.</summary>
-	string CompiledCode => null;
+	/// <summary>The C# exactly as it is compiled, location stamps included, or null when compilation failed.</summary>
+	string CompiledCode { get; }
 
 	string ErrorText { get; }
 	string WarningText { get; }
@@ -307,20 +302,18 @@ public interface IScriptCompilationResult
 	/// <summary>
 	/// True when a source-level <c>#ErrorStdOut</c> requests that a
 	/// compilation failure be written to stderr. This hint is available before a successful parse or lowering.
-	/// The default keeps older compiler components binary-compatible with this additive contract member.
 	/// </summary>
-	bool ErrorStdOut => false;
+	bool ErrorStdOut { get; }
 
 	/// <summary>
 	/// True when a required <c>#Package</c> failed to resolve in a compilation whose request did not allow a package
-	/// restore, so one allowed to restore may succeed. The default keeps older compiler components binary-compatible
-	/// with this additive contract member.
+	/// restore, so one allowed to restore may succeed.
 	/// </summary>
-	bool PackageRestoreNeeded => false;
+	bool PackageRestoreNeeded { get; }
 
 	/// <summary>Which canonical unit images the compile emitted or reused and which instances bind them, when the
 	/// request set <see cref="ScriptCompileRequest.ReportUnitReuse"/> and compilation succeeded; otherwise null.</summary>
-	UnitReuseReport UnitReuseReport => null;
+	UnitReuseReport UnitReuseReport { get; }
 
 	/// <summary>
 	/// True when the script's `#App` block sets `ConsoleApp: true`, asking for a console (CUI) executable

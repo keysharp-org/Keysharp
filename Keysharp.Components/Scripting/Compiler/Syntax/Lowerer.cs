@@ -483,7 +483,7 @@ namespace Keysharp.Compilation.Syntax
 			public Dictionary<string, MemberBinding> Bindings = new(StringComparer.OrdinalIgnoreCase);
 			public HashSet<string> ExportNames = new(StringComparer.OrdinalIgnoreCase);
 			// The compiled interface of a module imported from a .cks artifact, which is bound but never lowered.
-			public Keysharp.Components.Scripting.CompiledModuleInterface Sealed;
+			public CompiledModuleInterface Sealed;
 			// The compiled module whose reopened sections this module holds, which it adds its declarations to.
 			public ModuleInfo Extends;
 		}
@@ -873,8 +873,8 @@ namespace Keysharp.Compilation.Syntax
 		// declarations, or a built-in member (a Type for a class or a built-in module, typeof(Ahk) for the AHK module).
 		// Type is the C# type of a class. A compiled module's function or class carries its shape from the module's interface.
 		private sealed record NameTarget(ModuleInfo Module = null, Stmt Decl = null, System.Reflection.MemberInfo Builtin = null, string Type = null,
-			MemberDeclarationSyntax InlineDeclaration = null, Keysharp.Components.Scripting.CompiledClass SealedClass = null,
-			Keysharp.Components.Scripting.CompiledCallable SealedCallable = null);
+			MemberDeclarationSyntax InlineDeclaration = null, CompiledClass SealedClass = null,
+			CompiledCallable SealedCallable = null);
 
 		private static NameTarget BuiltinTarget(System.Reflection.MemberInfo member) => member == null ? null
 			: new(Builtin: member, Type: member is Type type && !Script.IsModule(type) ? type.FullName.Replace('+', '.') : null);

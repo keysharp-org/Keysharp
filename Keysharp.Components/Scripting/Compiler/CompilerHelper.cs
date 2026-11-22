@@ -14,7 +14,6 @@ namespace Keysharp.Compilation
 		public static readonly string[] requiredManagedDependencies = new[]
 		{
 			"Keysharp.Core.dll",
-			"Keysharp.Components.Scripting.dll",
 			"Keysharp.Components.Packages.dll",
 			"Keysharp.Components.Input.dll",
 			"PCRE.NET.dll",
@@ -236,8 +235,10 @@ namespace Keysharp.Compilation
 
 			foreach (var name in (components ?? []).Distinct(StringComparer.OrdinalIgnoreCase))
 			{
-				if (!ScriptingComponentRegistry.TryGetPayload(name, out var component))
-					throw new InvalidOperationException($"Required scripting component '{name}' was not found at '{ScriptingComponentRegistry.DescriptorRelativePath(name)}'.");
+				if (!ScriptingComponentRegistry.TryGetPayload(name, out var component, out var failure))
+					throw new InvalidOperationException(failure != null
+						? $"Required scripting component '{name}' could not be loaded: {failure}."
+						: $"Required scripting component '{name}' was not found at '{ScriptingComponentRegistry.DescriptorRelativePath(name)}'.");
 
 				foreach (var file in PayloadFiles(component.Root, component.Files, ScriptingComponentRegistry.RelativeDirectory(component.Id)))
 					yield return file;

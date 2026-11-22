@@ -1,9 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text.Json;
-
-namespace Keysharp.Components.Scripting;
+namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// The opt-in record of one compile request's unit graph: which canonical images it emitted or reused, and which

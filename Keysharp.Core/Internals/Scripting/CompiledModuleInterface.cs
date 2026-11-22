@@ -1,10 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.Linq;
 using System.Text.Json.Serialization;
 
-namespace Keysharp.Components.Scripting;
+namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// Where a logical module lives: unit slot -1 for the describing unit, otherwise one of its dependency slots, a

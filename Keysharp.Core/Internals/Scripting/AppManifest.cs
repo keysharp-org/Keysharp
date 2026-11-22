@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Keysharp.Components.Scripting;
 
 namespace Keysharp.Internals.Scripting
 {

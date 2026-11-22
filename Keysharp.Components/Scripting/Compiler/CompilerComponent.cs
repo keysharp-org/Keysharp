@@ -1,4 +1,3 @@
-using Keysharp.Components.Scripting;
 using Keysharp.Internals.Scripting;
 using Keysharp.Compilation;
 

@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
-using Keysharp.Components.Scripting;
 using Keysharp.Parsing.Syntax;
 
 namespace Keysharp.Compilation.Syntax

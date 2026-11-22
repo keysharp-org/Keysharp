@@ -16,7 +16,7 @@ internal static class ModulePaths
 	/// <paramref name="scriptDirectory"/>, and is left out without it. The script's own file, and every file of an
 	/// executable, records no path and is left out too.
 	/// </summary>
-	internal static IEnumerable<(int Group, string File)> GroupFiles(Keysharp.Components.Scripting.SourceMetadata source, string scriptDirectory)
+	internal static IEnumerable<(int Group, string File)> GroupFiles(SourceMetadata source, string scriptDirectory)
 	{
 		for (var group = 0; group < source.GroupFiles.Length; group++)
 			if (source.Files[source.GroupFiles[group]].LineFile is { Length: > 0 } lineFile && (scriptDirectory != null || Path.IsPathRooted(lineFile)))

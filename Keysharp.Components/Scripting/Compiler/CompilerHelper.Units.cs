@@ -1,4 +1,3 @@
-using Keysharp.Components.Scripting;
 using Keysharp.Compilation.Syntax;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -240,7 +239,7 @@ public partial class CompilerHelper
 			using (var key = new UnitKeyWriter())
 			{
 				key.Add(CompiledUnitFormat.Version.ToString(CultureInfo.InvariantCulture));
-				// The contracts fix the identity policy and the carriers.
+				// Core fixes the identity policy and the carriers.
 				key.Add(typeof(CompiledUnitIdentity).Module.ModuleVersionId.ToString());
 				key.Add(typeof(CompilerHelper).Module.ModuleVersionId.ToString());
 				key.Add(typeof(CSharpCompilation).Module.ModuleVersionId.ToString());

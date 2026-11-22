@@ -113,7 +113,7 @@ public static class CompiledUnitLoader
 	}
 
 	private static readonly (string Name, Assembly Assembly)[] sharedAnchors =
-		[Anchor(typeof(Script).Assembly), Anchor(typeof(CompiledUnitGraph).Assembly), Anchor(typeof(object).Assembly)];
+		[Anchor(typeof(Script).Assembly), Anchor(typeof(object).Assembly)];
 
 	private static (string Name, Assembly Assembly) Anchor(Assembly assembly) => (assembly.GetName().Name, assembly);
 

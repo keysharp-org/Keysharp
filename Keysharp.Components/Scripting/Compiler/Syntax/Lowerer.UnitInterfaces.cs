@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
-using Keysharp.Components.Scripting;
 using Keysharp.Parsing.Syntax;
 using Keysharp.Runtime;
 using Microsoft.CodeAnalysis;

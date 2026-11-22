@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Keysharp.Components.Scripting;
 
 namespace Keysharp.Compilation
 {

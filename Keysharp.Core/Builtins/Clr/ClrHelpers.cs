@@ -235,7 +235,7 @@ namespace Keysharp.Builtins
 		}
 
 		private static bool IsUnitAssembly(Assembly assembly) =>
-			Keysharp.Components.Scripting.CompiledUnitIdentity.IsUnitName(assembly.GetName().Name);
+			CompiledUnitIdentity.IsUnitName(assembly.GetName().Name);
 
 		private static Assembly[] ResolutionAssemblies(IEnumerable<Assembly> preferred)
 		{
@@ -296,7 +296,7 @@ namespace Keysharp.Builtins
 				var matches = preferred.Where(assembly => string.Equals(assembly.FullName, name.FullName, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
 				if (matches.Length == 1 || matches.Length > 1 && preferOwner && matches[0] == preferred[0]) return matches[0];
 				if (matches.Length > 1) { ambiguous = true; return null; }
-				if (Keysharp.Components.Scripting.CompiledUnitIdentity.IsUnitName(name.Name))
+				if (CompiledUnitIdentity.IsUnitName(name.Name))
 				{
 					if (preferred.Length == 0) return null;
 					return AssemblyLoadContext.GetLoadContext(preferred[0]).LoadFromAssemblyName(name);

@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
-using Keysharp.Components.Scripting;
 
 namespace Keysharp.Internals.Scripting
 {

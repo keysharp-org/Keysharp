@@ -1,4 +1,3 @@
-using Keysharp.Components.Scripting;
 using Keysharp.Parsing.Lexing;
 using Keysharp.Parsing.Syntax;
 

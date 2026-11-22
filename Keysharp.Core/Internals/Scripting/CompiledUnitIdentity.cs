@@ -1,8 +1,4 @@
-using System;
-using System.Collections.Immutable;
-using System.Reflection;
-
-namespace Keysharp.Components.Scripting;
+namespace Keysharp.Internals.Scripting;
 
 /// <summary>The immutable definition and dependency-slot identities of compiled units. Public signing supplies identity, not trust.</summary>
 public static class CompiledUnitIdentity

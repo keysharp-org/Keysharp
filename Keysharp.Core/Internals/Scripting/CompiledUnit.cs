@@ -1,11 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.IO;
-using System.Linq;
 using System.Text.Json.Serialization;
 
-namespace Keysharp.Components.Scripting;
+namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// One canonical compiled unit: an immutable code image and the descriptor that binds it. Equal content has one
