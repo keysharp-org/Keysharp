@@ -430,10 +430,10 @@ namespace Keysharp.Compilation
 
 		private static string RuntimeDependencyDirectory(string currentDir)
 		{
-			var ksCoreDir = Path.GetDirectoryName(Keysharp.Builtins.Ks.A_KsCorePath);
+			var ksCoreDir = Keysharp.Internals.Os.DeploymentPaths.RuntimeDirectory;
 
 #if OSX
-			// In macOS .app bundles, A_KsCorePath may not resolve to the runtime folder.
+			// In macOS .app bundles, Keysharp.Core's folder may not be the runtime folder.
 			// Probe common bundle/runtime paths for managed dependency files.
 			if (string.IsNullOrWhiteSpace(ksCoreDir) || !Directory.Exists(ksCoreDir))
 			{
@@ -457,6 +457,24 @@ namespace Keysharp.Compilation
 			}
 #endif
 			return ksCoreDir;
+		}
+
+		private static bool HasDeploymentAssembly(string path) =>
+			Keysharp.Internals.Os.DeploymentPaths.Exists(path) || Keysharp.Internals.Os.DeploymentPaths.BundledAssembly(path) != null;
+
+		/// <summary>
+		/// A reference to the deployment's assembly at <paramref name="path"/>: its file, or in a single-file executable the copy
+		/// it carries, or the metadata of the one its .NET host served from the executable, which has no file to map.
+		/// </summary>
+		private static unsafe MetadataReference DeploymentReference(string path)
+		{
+			if (Keysharp.Internals.Os.DeploymentPaths.BundledAssembly(path) is { } bundled
+				&& System.Reflection.Metadata.AssemblyExtensions.TryGetRawMetadata(bundled, out var blob, out var length))
+				return AssemblyMetadata.Create(ModuleMetadata.CreateFromMetadata((nint)blob, length)).GetReference(filePath: path);
+			if (!Keysharp.Internals.Os.DeploymentPaths.IsCarried(path))
+				return MetadataReference.CreateFromFile(path);
+			using var stream = Keysharp.Internals.Os.DeploymentPaths.OpenRead(path);
+			return MetadataReference.CreateFromStream(stream, filePath: path);
 		}
 
 		internal static IReadOnlyList<MetadataReference> CompilationReferences(string currentDir, bool hasInlineTrees, PackageManifest packages = null)
@@ -488,14 +506,14 @@ namespace Keysharp.Compilation
 			// for only those dependencies which types an user script can have contact with. Loading
 			// metadata for unnecessary deps like Microsoft.CodeAnalysis leads to slowdowns because of huge file sizes.
 			// ksCoreDir is the build output folder under a debugger, and the install folder in an installation.
-			if (string.IsNullOrWhiteSpace(ksCoreDir) || !requiredManagedDependencies.All(dep => File.Exists(Path.Combine(ksCoreDir, dep))))
+			if (string.IsNullOrWhiteSpace(ksCoreDir) || !requiredManagedDependencies.All(dep => HasDeploymentAssembly(Path.Combine(ksCoreDir, dep))))
 				throw new InvalidOperationException($"The Keysharp runtime assemblies a script is compiled against were not found in '{ksCoreDir}'.");
 
 			var deps = curatedKsDeps;
 
 			if (deps == null || !string.Equals(deps.Dir, ksCoreDir, StringComparison.OrdinalIgnoreCase))
 				curatedKsDeps = deps = new(ksCoreDir, [.. requiredManagedDependencies.Select(dep =>
-					(MetadataReference)MetadataReference.CreateFromFile(Path.Combine(ksCoreDir, dep)))]);
+					DeploymentReference(Path.Combine(ksCoreDir, dep)))]);
 
 			references.AddRange(deps.Refs);
 
@@ -509,7 +527,7 @@ namespace Keysharp.Compilation
 			{
 				foreach (var path in packages.Packages.SelectMany(p => p.Compile.Count != 0 ? p.Compile : p.Managed).Select(a => a.Source))
 					if (ByFileName().Add(Path.GetFileName(path)))
-						try { references.Add(MetadataReference.CreateFromFile(path)); }
+						try { references.Add(DeploymentReference(path)); }
 						catch { }   // an unreadable asset is the resolver's problem to report, not a reason to fail here
 			}
 

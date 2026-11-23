@@ -776,7 +776,7 @@ namespace Keysharp.Builtins
 					SourceText = isFile ? null : script,
 					ScriptPath = isFile ? script : null,
 					CompilationName = nameVal,
-					RuntimeDirectory = Path.GetDirectoryName(typeof(Script).Assembly.Location),
+					RuntimeDirectory = Keysharp.Internals.Os.DeploymentPaths.RuntimeDirectory,
 					Defines = defineNames ?? [],
 					IncludeFile = includeFile,
 					Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
@@ -947,7 +947,7 @@ namespace Keysharp.Builtins
 				SourceText = isFile ? null : source,
 				ScriptPath = isFile ? source : null,
 				CompilationName = isFile ? Path.GetFileNameWithoutExtension(source) : "CompileScript",
-				RuntimeDirectory = Path.GetDirectoryName(typeof(Script).Assembly.Location),
+				RuntimeDirectory = Keysharp.Internals.Os.DeploymentPaths.RuntimeDirectory,
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
 				AllowPackageRestore = false,
 			}, mayStartDaemon: false);

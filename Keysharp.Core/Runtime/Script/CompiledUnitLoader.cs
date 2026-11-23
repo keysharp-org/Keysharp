@@ -764,13 +764,14 @@ public sealed class ScriptUnits
 		using var stream = ArtifactOwner?.GetManifestResourceStream(CompiledUnitFormat.ResourceName);
 		if (stream == null) return null;
 		var graph = CompiledUnitFormat.Read(stream);
-		// The program's own unit is the file it runs from, which an import's code may be compiled against.
+		// The program's own unit is the file it runs from, which an import's code may be compiled against. A single-file
+		// executable carries a copy of it, as the .NET host serves the program itself only to be loaded.
 		if (graph.Units.Any(unit => unit.IsCarrier))
 		{
-			var file = !string.IsNullOrEmpty(ArtifactOwner.Location) ? ArtifactOwner.Location : ScriptExecutionState.SourcePath;
-			if (string.IsNullOrEmpty(file) || !File.Exists(file))
+			var file = Keysharp.Internals.Os.DeploymentPaths.PathOf(ArtifactOwner) ?? ScriptExecutionState.SourcePath;
+			if (string.IsNullOrEmpty(file) || !Keysharp.Internals.Os.DeploymentPaths.Exists(file))
 				return null;
-			var image = File.ReadAllBytes(file);
+			var image = Keysharp.Internals.Os.DeploymentPaths.ReadAllBytes(file);
 			graph = graph with { Units = [.. graph.Units.Select(unit => unit.IsCarrier ? unit with { CodeImage = image } : unit)] };
 		}
 		using var packageStream = OpenApplicationResource(PackageManifest.ResourceName);
@@ -857,9 +858,6 @@ public sealed class ScriptUnits
 	/// </summary>
 	internal int Run(string[] args)
 	{
-		// Before a script exists, so error reporting also reads --errorstdout from the process's arguments.
-		if (ExecutableExtraction.Refusal() is { } refusal)
-			return Runner.Message(refusal, true, application.ErrorStdOut);
 		var script = new Script(EntryProgram);
 		try
 		{

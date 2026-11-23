@@ -1,3 +1,5 @@
+using Keysharp.Internals.Os;
+
 [assembly: InternalsVisibleTo("Keysharp.Tests")]
 
 namespace Keysharp.Main;
@@ -148,16 +150,28 @@ public static class Program
 			staging = Directory.CreateDirectory(Path.Combine(outputDir, ".keysharp-exe-" + Guid.NewGuid().ToString("N"))).FullName;
 			var dll = Path.Combine(staging, name + ".dll");
 			File.WriteAllBytes(dll, bytes);
+
+			if (CompiledScriptDeployment.Verify(() => compilation.SupportFiles, out var support) is { } supportError)
+				return Runner.ReportArtifactFailure(r, scriptPath, supportError);
+
+			// Keysharp's components and providers and the package assemblies are carried in the payload, with a copy of the
+			// program that a run-time import compiles against. Native libraries stay files of the executable, which the host
+			// extracts, and the packages' ones are listed in the dependency manifest so that the host says where.
+			var carried = support.Where(file => DeploymentPaths.IsPayloadFile(file.RelativePath, file.Source)).ToHashSet();
+			var payload = Path.Combine(staging, DeploymentPaths.PayloadName + ".dll");
+			DeploymentPaths.WritePayload(payload, carried.Append(new(dll, name + ".dll")));
+			var packageNatives = support.Where(file => !carried.Contains(file)
+				&& file.RelativePath.Replace('\\', '/').StartsWith(PackageManifest.DeployedRoot + "/", StringComparison.OrdinalIgnoreCase));
 			var dependencies = Path.Combine(staging, name + ".deps.json");
-			File.WriteAllText(dependencies, ApplicationDependencies(
-				File.ReadAllText(Path.Combine(AppContext.BaseDirectory, launcher + ".deps.json")), launcher, name));
+			File.WriteAllText(dependencies, ApplicationDependencies(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, launcher + ".deps.json")),
+				launcher, name, packageNatives.Select(file => file.RelativePath.Replace('\\', '/'))));
 
 			// Checked with the support files, so a script named after a file Keysharp needs, such as Semver, is reported as
 			// that clash.
 			ScriptSupportFile[] application = [new(dll, name + ".dll"), new(runtimeConfig, name + ".runtimeconfig.json"),
-				new(dependencies, name + ".deps.json")];
+				new(dependencies, name + ".deps.json"), new(payload, DeploymentPaths.PayloadName + ".dll")];
 
-			if (CompiledScriptDeployment.Verify(() => application.Concat(compilation.SupportFiles), out var files) is { } deploymentError)
+			if (CompiledScriptDeployment.Verify(() => application.Concat(support.Where(file => !carried.Contains(file))), out var files) is { } deploymentError)
 				return Runner.ReportArtifactFailure(r, scriptPath, deploymentError);
 
 			var host = Path.Combine(staging, "apphost");
@@ -202,16 +216,28 @@ public static class Program
 	}
 
 	// The launcher's dependencies with the script's assembly in the launcher's place. The host refuses to start when a
-	// listed file is missing and it checks for them, as it does with a shared store.
-	private static string ApplicationDependencies(string dependencies, string launcher, string name)
+	// listed file is missing and it checks for them, as it does with a shared store. The packages' native libraries are listed
+	// as a package's, whose assets the host finds by their path, so that it adds each one's folder to the native search
+	// directories, where Keysharp finds what the host extracted.
+	private static string ApplicationDependencies(string dependencies, string launcher, string name, IEnumerable<string> natives)
 	{
+		const string nativeLibrary = "Keysharp.PackageNatives/1.0.0";
 		var manifest = System.Text.Json.Nodes.JsonNode.Parse(dependencies);
+		var native = new System.Text.Json.Nodes.JsonObject();
+		foreach (var path in natives)
+			native[path] = new System.Text.Json.Nodes.JsonObject { ["rid"] = RuntimeInformation.RuntimeIdentifier, ["assetType"] = "native" };
 
 		foreach (var target in manifest["targets"].AsObject())
+		{
 			foreach (var library in target.Value.AsObject())
 				if (library.Key.StartsWith(launcher + "/", StringComparison.Ordinal))
 					library.Value["runtime"] = new System.Text.Json.Nodes.JsonObject { [name + ".dll"] = new System.Text.Json.Nodes.JsonObject() };
+			if (native.Count != 0)
+				target.Value[nativeLibrary] = new System.Text.Json.Nodes.JsonObject { ["runtimeTargets"] = native.DeepClone() };
+		}
 
+		if (native.Count != 0)
+			manifest["libraries"][nativeLibrary] = new System.Text.Json.Nodes.JsonObject { ["type"] = "package", ["serviceable"] = false, ["sha512"] = "" };
 		return manifest.ToJsonString();
 	}
 

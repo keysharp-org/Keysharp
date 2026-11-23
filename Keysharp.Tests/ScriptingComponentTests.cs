@@ -1090,6 +1090,60 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	/// <summary>
+	/// An executable runs Keysharp's managed code, its components and its own program from inside itself, as .NET's single-file
+	/// mode does: compiling, running a child script, importing a module at run time and installing an embedded file all work,
+	/// and the .NET host extracts nothing but native libraries. A_KsCorePath names where the executable carries Keysharp.Core,
+	/// which Keysharp's own icon functions read though no file is there.
+	/// </summary>
+	[Test, NonParallelizable]
+	public void ExecutableRunsFromItself()
+	{
+		var root = Directory.CreateTempSubdirectory("ks-component-itself-").FullName;
+
+		try
+		{
+			var script = Path.Combine(root, "itself.ks");
+			File.WriteAllText(Path.Combine(root, "data.txt"), "installed");
+			File.WriteAllText(script, "#App { ConsoleApp: true, Files: [\"data.txt\"] }\n#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n"
+				+ "#Import \"Ks\" { A_KsCorePath, CompileScript, RunScript }\n"
+				+ "out := A_IsCompiled\n"
+				+ "SplitPath(A_KsCorePath, &coreName, &coreDir)\n"
+				+ "out .= '|' (coreDir = A_ScriptDir && coreName = 'Keysharp.Core.dll')\n"
+				// Headless, as the run below is, Linux and macOS load no icon at all.
+				+ (OperatingSystem.IsWindows() ? "TraySetIcon(A_KsCorePath, \"Keysharp_s.ico\")\nout .= (A_IconFile = A_KsCorePath)\n" : "out .= 1\n")
+				+ "out .= '|' FileExist(A_KsCorePath) '|' CompileScript('x := 1').IsValid\n"
+				+ "child := RunScript(\"#NoTrayIcon`n#ErrorStdOut`n#Warn StdOut`n#Warn All, StdOut`nFileAppend 'child', '*'`nExitApp 3\", false)\n"
+				+ "out .= '|' child.ExitCode child.StdOut.Read() '|' Module.Import('mod').F()\n"
+				+ "FileInstall('data.txt', A_ScriptDir '/got.txt', 1)\n"
+				+ "FileAppend(out '|' FileRead(A_ScriptDir '/got.txt'), '*')\nExitApp()\n");
+			var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+			File.WriteAllText(Path.Combine(output, "mod.ks"), "#Warn StdOut\nF() => 42\n");
+			var executable = Path.Combine(output, OperatingSystem.IsWindows() ? "itself.exe" : "itself");
+			var built = RunLauncher(["--errorstdout", "--compile:exe", "--dest", executable, script]);
+			Assert.That(built.ExitCode, Is.Zero, built.StdErr);
+
+			var extraction = Path.Combine(root, "extracted");
+			var (ExitCode, StdOut, StdErr) = RunProcess(executable, [], start =>
+			{
+				start.WorkingDirectory = output;
+				start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = extraction;
+				start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+			});
+			Assert.That(ExitCode, Is.Zero, StdErr);
+			Assert.That(StdOut.Trim(), Is.EqualTo("1|11||1|3child|42|installed"), StdErr);
+			var extracted = Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [];
+			Assert.That(extracted.Where(file => !Keysharp.Internals.Os.DeploymentPaths.IsNativeBinary(file)), Is.Empty,
+				"the host extracts native libraries only");
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+	/// <summary>
 	/// ConsoleApp selects the Windows PE subsystem and a bare executable on macOS instead of an application bundle.
 	/// </summary>
 	[Test, NonParallelizable]
@@ -1201,8 +1255,10 @@ public class ScriptingComponentTests : TestRunner
 				+ "FileAppend(info.ExitCode ':' info.StdOut.Read(64), '*')\nExitApp()\n");
 
 			var executable = BuildExecutable(script);
-			Assert.IsTrue(ExecutableBuildTests.BundledFiles(executable).Contains("components/scripting/compiler/component.json"),
+			Assert.IsTrue(ExecutableBuildTests.CarriedFiles(executable).Contains("components/scripting/compiler/component.json"),
 				"the executable must carry the compiler its RunScript call needs");
+			Assert.That(ExecutableBuildTests.BundledFiles(executable).Where(file => file.StartsWith("components/", StringComparison.Ordinal)), Is.Empty,
+				"the compiler is in the payload, not a file of the bundle the host would extract");
 
 			var (ExitCode, StdOut, StdErr) = RunProcess(executable, []);
 			Assert.That(ExitCode, Is.Zero, StdErr);
@@ -1292,7 +1348,7 @@ public class ScriptingComponentTests : TestRunner
 		// Checked before any test runs it, so the lean shape cannot depend on test order.
 		var files = ExecutableBuildTests.BundledFiles(executable);
 		Assert.That(files, Does.Contain("lean.dll").And.Contain("lean.deps.json").And.Contain("lean.runtimeconfig.json"));
-		Assert.That(files.Where(file => file.StartsWith("components/scripting/", StringComparison.Ordinal)
+		Assert.That(files.Concat(ExecutableBuildTests.CarriedFiles(executable)).Where(file => file.StartsWith("components/scripting/", StringComparison.Ordinal)
 			|| file.EndsWith("Microsoft.CodeAnalysis.dll", StringComparison.Ordinal)), Is.Empty);
 #if LINUX
 		// A GUI script carries the GUI backend, which the compiler's references leave out.

@@ -8,6 +8,8 @@ namespace Keysharp.Internals.Os
 	internal sealed class PackageManifest
 	{
 		internal const string ResourceName = "Keysharp.Packages.json";
+		/// <summary>The folder, relative to a compiled program, that its package assets are deployed below.</summary>
+		internal const string DeployedRoot = ".keysharp/packages";
 
 		[JsonPropertyName("packages")] public List<Entry> Packages { get; set; } = [];
 
@@ -77,7 +79,7 @@ namespace Keysharp.Internals.Os
 					Source = source,
 					AssemblyName = separator < 0 ? null : identity[..separator],
 					Culture = separator < 0 ? null : identity[(separator + 1)..],
-					Deployed = Path.Combine(".keysharp", "packages", package.Provider.ToLowerInvariant(),
+					Deployed = Path.Combine(DeployedRoot.Replace('/', Path.DirectorySeparatorChar), package.Provider.ToLowerInvariant(),
 						IdentitySegment(package.Id), IdentitySegment(package.Version), kind, relative)
 				});
 			}
@@ -221,8 +223,8 @@ namespace Keysharp.Internals.Os
 			resolved = [];
 			missing = null;
 			var cache = !PackageResolver.Elevated;
-			// A .cks has its assets beside it, and a single-file executable where it extracted itself: the application base
-			// directory, last, because for a .cks run by the launcher it is the Keysharp installation.
+			// A .cks has its assets beside it, and a single-file executable inside itself, below its own folder. The application
+			// base directory is last, because for a .cks run by the launcher it is the Keysharp installation.
 			var besides = new[]
 			{
 				Path.GetDirectoryName(scriptAssembly?.Location ?? ""),
@@ -282,8 +284,10 @@ namespace Keysharp.Internals.Os
 				{
 					var candidate = SafePath(root, asset.Deployed);
 
-					if (File.Exists(candidate))
+					if (Exists(candidate))
 						return Set(candidate, out path);
+					if (ExtractedNative(candidate) is { } extracted)
+						return Set(extracted, out path);
 				}
 				catch { }
 			}

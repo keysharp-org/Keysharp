@@ -319,7 +319,7 @@ namespace Keysharp.Internals.Os
 
 					try
 					{
-						loaded.Add(AssemblyLoadContext.Default.LoadFromAssemblyPath(path));
+						loaded.Add(DeploymentPaths.LoadAssembly(AssemblyLoadContext.Default, path));
 					}
 					catch (Exception e)
 					{
@@ -403,8 +403,8 @@ namespace Keysharp.Internals.Os
 			hooksInstalled = true;
 
 			AssemblyLoadContext.Default.Resolving += (ctx, name) =>
-				managedByName.TryGetValue(ManagedKey(name), out var path) && File.Exists(path)
-				? ctx.LoadFromAssemblyPath(path)
+				managedByName.TryGetValue(ManagedKey(name), out var path) && DeploymentPaths.Exists(path)
+				? DeploymentPaths.LoadAssembly(ctx, path)
 				: null;
 			AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) => ResolveNative(name);
 		}

@@ -294,7 +294,17 @@ public class PackageDirectiveTests : TestRunner
 		"#Package Newtonsoft.Json 13.0.3\n#import \"Ks\" { Clr }\n"
 		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n", "[1,2,3]");
 
-	// Compiles the script with --compile:exe into an empty folder, and runs the one file it writes there.
+	/// <summary>
+	/// A package's native library reaches the disk, extracted by the .NET host, while its managed dependencies, deferred
+	/// until a type lookup needs them, load from inside the executable.
+	/// </summary>
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledNativePackage() => AssertSingleFileRun(nameof(CompiledNativePackage),
+		"#Package SQLitePCLRaw.bundle_e_sqlite3 2.1.10\n#import \"Ks\" { Clr }\nClr.SQLitePCL.Batteries_V2.Init()\n"
+		+ "FileAppend(Clr.SQLitePCL.raw.sqlite3_libversion_number() > 3000000, \"*\")\nExitApp()\n", "1");
+
+	// Compiles the script with --compile:exe into an empty folder, and runs the one file it writes there, which extracts
+	// native libraries only.
 	private static void AssertSingleFileRun(string name, string body, string expected)
 	{
 		// Driven through the real launcher: running the executable is the whole point here.
@@ -310,14 +320,18 @@ public class PackageDirectiveTests : TestRunner
 		{
 			var script = Path.Combine(dir, "compiled.ks");
 			// A console script, which is a bare executable on macOS too rather than an application bundle.
-			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n" + body);
+			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n" + body);
 			_ = Directory.CreateDirectory(output);
 			Assert.That(Run(launcher, $"--errorstdout --compile:exe --dest \"{output}\" \"{script}\"", out _, out var compileError),
 				Is.Zero, "compile failed: " + compileError);
 			var exe = Path.Combine(output, OperatingSystem.IsWindows() ? "compiled.exe" : "compiled");
 			Assert.That(Directory.GetFileSystemEntries(output), Is.EqualTo(new[] { exe }), "the executable must be the only output");
-			Assert.That(Run(exe, "", out var stdout, out var stderr), Is.Zero, stderr);
+			var extraction = Path.Combine(dir, "extracted");
+			Assert.That(Run(exe, "--errorstdout", out var stdout, out var stderr, extraction: extraction), Is.Zero, stderr);
 			Assert.That(stdout.Trim(), Is.EqualTo(expected), "stderr: " + stderr);
+			var extracted = Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [];
+			Assert.That(extracted.Where(file => !Keysharp.Internals.Os.DeploymentPaths.IsNativeBinary(file)), Is.Empty,
+				"the host extracts native libraries only");
 		}
 		finally
 		{
@@ -1304,15 +1318,18 @@ public class PackageDirectiveTests : TestRunner
 	private static string Packages() =>
 		"LoadPackages(" + string.Join(", ", lastPackages.Select(p => $"(\"{p.Id}\", \"{p.Version}\", {(p.Optional ? "true" : "false")})")) + ")";
 
-	private static int Run(string exe, string args, out string stdout, out string stderr, int timeoutMs = 240000)
+	private static int Run(string exe, string args, out string stdout, out string stderr, int timeoutMs = 240000, string extraction = null)
 	{
-		using var proc = Process.Start(new ProcessStartInfo(exe, args)
+		var start = new ProcessStartInfo(exe, args)
 		{
 			RedirectStandardOutput = true,
 			RedirectStandardError = true,
 			UseShellExecute = false,
 			CreateNoWindow = true
-		});
+		};
+		if (extraction != null)
+			start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = extraction;
+		using var proc = Process.Start(start);
 		var o = proc.StandardOutput.ReadToEndAsync();
 		var e = proc.StandardError.ReadToEndAsync();
 

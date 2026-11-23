@@ -492,8 +492,8 @@ namespace Keysharp.Internals.Invoke
 			{
 				try
 				{
-					if (!assembly.IsDynamic)
-						dkt[assembly.Location] = assembly;
+					if (Keysharp.Internals.Os.DeploymentPaths.PathOf(assembly) is { } path)
+						dkt[path] = assembly;
 				}
 				catch (Exception ex)
 				{

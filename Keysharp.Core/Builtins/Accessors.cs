@@ -564,7 +564,7 @@ namespace Keysharp.Builtins
 		/// True if the current executing assembly is a compiled script, false otherwise;
 		/// </summary>
 		public static bool A_IsCompiled => Script.TheScript?.Units.IsCompiled
-			?? (!isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && string.IsNullOrEmpty(assembly.Location)));
+			?? (!isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && Keysharp.Internals.Os.DeploymentPaths.PathOf(assembly) == null));
 
 		// A script that is the process's own program is compiled whatever the file is called.
 		internal static bool IsCompiledHost(Assembly program) =>
@@ -1959,9 +1959,11 @@ namespace Keysharp.Builtins
 		public static string A_DirSeparator => Path.DirectorySeparatorChar.ToString();
 
 		/// <summary>
-		/// The full path of Keysharp.Core.dll, the assembly holding the engine and its built-in library.
+		/// The full path of Keysharp.Core.dll, the assembly holding the engine and its built-in library. A single-file executable
+		/// carries it inside itself, at this path below its own folder, where Keysharp's functions that read resources from an
+		/// assembly find it, though no file is there.
 		/// </summary>
-		public static string A_KsCorePath => Assembly.GetAssembly(typeof(Accessors)).Location;
+		public static string A_KsCorePath => Keysharp.Internals.Os.DeploymentPaths.PathOf(typeof(Accessors).Assembly) ?? "";
 
 #if WINDOWS
 		/// <summary>

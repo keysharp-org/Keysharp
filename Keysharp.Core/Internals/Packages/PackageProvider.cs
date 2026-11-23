@@ -22,7 +22,7 @@ namespace Keysharp.Internals.Os
 			// Avoid serializer contract initialization for these fixed descriptor keys.
 			internal static Descriptor Read(string path)
 			{
-				using var document = JsonDocument.Parse(File.ReadAllText(path));
+				using var document = JsonDocument.Parse(DeploymentPaths.ReadAllText(path));
 				var root = document.RootElement;
 
 				if (root.ValueKind != JsonValueKind.Object)
@@ -147,7 +147,7 @@ namespace Keysharp.Internals.Os
 
 			var assemblyPath = DeploymentPaths.ExistingPath(root, descriptor.Assembly);
 			var loadContext = new ProviderLoadContext(assemblyPath);
-			var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
+			var assembly = DeploymentPaths.LoadAssembly(loadContext, assemblyPath);
 			var type = assembly.GetType(descriptor.Type, throwOnError: true);
 			var provider = Activator.CreateInstance(type) as Keysharp.Components.Packages.IPackageProvider
 				?? throw new InvalidCastException($"{descriptor.Type} does not implement {nameof(Keysharp.Components.Packages.IPackageProvider)}");
@@ -170,7 +170,7 @@ namespace Keysharp.Internals.Os
 			{
 				var path = Path.Combine(root, DescriptorRelativePath(name).Replace('/', Path.DirectorySeparatorChar));
 
-				if (File.Exists(path))
+				if (DeploymentPaths.Exists(path))
 					return Path.GetFullPath(path);
 			}
 
@@ -199,9 +199,6 @@ namespace Keysharp.Internals.Os
 			return added.Concat(new[]
 			{
 				AppContext.BaseDirectory,
-				// A single-file executable's base directory is where it extracted itself; a provider it does not carry is
-				// installed beside the executable.
-				Path.GetDirectoryName(Environment.ProcessPath ?? ""),
 				Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location ?? ""),
 				Path.GetDirectoryName(typeof(PackageProviderRegistry).Assembly.Location)
 			}).Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).Distinct(PathComparer);
@@ -214,7 +211,8 @@ namespace Keysharp.Internals.Os
 
 		private sealed class ProviderLoadContext(string mainAssemblyPath) : AssemblyLoadContext(isCollectible: false)
 		{
-			private readonly AssemblyDependencyResolver resolver = new(mainAssemblyPath);
+			// A carried assembly has no file, so no dependency manifest beside it: what it needs is carried beside it.
+			private readonly AssemblyDependencyResolver resolver = DeploymentPaths.IsCarried(mainAssemblyPath) ? null : new(mainAssemblyPath);
 
 			protected override Assembly Load(AssemblyName assemblyName)
 			{
@@ -223,15 +221,15 @@ namespace Keysharp.Internals.Os
 				if (AssemblyName.ReferenceMatchesDefinition(core.GetName(), assemblyName))
 					return core;
 
-				if (resolver.ResolveAssemblyToPath(assemblyName) is { } path)
+				if (resolver?.ResolveAssemblyToPath(assemblyName) is { } path)
 					return LoadFromAssemblyPath(path);
 
 				var beside = Path.Combine(Path.GetDirectoryName(mainAssemblyPath), assemblyName.Name + ".dll");
-				return File.Exists(beside) ? LoadFromAssemblyPath(beside) : null;
+				return DeploymentPaths.Exists(beside) ? DeploymentPaths.LoadAssembly(this, beside) : null;
 			}
 
 			protected override nint LoadUnmanagedDll(string unmanagedDllName) =>
-				resolver.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
+				resolver?.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
 		}
 
 #if WINDOWS

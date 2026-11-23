@@ -156,12 +156,29 @@ public class ExecutableBuildTests : TestRunner
 		{
 			var hostName = OperatingSystem.IsWindows() ? "app.exe" : "app";
 			var host = Path.Combine(root, "host-" + hostName);
-			var payload = Path.Combine(root, "payload.txt");
-			File.WriteAllText(payload, "payload");
+			var text = Path.Combine(root, "payload.txt");
+			File.WriteAllText(text, "payload");
+			var payload = Path.Combine(root, "payload.dll");
+			Keysharp.Internals.Os.DeploymentPaths.WritePayload(payload, [new(text, "data\\payload.txt")]);
 			sdk.CreateAppHost(host, "app.dll", false, null);
 			var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
-			sdk.Bundle(host, hostName, "app", output, [new(payload, "data\\payload.txt")]);
-			Assert.That(BundledFiles(Path.Combine(output, hostName)), Is.EqualTo(new[] { "data/payload.txt" }));
+			// The host would extract a file that is no assembly, so the bundler leaves it out, and Keysharp carries it in the
+			// payload assembly, which the host serves from the executable.
+			sdk.Bundle(host, hostName, "app", output, [new(text, "data\\payload.txt"), new(payload, "Keysharp.Deployment.dll")]);
+			Assert.That(BundledFiles(Path.Combine(output, hostName)), Is.EqualTo(new[] { "Keysharp.Deployment.dll" }));
+
+			var context = new System.Runtime.Loader.AssemblyLoadContext("payload", isCollectible: true);
+			try
+			{
+				// From a stream, so that the file is not held open when the folder is deleted.
+				Assembly carried;
+				using (var stream = File.OpenRead(payload))
+					carried = context.LoadFromStream(stream);
+				Assert.That(carried.GetName().Name, Is.EqualTo(Keysharp.Internals.Os.DeploymentPaths.PayloadName));
+				using var reader = new StreamReader(carried.GetManifestResourceStream("data/payload.txt"));
+				Assert.That(reader.ReadToEnd(), Is.EqualTo("payload"));
+			}
+			finally { context.Unload(); }
 		}
 		finally
 		{
@@ -172,7 +189,24 @@ public class ExecutableBuildTests : TestRunner
 	private static readonly Lazy<Keysharp.Main.SdkHost> installedSdk = new(Keysharp.Main.SdkHost.Find);
 
 	/// <summary>The paths a single-file bundle carries, read from its manifest as the .NET host reads it.</summary>
-	internal static string[] BundledFiles(string executable)
+	internal static string[] BundledFiles(string executable) => [.. BundleEntries(executable).Select(entry => entry.Path)];
+
+	/// <summary>The files an executable built by --compile:exe carries in its payload assembly, by their relative paths.</summary>
+	internal static string[] CarriedFiles(string executable)
+	{
+		var entry = BundleEntries(executable).Single(entry => entry.Path == Keysharp.Internals.Os.DeploymentPaths.PayloadName + ".dll");
+		var image = new byte[entry.Size];
+		using (var stream = File.OpenRead(executable))
+		{
+			stream.Position = entry.Offset;
+			stream.ReadExactly(image);
+		}
+		using var pe = new System.Reflection.PortableExecutable.PEReader(System.Collections.Immutable.ImmutableArray.Create(image));
+		var metadata = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+		return [.. metadata.ManifestResources.Select(handle => metadata.GetString(metadata.GetManifestResource(handle).Name))];
+	}
+
+	private static (long Offset, long Size, string Path)[] BundleEntries(string executable)
 	{
 		var sdk = installedSdk.Value;
 
@@ -194,8 +228,10 @@ public class ExecutableBuildTests : TestRunner
 
 		return [.. Enumerable.Range(0, count).Select(_ =>
 		{
-			reader.BaseStream.Position += (major >= 6 ? 3 : 2) * sizeof(long) + 1;
-			return reader.ReadString();
+			var offset = reader.ReadInt64();
+			var size = reader.ReadInt64();
+			reader.BaseStream.Position += (major >= 6 ? 1 : 0) * sizeof(long) + 1;
+			return (offset, size, reader.ReadString());
 		})];
 	}
 

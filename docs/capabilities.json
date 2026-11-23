@@ -446,7 +446,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. An elevated process restores nothing and takes no package from the cache, only assets deployed beside a compiled script. Windows verified.",
+                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. An elevated process restores nothing and takes no package from the cache, only assets deployed beside a compiled script. A --compile:exe executable loads package assemblies from inside itself, so they have no file location. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {
@@ -2077,7 +2077,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets the path to Keysharp.Core."
+                     "notes":  "Gets the path to Keysharp.Core. A --compile:exe executable carries Keysharp.Core inside itself, so the path names no file there, but Keysharp's icon functions read it."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",

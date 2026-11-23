@@ -92,7 +92,7 @@ namespace Keysharp.Builtins
 				{
 					try
 					{
-						using var stream = File.OpenRead(path);
+						using var stream = DeploymentPaths.OpenRead(path);
 						using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
 						if (!pe.HasMetadata)
 						{
@@ -170,7 +170,7 @@ namespace Keysharp.Builtins
 
 			try
 			{
-				_ = AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
+				_ = DeploymentPaths.LoadAssembly(AssemblyLoadContext.Default, path);
 				return true;
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
@@ -448,11 +448,8 @@ namespace Keysharp.Builtins
 			}
 			try
 			{
-				if (a.IsDynamic || a.Location.IsNullOrEmpty()) return;
-				using var stream = File.OpenRead(a.Location);
-				using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
-				if (!pe.HasMetadata) return;
-				var metadata = pe.GetMetadataReader();
+				// The metadata as loaded, which an assembly loaded from memory or a single-file executable has without a file.
+				if (a.IsDynamic || RawMetadata(a) is not { } metadata) return;
 				foreach (var handle in metadata.ExportedTypes)
 				{
 					var type = metadata.GetExportedType(handle);
@@ -467,6 +464,9 @@ namespace Keysharp.Builtins
 			}
 			catch { }
 		}
+
+		private static unsafe MetadataReader RawMetadata(Assembly a) =>
+			a.TryGetRawMetadata(out var blob, out var length) ? new MetadataReader(blob, length) : null;
 
 		/// <summary>
 		/// Every namespace and namespace prefix seen while indexing. A namespace walk that has left the map is

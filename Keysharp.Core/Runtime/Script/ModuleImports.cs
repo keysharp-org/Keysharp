@@ -168,7 +168,7 @@ internal sealed class ModuleImports(ScriptUnits units)
 			return null;
 		return new()
 		{
-			RuntimeDirectory = application != null ? application.RuntimeDirectory : Path.GetDirectoryName(typeof(Script).Assembly.Location) is { Length: > 0 } core ? core : null,
+			RuntimeDirectory = application != null ? application.RuntimeDirectory : Keysharp.Internals.Os.DeploymentPaths.RuntimeDirectory,
 			IncludeDirectory = ScriptDirectory,
 			Defines = application?.Defines ?? [],
 			Output = ScriptCompilationOutput.InMemory,

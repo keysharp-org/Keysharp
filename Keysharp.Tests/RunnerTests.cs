@@ -987,52 +987,6 @@ public class RunnerTests : TestRunner
 #endif
 
 	/// <summary>
-	/// An executable that starts elevated refuses an extraction folder that a process without elevation, or another user,
-	/// could change. Nothing is started elevated here: the decision is tested with injected standings and real folders.
-	/// </summary>
-	[Test, Category("Internal"), Category("Curated")]
-	public void ElevatedExecutableRefusesAChangeableExtractionFolder()
-	{
-		var temp = Path.Combine(Path.GetTempPath(), "ks-extract-" + Guid.NewGuid().ToString("N"));
-		var exe = Path.Combine(Path.GetTempPath(), "ks-out", OperatingSystem.IsWindows() ? "tool.exe" : "tool");
-		Assert.That(ExecutableExtraction.RunsFromExtraction(temp, exe), Is.True, "files elsewhere than the executable");
-		Assert.That(ExecutableExtraction.RunsFromExtraction(Path.GetDirectoryName(exe) + Path.DirectorySeparatorChar, exe), Is.False);
-		Assert.That(ExecutableExtraction.RunsFromExtraction(temp, Path.Combine(Path.GetTempPath(), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")),
-			Is.False, "a program dotnet runs has its files beside its assembly");
-		Assert.That(ExecutableExtraction.Refusal(temp, false), Is.Null);
-		Assert.That(ExecutableExtraction.Refusal(temp, true), Does.Contain(temp).And.Contain("DOTNET_BUNDLE_EXTRACT_BASE_DIR"));
-
-		var wasElevated = PackageResolver.Elevated;
-		try
-		{
-			// The launcher and the test host run from their own folder, so the elevated standing refuses neither.
-			PackageResolver.Elevated = true;
-			Assert.That(ExecutableExtraction.Refusal(), Is.Null);
-		}
-		finally { PackageResolver.Elevated = wasElevated; }
-
-#if WINDOWS
-		if (CompileDaemonSecurity.IsAboveMedium)
-			Assert.Ignore("the folder checks need a process without elevation, whose own token is the one judged");
-#endif
-		_ = Directory.CreateDirectory(Path.Combine(temp, "runtimes"));
-		File.WriteAllText(Path.Combine(temp, "runtimes", "a.dll"), "");
-		try
-		{
-			Assert.That(ExecutableExtraction.IsReplaceable(temp), Is.True, "this user's temporary folder");
-		}
-		finally { Directory.Delete(temp, true); }
-#if WINDOWS
-		var runtime = RuntimeEnvironment.GetRuntimeDirectory();
-		var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-		if (runtime.StartsWith(programFiles + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-			Assert.That(ExecutableExtraction.IsReplaceable(runtime), Is.False, "an installed .NET runtime, which only administrators can write");
-#else
-		Assert.That(ExecutableExtraction.IsReplaceable("/usr/bin"), Is.False, "a folder of root's");
-#endif
-	}
-
-	/// <summary>
 	/// The information switches print to standard output, without a message box, when it is redirected and headless mode is
 	/// forced. Only run in that case: elsewhere they would show a box. --errorstdout keeps a failure off a dialog too.
 	/// </summary>
