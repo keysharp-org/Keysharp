@@ -115,6 +115,24 @@ public class SourceUnitPlanTests : TestRunner
 		});
 	}
 
+	// D16, B2 over a real library, planned from a copy and never run: FindText.ks, whose class holds C#, stays a unit of
+	// its own under a plain import, and shares one with a class that extends FindTextClass.
+	[TestCase(ScriptCompilationOutput.InMemory)]
+	[TestCase(ScriptCompilationOutput.Assembly)]
+	public void FindTextJoinsOnlyAClassThatExtendsIt(ScriptCompilationOutput output)
+	{
+		var library = Path.Combine(RepositoryRoot, "Keysharp", "Scripts", "FindText.ks");
+		if (!File.Exists(library))
+			Assert.Ignore("Keysharp/Scripts/FindText.ks is not in this checkout.");
+		var text = File.ReadAllText(library);
+		var plain = CreatePlan(output, ("FindText.ks", text), ("main.ks", "#Import \"FindText.ks\" { FindTextClass }\nx := FindTextClass\n"));
+		Assert.That(GetUnitIndex(plain, "main.ks"), Is.Not.EqualTo(GetUnitIndex(plain, "FindText.ks")));
+		var extended = CreatePlan(output, ("FindText.ks", text), ("main.ks", "#Import \"FindText.ks\" { FindTextClass }\nclass Mine extends FindTextClass {\n}\n"));
+		Assert.That(GetUnitIndex(extended, "main.ks"), Is.EqualTo(GetUnitIndex(extended, "FindText.ks")));
+		Assert.That(extended.Units, Has.Length.EqualTo(output == ScriptCompilationOutput.Assembly ? 2 : 1),
+			"a .cks keeps its program unit, here empty");
+	}
+
 	[Test]
 	public void ProgramOutputsGroupByInlineCSharp()
 	{

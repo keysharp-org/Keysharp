@@ -36,6 +36,7 @@ public partial class CompilerHelper
 		internal CompilationUnitSyntax Tree;
 		internal SyntaxTree[] Inline = [];
 		internal string[] InlineFiles = [];
+		internal InlineFileNames InlineFileNames;
 		internal (string Name, string SourceFile)[] ScopeFiles = [];
 		internal IReadOnlyList<MetadataReference> References;
 		internal MetadataReference[] SlotReferences = [];
@@ -140,7 +141,7 @@ public partial class CompilerHelper
 		var programWidth = UnitNames.Width;
 		if (plan.ProgramUnit >= 0 && !compilation.ExportsProject)
 		{
-			if (ProgramNameProblem(applicationName, compilation.ReferenceSnapshot) is { } problem)
+			if (ProgramNameProblem(applicationName, compilation.Manifest?.Name != null, compilation.ScriptPath, compilation.ReferenceSnapshot) is { } problem)
 				return problem;
 			programWidth = Math.Max(programWidth, Math.Max(Encoding.UTF8.GetByteCount(applicationName),
 				Encoding.UTF8.GetByteCount(UnitLinker.EscapeAssemblyName(applicationName))));
@@ -208,6 +209,9 @@ public partial class CompilerHelper
 				var ownInlineSources = compilation.InlineSources.Select((inline, index) => (inline, index)).Where(entry => Owns(entry.inline.Module)).ToArray();
 				var ownInline = ownInlineSources.Select(entry => inlineTrees[entry.index].WithRootAndOptions(
 					RenameInlineModules(inlineTrees[entry.index].GetCompilationUnitRoot(), unit.TopLevelTypeNames), inlineTrees[entry.index].Options)).ToArray();
+				// Files of one name in two folders give their trees one path, for one file name.
+				unit.InlineFileNames = new(ownInlineSources.DistinctBy(entry => entry.inline.TreePath, StringComparer.Ordinal)
+					.ToDictionary(entry => entry.inline.TreePath, entry => entry.inline.FileName ?? "*", StringComparer.Ordinal));
 				var instanceSource = UnitSource(compilation, plan, unit, siteOrder, places);
 				// What the unit's names bind in other units, through re-exports too, is reached through slots, which the
 				// interfaces then name.
@@ -271,7 +275,7 @@ public partial class CompilerHelper
 					key.Add(persistent ? "persistent" : "");
 					key.Add(string.Join('\n', components));
 					key.Add(string.Join('\n', providers));
-					AddInlineInputs(key, ownInline);
+					AddInlineInputs(key, ownInline, unit.InlineFileNames);
 					if (unit.IsProgram)
 					{
 						// The program's own unit carries the other units and the application, and is named by it.
@@ -411,17 +415,21 @@ public partial class CompilerHelper
 
 	/// <summary>
 	/// Why <paramref name="name"/> cannot name a compiled program's assembly, or null: it must be a name Roslyn accepts for
-	/// an assembly and no assembly the program references (D24).
+	/// an assembly and no assembly the program references (D24). Without #App Name the name is the script file's.
 	/// </summary>
-	private static string ProgramNameProblem(string name, IReadOnlyList<MetadataReference> references)
+	private static string ProgramNameProblem(string name, bool fromApp, string scriptPath, IReadOnlyList<MetadataReference> references)
 	{
+		var fromFile = !fromApp && !string.IsNullOrEmpty(scriptPath) && scriptPath != "*" && Path.GetFileNameWithoutExtension(scriptPath) == name;
+		var subject = fromApp ? $"#App Name '{name}'" : fromFile ? $"The script file name '{Path.GetFileName(scriptPath)}'" : $"The program name '{name}'";
+		var remedy = fromApp ? "Choose another name." : "Rename the file, or name the program with #App Name.";
 		var check = CSharpCompilation.Create(name, options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
 			.Emit(Stream.Null, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(metadataOnly: true));
 		if (!check.Success)
-			return $"#App Name '{name}' cannot name a compiled program: {check.Diagnostics.First(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).GetMessage(CultureInfo.InvariantCulture)}";
+			return $"{subject} cannot name a compiled program: {check.Diagnostics.First(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).GetMessage(CultureInfo.InvariantCulture)}"
+				+ (fromApp ? "" : " " + remedy);
 		foreach (var reference in references ?? [])
 			if (reference is PortableExecutableReference { FilePath: { } path } && string.Equals(Path.GetFileNameWithoutExtension(path), name, StringComparison.OrdinalIgnoreCase))
-				return $"#App Name '{name}' is the name of an assembly the program references. Choose another name.";
+				return $"{subject} is the name of an assembly the program references. {remedy}";
 		return null;
 	}
 
@@ -546,17 +554,17 @@ public partial class CompilerHelper
 			(original, _) => original.WithName(SyntaxFactory.ParseName(ns).WithTriviaFrom(original.Name)));
 
 	/// <summary>
-	/// The inputs of a unit's inline C# beyond its lowered code: each tree with its path, which C# caller-info attributes
-	/// can observe, and its symbols. A unit without inline C# adds an empty list.
+	/// The inputs of a unit's inline C# beyond its lowered code: each tree with the file name [CallerFilePath] gives in it,
+	/// and its symbols. A unit without inline C# adds an empty list.
 	/// </summary>
-	private static void AddInlineInputs(UnitKeyWriter key, IReadOnlyList<SyntaxTree> inlineTrees)
+	private static void AddInlineInputs(UnitKeyWriter key, IReadOnlyList<SyntaxTree> inlineTrees, InlineFileNames fileNames)
 	{
 		key.Add(inlineTrees.Count.ToString(CultureInfo.InvariantCulture));
 		if (inlineTrees.Count == 0) return;
 		foreach (var tree in inlineTrees)
 		{
 			key.AddTree(tree.GetRoot());
-			key.Add(tree.FilePath);
+			key.Add(fileNames.Of(tree.FilePath));
 			var symbols = tree.Options.PreprocessorSymbolNames.ToArray();
 			key.Add(symbols.Length.ToString(CultureInfo.InvariantCulture));
 			foreach (var symbol in symbols) key.Add(symbol);
@@ -744,6 +752,7 @@ public partial class CompilerHelper
 			.WithPlatform(Microsoft.CodeAnalysis.Platform.AnyCpu)
 			// C#'s unsafe keyword is the opt-in; scripts already expose equivalent pointer operations.
 			.WithAllowUnsafe(unit.Inline.Length != 0)
+			.WithSourceReferenceResolver(unit.InlineFileNames)
 			// An unchanged script gives the same bytes, so a rebuilt executable keeps its extraction folder.
 			.WithDeterministic(true)
 			.WithConcurrentBuild(true);

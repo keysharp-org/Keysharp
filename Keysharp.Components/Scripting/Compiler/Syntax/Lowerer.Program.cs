@@ -259,6 +259,7 @@ namespace Keysharp.Compilation.Syntax
 			if (!PrepareInlineDeclarations(mods)) return null;
 			foreach (var module in mods) RegisterInlineModuleMembers(module);
 			BindModules(mods);
+			CheckInlineClassBases(mods);
 			if (Diagnostics.Count > 0) return null;
 			_boundModules = mods;
 

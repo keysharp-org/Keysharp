@@ -11,6 +11,8 @@ namespace Keysharp.Compilation.Syntax
 		// Each inline C# class's first base outside inline C#: a built-in type, or a script class.
 		private readonly Dictionary<TypeDeclarationSyntax, (Type Builtin, ClassDecl Script)> _inlineRoots = new(ReferenceEqualityComparer.Instance);
 		private readonly List<ClassDecl> _skeletons = [];
+		// Each inline C# class whose base the declarations' compilation cannot find.
+		private readonly HashSet<TypeDeclarationSyntax> _inlineUnresolvedBases = new(ReferenceEqualityComparer.Instance);
 		private IReadOnlyList<MetadataReference> _inlineReferences;
 		private IReadOnlyList<ModuleInfo> _inlineModules;
 		internal Func<IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef>, IReadOnlyList<MetadataReference>> InlineReferenceProvider { get; init; }
@@ -148,9 +150,46 @@ namespace Keysharp.Compilation.Syntax
 					}
 					_inlineFacts[original] = new(visible, Has(exportAttribute), Has(hiddenAttribute), scriptClass, structClass);
 					if (original is TypeDeclarationSyntax declared && symbol is INamedTypeSymbol named)
+					{
 						_inlineRoots[declared] = InlineRoot(named);
+						if (named.BaseType is { TypeKind: TypeKind.Error }) _inlineUnresolvedBases.Add(declared);
+					}
 				}
 			}
+		}
+
+		/// <summary>
+		/// Reports a class declared in inline C# whose base C# cannot find, where that base is a script class the module
+		/// imports or a class of a module it imports: C# names only its own module's script classes. A script class with a
+		/// #CSharp block in it can extend any class.
+		/// </summary>
+		private void CheckInlineClassBases(IReadOnlyList<ModuleInfo> modules)
+		{
+			if (_inlineBlocks == null) return;
+			foreach (var module in modules)
+				foreach (var (_, _, block) in _inlineBlocks.Where(entry => entry.Module == module.CodeName))
+				{
+					var parsed = Parsed(block);
+					foreach (var type in parsed.Members.SelectMany(member => member.DescendantNodesAndSelf().OfType<TypeDeclarationSyntax>()))
+					{
+						if (type.BaseList?.Types.FirstOrDefault()?.Type is not NameSyntax written) continue;
+						var head = written;
+						while (head is QualifiedNameSyntax qualified) head = qualified.Left;
+						if (head is not SimpleNameSyntax simple || !module.Bindings.TryGetValue(simple.Identifier.ValueText, out var binding)) continue;
+						var imported = written == head
+							? binding is { Kind: ExportK.Type } && binding.Module != module
+							: binding is { Kind: ExportK.Module };
+						// The declarations' compilation is needed only for a base that names an import.
+						if (!imported) continue;
+						if (_inlineFacts == null) BindInlineDeclarationFacts();
+						if (!_inlineUnresolvedBases.Contains(type)) continue;
+						var line = block.CodeLine + type.GetLocation().GetLineSpan().StartLinePosition.Line - parsed.WrapperOffset;
+						var at = $"{System.IO.Path.GetFileName(block.CodeFile ?? _scriptPath ?? "*")}:{line}:1: ";
+						var name = type.Identifier.ValueText;
+						Diag($"{at}#CSharp: class '{name}' extends '{written}', a class of another module, which C# cannot name. "
+							+ $"Declare '{name}' in the script, as class {name} extends {written}, with its C# in a #CSharp block inside it.");
+					}
+				}
 		}
 	}
 }

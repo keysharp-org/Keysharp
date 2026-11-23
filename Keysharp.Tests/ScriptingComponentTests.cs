@@ -959,7 +959,7 @@ public class ScriptingComponentTests : TestRunner
 			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile:exe", script]);
 			Assert.That(ExitCode, Is.Not.Zero);
 			// A program named like an assembly it references is refused before anything is deployed (D24).
-			Assert.That(StdOut + StdErr, Does.Contain("#App Name 'Semver' is the name of an assembly the program references"));
+			Assert.That(StdOut + StdErr, Does.Contain("The script file name 'Semver.ks' is the name of an assembly the program references"));
 			Assert.That(File.ReadAllText(executable), Is.EqualTo("previous"));
 			Assert.That(Directory.GetDirectories(root), Is.Empty, "the build folder must be removed");
 

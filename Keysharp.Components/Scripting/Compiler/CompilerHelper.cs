@@ -426,15 +426,30 @@ namespace Keysharp.Compilation
 			return manifest;
 		}
 
-		/// <summary>Builds one inline tree per script module, each with the symbols its C# names, at the name of its module's
-		/// file, which [CallerFilePath] gives (D12).</summary>
+		/// <summary>Builds one inline tree per script module, each with the symbols its C# names. Its path names the generated
+		/// C# that a diagnostic's position is in, and <see cref="InlineFileNames"/> maps it to the name of its module's file,
+		/// which [CallerFilePath] gives (D12).</summary>
 		private static IReadOnlyList<SyntaxTree> BuildInlineTrees(ScriptCompilationResult compilation, CSharpParseOptions parseOptions)
 		{
 			if (compilation.InlineSources.Count == 0)
 				return [];
 
-			return [.. compilation.InlineSources.Select((source, index) =>
-				SyntaxFactory.SyntaxTree(source.Unit, parseOptions.WithPreprocessorSymbols(source.Symbols), path: source.FileName ?? "*"))];
+			return [.. compilation.InlineSources.Select(source => SyntaxFactory.SyntaxTree(source.Unit,
+				parseOptions.WithPreprocessorSymbols(source.Symbols), path: source.TreePath))];
+		}
+
+		/// <summary>
+		/// Gives [CallerFilePath] in a unit's inline trees the name of each one's module file (D12), while a diagnostic keeps
+		/// the tree's own path, as its position is a line of the generated C#. A script's compilation resolves no other path.
+		/// </summary>
+		private sealed class InlineFileNames(IReadOnlyDictionary<string, string> byTreePath) : SourceReferenceResolver
+		{
+			internal string Of(string treePath) => byTreePath.GetValueOrDefault(treePath, treePath);
+			public override string NormalizePath(string path, string baseFilePath) => Of(path);
+			public override string ResolveReference(string path, string baseFilePath) => null;
+			public override Stream OpenRead(string resolvedPath) => throw new NotSupportedException();
+			public override bool Equals(object other) => ReferenceEquals(this, other);
+			public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
 		}
 
 

@@ -209,7 +209,10 @@ namespace Keysharp.Compilation.Syntax
 					&& type.Parent is ClassDeclarationSyntax { Identifier.ValueText: "Program", Parent: NamespaceDeclarationSyntax }).ToArray();
 				tree = tree.ReplaceNodes(named, (original, rewritten) => rewritten.WithIdentifier(
 					SyntaxFactory.Identifier(names[original.Identifier.ValueText]).WithTriviaFrom(original.Identifier)));
-				sources.Add(new InlineCSharpSource(codeName, tree, code.Inline.Symbols, ModuleFileName(module)));
+				// A diagnostic names the generated C# after the file, and after the module where it is not the file's first.
+				var fileName = ModuleFileName(module);
+				var treePath = fileName + ".inline" + (module == module.Group.Root ? "" : "." + module.Name.Replace(':', '.')) + ".cs";
+				sources.Add(new InlineCSharpSource(codeName, tree, code.Inline.Symbols, fileName, treePath));
 			}
 			InlineSources = sources;
 		}

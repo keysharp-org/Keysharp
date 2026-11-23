@@ -2,8 +2,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Keysharp.Compilation
 {
-	/// <summary>A module's inline C#, with the symbols it defines and the name of its file, which [CallerFilePath] gives (D12).</summary>
-	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit, IReadOnlyList<string> Symbols, string FileName);
+	/// <summary>A module's inline C#, with the symbols it defines, the name of its file, which [CallerFilePath] gives (D12),
+	/// and the path its diagnostics name it by as generated C#.</summary>
+	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit, IReadOnlyList<string> Symbols, string FileName, string TreePath);
 
 	/// <summary>What a project export needs beside a lowered unit's tree: its inline C# as it is compiled with the unit and
 	/// the source file of each tree, and each scope's unit-local class name and source file in the order of the tree's

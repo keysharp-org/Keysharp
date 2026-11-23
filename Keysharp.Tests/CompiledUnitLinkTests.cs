@@ -106,6 +106,33 @@ public class CompiledUnitLinkTests : TestRunner
 		TestCase("module-wildcard-own-vars")]
 	public void ModuleScriptGivesOneOutputFromSourceAndCompiled(string name)
 	{
+		CopyCode();
+		var script = Path.Combine(root, name + ".ahk");
+		var source = Run(script);
+		Assert.That(HasPassed(source), Is.True, source);
+		Assert.That(RunCompiled(script), Is.EqualTo(source));
+	}
+
+	// D18: a run-time import that binds the running program's __Main gives one output in each Module script that has
+	// none of its own, run from source and from a .cks. The copy calls it first, so a script that exits early calls it too.
+	[TestCase("module-basic"), TestCase("module-body-thread"), TestCase("module-compatibility-mode"), TestCase("module-dynamic-names"),
+		TestCase("module-export"), TestCase("module-extends"), TestCase("module-import-file"), TestCase("module-object-members"),
+		TestCase("module-order"), TestCase("module-scoped-import"), TestCase("module-wildcard-own-vars")]
+	public void ModuleImportIntoModuleScriptGivesOneOutput(string name)
+	{
+		CopyCode();
+		var script = Path.Combine(root, name + ".ahk");
+		Assert.That(File.ReadAllText(script), Does.Not.Contain("Module.Import"));
+		File.WriteAllText(script, "FileAppend(Module.Import(\"late-import.ahk\").Probe() \"|\", \"*\")\n" + File.ReadAllText(script));
+		Write(("late-import.ahk", "#Import __Main as Main\nProbe() => \"late:\" Type(Main)\n"));
+		var source = Run(script);
+		Assert.That(source, Does.StartWith("late:Module|"));
+		Assert.That(HasPassed(source["late:Module|".Length..]), Is.True, source);
+		Assert.That(RunCompiled(script), Is.EqualTo(source));
+	}
+
+	private void CopyCode()
+	{
 		var code = Path.Combine(RepositoryRoot, "Keysharp.Tests", "Code");
 		foreach (var file in Directory.EnumerateFiles(code, "*", SearchOption.AllDirectories))
 		{
@@ -113,10 +140,6 @@ public class CompiledUnitLinkTests : TestRunner
 			_ = Directory.CreateDirectory(Path.GetDirectoryName(copy));
 			File.Copy(file, copy);
 		}
-		var script = Path.Combine(root, name + ".ahk");
-		var source = Run(script);
-		Assert.That(HasPassed(source), Is.True, source);
-		Assert.That(RunCompiled(script), Is.EqualTo(source));
 	}
 
 	// The access cases of layout-bench/access-check.ps1, whose results differ between one assembly and two: across an
@@ -201,6 +224,39 @@ public class CompiledUnitLinkTests : TestRunner
 		Assert.That(RunCompiled(main), Is.EqualTo("lib.ahk|lib.ahk|lib.ahk"));
 	}
 
+	// D12 and D17: a C# error or warning gives a line of the generated C#, which it names after the module's file and,
+	// for a module other than the file's first, the module, never as a line of the file itself.
+	[Test]
+	public void InlineDiagnosticsNameTheGeneratedCSharp()
+	{
+		var broken = Write(("lib.ahk", "#CSharp\npublic static object W() => 1L;\n#EndCSharp\n#Module Second\n#CSharp\npublic static object V() => undefinedThing;\n#EndCSharp\n"),
+			("main.ahk", Directives + "#Import \"lib.ahk\" as L\nx := L.W()\n"));
+		foreach (var output in new[] { ScriptCompilationOutput.InMemory, ScriptCompilationOutput.Assembly })
+		{
+			var result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = broken, CompilationName = "main", Output = output });
+			Assert.That(result.Success, Is.False, output.ToString());
+			Assert.That(result.ErrorText, Does.Contain("lib.ahk.inline.Second.cs(").And.Contain("undefinedThing").And.Not.Contain("lib.ahk("), output.ToString());
+		}
+		var warned = Write(("w/lib.ahk", "#CSharp\npublic static object W() { int unused; return 1L; }\n#EndCSharp\n"),
+			("w/main.ahk", Directives + "#Import \"lib.ahk\" as L\nx := L.W()\n"));
+		var compiled = Compile(warned);
+		Assert.That(compiled.WarningText, Does.Contain("lib.ahk.inline.cs(").And.Contain("unused").And.Not.Contain("lib.ahk("));
+	}
+
+	// B2's edge from a class declared in C# to another file's script class is not supported: C# cannot name the base, and
+	// the error says so rather than that a name the importer creates collides with the class.
+	[TestCase("#Import \"b.ahk\" {Bar}\n#CSharp\npublic class Kid : Bar {\n}\n#EndCSharp\n", "#Import \"a.ahk\" {Kid}\nx := Kid\n", "'Bar'")]
+	[TestCase("#Import \"b.ahk\" {Bar}\n#CSharp\npublic class Kid : Bar {\n}\n#EndCSharp\n", "#Import \"a.ahk\" as A\nx := A\n", "'Bar'")]
+	[TestCase("#Import \"b.ahk\" as B\n#CSharp\npublic class Kid : B.Bar {\n}\n#EndCSharp\n", "#Import \"a.ahk\" as A\nx := A\n", "'B.Bar'")]
+	[TestCase("#Import \"b.ahk\" {Bar}\nclass Holder {\n#CSharp\npublic class Kid : Bar {\n}\n#EndCSharp\n}\n", "#Import \"a.ahk\" as A\nx := A\n", "'Bar'")]
+	public void CSharpClassExtendingAnotherFilesClassIsAClearError(string library, string main, string written)
+	{
+		var script = Write(("b.ahk", "class Bar {\n}\n"), ("a.ahk", library), ("main.ahk", Directives + main));
+		var result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = script, CompilationName = "main", Output = ScriptCompilationOutput.InMemory });
+		Assert.That(result.Success, Is.False);
+		Assert.That(result.ErrorText, Does.Contain($"class 'Kid' extends {written}, a class of another module, which C# cannot name").And.Not.Contain("collides"));
+	}
+
 	// D18: an assembly's code reaches 16 MB of string literals; a .cks with a literal past that is a compile error that names the limit.
 	[Test]
 	public void ProgramOverOneAssemblysStringLimitIsAClearError()
@@ -259,7 +315,13 @@ public class CompiledUnitLinkTests : TestRunner
 		var main = Write(("main.ahk", Directives + "#App { Name: \"with/slash\" }\nx := 1\n"));
 		var result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = main, CompilationName = "main", Output = ScriptCompilationOutput.Assembly });
 		Assert.That(result.Success, Is.False);
-		Assert.That(result.ErrorText, Does.Contain("cannot name a compiled program"));
+		Assert.That(result.ErrorText, Does.Contain("#App Name 'with/slash' cannot name a compiled program"));
+		// Without #App Name the program takes the file's name, which the error names.
+		var unnamed = Write(("lead/ lead.ahk", Directives + "x := 1\n"));
+		result = new CompilerComponent().Compile(new ScriptCompileRequest { ScriptPath = unnamed, CompilationName = Path.GetFileNameWithoutExtension(unnamed), Output = ScriptCompilationOutput.Assembly });
+		Assert.That(result.Success, Is.False);
+		Assert.That(result.ErrorText, Does.Contain("The script file name ' lead.ahk' cannot name a compiled program").And.Contain("#App Name.")
+			.And.Not.Contain("#App Name ' lead'"));
 	}
 
 	[Test]
@@ -301,16 +363,24 @@ public class CompiledUnitLinkTests : TestRunner
 		Assert.That(texts.Where(text => text.Contains(root, StringComparison.OrdinalIgnoreCase)), Is.Empty);
 	}
 
-	// Every type and member reference of every loaded unit resolves, a unit's to the instance its slot binds.
+	// Every type and member reference of every loaded unit resolves, a unit's to the instance its slot binds, also where
+	// identical copies share one unit and the classes of each are extended (D24 2b).
 	[Test]
 	public void EveryReferenceResolvesToItsBoundInstance()
 	{
+		// Each copy has C# so that it is a unit of its own in a .cks too.
+		const string copy = "#CSharp\npublic static object Native() => 1L;\n#EndCSharp\nclass Counter {\n  Who() => \"counter\"\n}\n";
 		var main = Write(("a.ahk", "#Import \"b.ahk\" {BB}\nclass AFromB extends BB {\n}\nNextA() => BB.Name\n"),
 			("b.ahk", "#Import \"a.ahk\" {AFromB}\nclass BB {\n  static Name := \"bb\"\n}\nMakeA() => AFromB()\n"),
 			("i.ahk", "#CSharp\npublic static object Native() => 1L;\n#EndCSharp\n"),
-			("main.ahk", Directives + "#Import \"a.ahk\" {NextA}\n#Import \"b.ahk\" {MakeA}\n#Import \"i.ahk\" {Native}\nx := NextA() MakeA().base.__Class Native()\n"));
+			("L/Counter.ahk", copy), ("R/Counter.ahk", copy),
+			("main.ahk", Directives + "#Import \"a.ahk\" {NextA}\n#Import \"b.ahk\" {MakeA}\n#Import \"i.ahk\" {Native}\n"
+				+ "#Import \"L/Counter.ahk\" as L\n#Import \"R/Counter.ahk\" as R\nclass FromL extends L.Counter {\n}\nclass FromR extends R.Counter {\n}\n"
+				+ "x := NextA() MakeA().base.__Class Native() FromL().Who() FromR().Who()\n"));
 		foreach (var output in new[] { ScriptCompilationOutput.InMemory, ScriptCompilationOutput.Assembly })
 		{
+			var graph = Compile(main, output).CompiledGraph;
+			Assert.That(graph.Units.Length, Is.LessThan(graph.Instances.Length), output + ": the copies share their canonical unit");
 			System.Reflection.Assembly entry;
 			if (output == ScriptCompilationOutput.InMemory)
 				entry = CompiledUnitLoader.Load(Compile(main).CompiledGraph, isCompiled: false);
