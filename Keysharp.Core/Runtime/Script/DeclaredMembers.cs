@@ -8,11 +8,11 @@ internal readonly struct DeclaredMembers
 {
 	private const BindingFlags Declared = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly;
 
-	private static readonly ConditionalWeakTable<Assembly, MetadataReader> readers = new();
+	private static readonly ConditionalWeakTable<Assembly, Image> images = new();
 
 	private readonly Type type;
-	private readonly MetadataReader reader;
-	private readonly TypeDefinition definition;
+	private readonly Image image;
+	private readonly TypeDefinitionHandle handle;
 
 	// Reflection fills a type's member caches from all its bases, also with DeclaredOnly, which metadata avoids. It still
 	// answers for a generic type, whose tokens name the open definition's members, and where no metadata can be read.
@@ -20,38 +20,65 @@ internal readonly struct DeclaredMembers
 	{
 		this.type = type;
 
-		if (!fromMetadata || type.IsGenericType || (reader = readers.GetValue(type.Assembly, Read)) == null)
+		if (!fromMetadata || type.IsGenericType || (image = images.GetValue(type.Assembly, Image.Read)) == null)
 			return;
 
-		definition = reader.GetTypeDefinition((TypeDefinitionHandle)MetadataTokens.EntityHandle(type.MetadataToken));
+		handle = (TypeDefinitionHandle)MetadataTokens.EntityHandle(type.MetadataToken);
 	}
-
-	private static unsafe MetadataReader Read(Assembly assembly) =>
-		assembly.TryGetRawMetadata(out var blob, out var length) ? new MetadataReader(blob, length) : null;
 
 	internal MethodInfo[] GetMethods()
 	{
-		if (reader == null)
+		if (image == null)
 			return type.GetMethods(Declared);
 
-		var handles = definition.GetMethods();
+		var reader = image.Reader;
+		var handles = reader.GetTypeDefinition(handle).GetMethods();
 		var methods = new List<MethodInfo>(handles.Count);
 
-		foreach (var handle in handles)
+		foreach (var method in handles)
 		{
-			var attributes = reader.GetMethodDefinition(handle).Attributes;
+			var attributes = reader.GetMethodDefinition(method).Attributes;
 
 			// RTSpecialName marks the constructors.
 			if ((attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public && (attributes & MethodAttributes.RTSpecialName) == 0)
-				methods.Add((MethodInfo)type.Module.ResolveMethod(MetadataTokens.GetToken(handle)));
+				methods.Add((MethodInfo)type.Module.ResolveMethod(MetadataTokens.GetToken(method)));
 		}
 
 		return [.. methods];
 	}
 
 	internal PropertyInfo[] GetProperties() =>
-		reader != null && definition.GetProperties().Count == 0 ? [] : type.GetProperties(Declared);
+		image != null && image.Reader.GetTypeDefinition(handle).GetProperties().Count == 0 ? [] : type.GetProperties(Declared);
 
 	internal Type[] GetNestedTypes() =>
-		reader != null && definition.GetNestedTypes().IsEmpty ? [] : type.GetNestedTypes(BindingFlags.Public);
+		image != null && !image.Encloses(handle) ? [] : type.GetNestedTypes(BindingFlags.Public);
+
+	private sealed class Image(MetadataReader reader)
+	{
+		internal readonly MetadataReader Reader = reader;
+		private bool[] enclosing;
+
+		internal static unsafe Image Read(Assembly assembly) =>
+			assembly.TryGetRawMetadata(out var blob, out var length) ? new(new MetadataReader(blob, length)) : null;
+
+		// TypeDefinition.GetNestedTypes maps every nesting of the image, in generic code which no ReadyToRun image holds
+		// for its handle types, so each class's own declaring type is looked up instead.
+		internal bool Encloses(TypeDefinitionHandle type)
+		{
+			var map = Volatile.Read(ref enclosing);
+
+			if (map == null)
+			{
+				map = new bool[Reader.TypeDefinitions.Count + 1];
+
+				foreach (var nested in Reader.TypeDefinitions)
+					if (Reader.GetTypeDefinition(nested).GetDeclaringType() is { IsNil: false } declaring)
+						map[MetadataTokens.GetRowNumber(declaring)] = true;
+
+				Volatile.Write(ref enclosing, map);
+			}
+
+			return map[MetadataTokens.GetRowNumber(type)];
+		}
+	}
 }
