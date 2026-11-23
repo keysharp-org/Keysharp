@@ -11,8 +11,7 @@ public abstract class TestRunner
 	static TestRunner()
 	{
 		Environment.SetEnvironmentVariable("KEYSHARP_TEST_CALLS_PAST_COMPILATION", CallsPastCompilation.ToString(CultureInfo.InvariantCulture));
-		// Compiles the tests make keep their merged images in a store of their own, not the user's.
-		Keysharp.Internals.Scripting.CompiledStore.Folder = Path.Combine(Path.GetTempPath(), "keysharp-test-store");
+
 #if LINUX
 		var isWayland = string.Equals(Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"), "wayland", StringComparison.OrdinalIgnoreCase)
 			|| !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
@@ -109,11 +108,25 @@ public abstract class TestRunner
 		}
 	}
 
+	// The compiles a test makes keep their units in a store of the test's own, not the user's and not another test's, so
+	// what one test compiled is never what another finds kept.
+	private static readonly string storeRoot = Path.Combine(Path.GetTempPath(), "keysharp-test-store");
+
+	private static void UseNewStore()
+	{
+		Keysharp.Internals.Scripting.CompiledStore.ClearMemory();
+		var previous = Keysharp.Internals.Scripting.CompiledStore.Folder;
+		if (previous.StartsWith(storeRoot, StringComparison.OrdinalIgnoreCase))
+			try { Directory.Delete(previous, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+		Keysharp.Internals.Scripting.CompiledStore.Folder = Path.Combine(storeRoot, Guid.NewGuid().ToString("N"));
+	}
+
 	private void ResetScriptState()
 	{
 		s?.Dispose();
 		s = null;
 		hsm = null;
+		UseNewStore();
 
 #if !WINDOWS
 		if (!Script.IsUiInitializationBlocked)

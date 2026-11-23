@@ -304,6 +304,10 @@ namespace Keysharp.Compilation.Syntax
 
 		private sealed class SurfaceReader(BinaryReader reader)
 		{
+			// Resolving a type by its assembly-qualified name loads its assembly by name each time, and every surface names
+			// built-in members: the build is fixed for the process, so each name is resolved once.
+			private static readonly ConcurrentDictionary<string, Type> types = new(StringComparer.Ordinal);
+
 			public ImmutableArray<T> List<T>(Func<T> read)
 			{
 				var count = reader.Read7BitEncodedInt() - 1;
@@ -321,7 +325,7 @@ namespace Keysharp.Compilation.Syntax
 			{
 				var form = (MemberForm)reader.ReadByte();
 				if (form == MemberForm.None) return null;
-				var type = Type.GetType(reader.ReadString(), throwOnError: true);
+				var type = types.GetOrAdd(reader.ReadString(), static name => Type.GetType(name, throwOnError: true));
 				if (form == MemberForm.Type) return type;
 				if (form == MemberForm.Property)
 					return type.GetProperty(reader.ReadString(), BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)

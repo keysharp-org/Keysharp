@@ -26,7 +26,7 @@ public partial class CompilerHelper
 					rebuilt ?? new ScriptCompilationResult());
 		}
 
-		var compilation = new ScriptCompilationResult();
+		var compilation = new ScriptCompilationResult { ReusesUnits = true };
 		// Parsing reads accessors for #Include paths, which need a thread context but not a pseudo-thread slot.
 		Script.TheScript.Threads.EnsureCurrentThreadVariables();
 		try
@@ -34,7 +34,7 @@ public partial class CompilerHelper
 			// What an import reports about itself names no file: none of the application's is at fault.
 			Lower(compilation, import.ScriptPath ?? "*", request.IncludeDirectory, request.AllowPackageRestore,
 				lowerer => lowerer.BuildImport(host, import.Ahk, import.ModuleName, import.Importer, import.ScriptPath, request.IncludeDirectory, request.Defines),
-				errorFile: "*");
+				null, errorFile: "*");
 		}
 		catch (ParseException error)
 		{

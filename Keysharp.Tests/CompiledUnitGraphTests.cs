@@ -341,7 +341,8 @@ public class CompiledUnitGraphTests : TestRunner
 			Assert.That(counters, Has.Length.EqualTo(2));
 			Assert.That(counters[0].CodeId, Is.EqualTo(counters[1].CodeId));
 			Assert.That(counters[0].Bindings, Is.Not.EqualTo(counters[1].Bindings));
-			Assert.That(independentGraph.GetUnit(counters[0].CodeId).CodeImage, Is.EqualTo(sharedGraph.GetUnit(counters[0].CodeId).CodeImage));
+			// The scenarios' Counter files differ in the text of their import, which their keys hold (D16).
+			Assert.That(sharedGraph.Units.Any(unit => unit.Descriptor.CodeId == counters[0].CodeId), Is.False);
 			// Which instances share is link data: the root's code is the same, its bindings are not.
 			Assert.That(independentGraph.EntryInstance.CodeId, Is.EqualTo(sharedGraph.EntryInstance.CodeId));
 
@@ -559,10 +560,11 @@ public class CompiledUnitGraphTests : TestRunner
 					});
 					Assert.That(result.Success, Is.True, result.ErrorText);
 					var report = result.UnitReuseReport;
-					// A program's files without inline C# are its one unit (D18).
+					// A program's files without inline C# are its one unit (D18). A unit compiled from source is emitted here or taken
+					// from the store, which an earlier step's compile of the same file fills.
 					string[] expectedOrigins = output == ScriptCompilationOutput.InMemory ? origins : [.. origins.Where(origin => origin != "emitted"), "emitted"];
-					Assert.That(report.Images.Select(image => image.Origin), Is.EqualTo(expectedOrigins), $"{output}: {imports}");
-					Assert.That(report.Instances.Select(instance => instance.Lowered), Is.EqualTo(expectedOrigins.Select(origin => origin == "emitted")), imports);
+					Assert.That(report.Images.Select(image => image.Origin == "store" ? "emitted" : image.Origin), Is.EqualTo(expectedOrigins), $"{output}: {imports}");
+					Assert.That(report.Instances.Select(instance => instance.Lowered || instance.Reused), Is.EqualTo(expectedOrigins.Select(origin => origin == "emitted")), imports);
 					if (output == ScriptCompilationOutput.InMemory)
 						Assert.That(Execute(result.CompiledGraph), Is.EqualTo(expected), imports);
 				}

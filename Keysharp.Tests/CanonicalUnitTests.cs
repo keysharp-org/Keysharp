@@ -71,28 +71,22 @@ public class CanonicalUnitTests : TestRunner
 	}
 
 	[Test]
-	public void EveryCompileLowersAndEmitsEveryUnit()
+	public void UnchangedUnitsComeFromTheStore()
 	{
 		var entry = WriteGraph(root, Synthetic);
-		IScriptCompilationResult CompileAll(string step)
-		{
-			var result = Compile(entry);
-			var report = result.UnitReuseReport;
-			Assert.That(report.Instances, Has.Length.EqualTo(11), step);
-			Assert.That(report.Instances.All(instance => instance.Lowered), Is.True, step);
-			Assert.That(report.Images.Select(image => (image.CodeId, image.Status, image.Origin)),
-				Is.EqualTo(report.Instances.Select(instance => (instance.CodeId, "emit", "emitted"))), step);
-			return result;
-		}
-
-		var first = CompileAll("first");
-		var again = CompileAll("unchanged");
+		var first = Compile(entry);
+		Assert.That(first.UnitReuseReport.Instances, Has.Length.EqualTo(11));
+		Assert.That(first.UnitReuseReport.Instances.All(instance => instance.Lowered && instance.Emitted && !instance.Reused), Is.True, "first");
+		var again = Compile(entry);
+		Assert.That(again.UnitReuseReport.Instances.All(instance => !instance.Lowered && !instance.Emitted && instance.Reused), Is.True, "unchanged");
+		Assert.That(again.UnitReuseReport.Images.All(image => image.Status == "hit" && image.Origin == "store"), Is.True, "unchanged");
 		Assert.That(CompiledUnitFormat.Pack(again.CompiledGraph), Is.EqualTo(CompiledUnitFormat.Pack(first.CompiledGraph)),
-			"compiling again gives the same bytes");
+			"the kept units give the graph a compile gives");
 		Assert.That(again.WarningText, Does.Contain("unit-cache-warning").And.EqualTo(first.WarningText));
 
 		File.AppendAllText(entry, "edited := 1\n");
-		_ = CompileAll("main edited");
+		var edited = Compile(entry).UnitReuseReport;
+		Assert.That(Instances(edited, root).Where(entry => entry.Value.Instance.Lowered).Select(entry => entry.Key), Is.EqualTo(new[] { "main.ahk" }), "main edited");
 	}
 
 	[Test]
@@ -103,9 +97,11 @@ public class CanonicalUnitTests : TestRunner
 		var report = result.UnitReuseReport;
 		var units = Instances(report, root);
 		AssertEqualContent(report);
-		// Shared and Dep have equal surfaces, so all four twins have one CodeId and the graph stores their image once.
+		// Twins of one text have one CodeId, and the graph stores their image once. The shared and the independent twins
+		// import by different paths, which are tokens of their files, so the two pairs are keyed apart (D16).
 		var twin = units[SharedTwin1].CodeId;
-		Assert.That(units[IndepTwinA].CodeId, Is.EqualTo(twin));
+		Assert.That(units[SharedTwin2].CodeId, Is.EqualTo(twin));
+		Assert.That(units[IndepTwinA].CodeId, Is.Not.EqualTo(twin));
 		Assert.That(result.CompiledGraph.Units.Count(unit => unit.Descriptor.CodeId == twin), Is.EqualTo(1));
 		// Aliases share the one Shared instance; independent twins bind separate equal-content Dep instances.
 		Assert.That(units[SharedTwin1].Instance.Bindings, Is.EqualTo(units[SharedTwin2].Instance.Bindings));
@@ -192,20 +188,20 @@ public class CanonicalUnitTests : TestRunner
 			+ "Fails() => Error(\"x\").Line\n#Include \"Lib.inc.ahk\"\n#IncludeAgain \"Lib.inc.ahk\"\nG := 1\nH() {\n\tG := 2\n}\n";
 		// Only the warnings selected change; a relocated line count comes with them.
 		var policies = new[] { "#Warn VarUnset, Off\n", "#Warn VarUnset, StdOut\n", "#Warn VarUnset, StdOut\n#Warn LocalSameAsGlobal, StdOut\n" };
-		string codeId = null;
-		byte[] image = null;
+		// A #Warn line is a token of the library's, so each policy compiles it (D16): the code it lowers to is the same.
+		string code = null;
 		var warnings = new List<int>();
 		foreach (var policy in policies)
 		{
 			var directory = Path.Combine(root, "policy" + warnings.Count);
 			var main = WriteGraph(directory, [("main.ahk", "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Warn LocalSameAsGlobal, Off\n#Import \"Lib.ahk\" as Lib\n"
 				+ "FileAppend(\"line=\" Lib.Fails(), \"*\")\n"), ("Lib.ahk", policy + body), ("Lib.inc.ahk", "Included := Missing\n")]);
-			var result = Compile(main);
-			var lib = Instances(result.UnitReuseReport, directory)["lib.ahk"].CodeId;
-			codeId ??= lib;
-			Assert.That(lib, Is.EqualTo(codeId), policy);
-			image ??= result.CompiledGraph.GetUnit(lib).CodeImage;
-			Assert.That(result.CompiledGraph.GetUnit(lib).CodeImage, Is.EqualTo(image), policy);
+			var (bytes, text, result) = new CompilerHelper().CompileCodeToByteArray(main, "main", emitArtifact: false, reportUnitReuse: true);
+			Assert.That(bytes, Is.Not.Null, text);
+			var lowered = result.LoweringInputs.Single(input => Path.GetFileName(input.File) == "Lib.ahk").Code;
+			var libCode = string.Join("\n", lowered.Modules.Select(module => Microsoft.CodeAnalysis.SyntaxNodeExtensions.NormalizeWhitespace(module.Class).ToFullString()));
+			code ??= libCode;
+			Assert.That(libCode, Is.EqualTo(code), policy);
 			var output = Execute(result.CompiledGraph);
 			var failLine = System.Array.FindIndex((policy + body).Split('\n'), line => line.StartsWith("Fails()", StringComparison.Ordinal)) + 1;
 			Assert.That(output, Does.EndWith("line=" + failLine), policy);

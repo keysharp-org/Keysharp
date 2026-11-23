@@ -92,49 +92,56 @@ namespace Keysharp.Compilation.Syntax
 				hasInline = own.Any(module => program.InlineBlocksOf(module).Count != 0);
 			}
 
-			/// <summary>A surface with what emission adds to lowering's: compiled bases and the references of inline C#.</summary>
-			public UnitSurface Complete() => Build() with
-			{
-				CompiledBases = CompiledBases(),
-				References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
-			};
-
+			/// <summary>
+			/// A surface with what emission adds to lowering's: compiled bases and the references of inline C#. It is the binding
+			/// part <see cref="Build"/> read, built once, with each script or inline C# class's root and inherited operators taken
+			/// from the bases resolved since, which are all of <see cref="Build"/> they can change.
+			/// </summary>
 			// A class compiled into a .cks is compiled against as it is in its image, which the image's hash stands for.
-			private ImmutableArray<string> CompiledBases()
+			public UnitSurface Complete()
 			{
-				var compiled = new List<SealedInstance>();
-				void Add(SealedInstance instance)
+				var surface = Build();
+				var finished = new Dictionary<SurfaceClass, SurfaceClass>(ReferenceEqualityComparer.Instance);
+				SurfaceClass Finish(SurfaceClass shape)
 				{
-					if (compiled.Contains(instance)) return;
-					compiled.Add(instance);
-					foreach (var dependency in instance.Instance.Bindings)
-						Add(instance.Artifact.Instances[dependency]);
-				}
-				void Visit(ClassDecl type)
-				{
-					foreach (var nested in type.Nested) Visit(nested);
-					var seen = new HashSet<ClassDecl>(ReferenceEqualityComparer.Instance);
-					for (var current = type; current != null && seen.Add(current);)
+					if (shape == null) return null;
+					if (finished.TryGetValue(shape, out var done)) return done;
+					var (root, operators) = declarations.GetValueOrDefault(shape) switch
 					{
-						if (program._classBases.GetValueOrDefault(current) is not { Type: { } path } resolved) return;
-						if (resolved is { Module: null, Decl: null, InlineDeclaration: null })
-						{
-							Add(program.CompiledOwner(path).Group.Sealed);
-							return;
-						}
-						current = resolved.Decl;
-					}
+						ClassDecl type => program.ClassChain(type),
+						TypeDeclarationSyntax type => program.InlineChain(type),
+						_ => (shape.Root, shape.InheritsOperators),
+					};
+					return finished[shape] = shape with
+					{
+						Root = root, InheritsOperators = operators,
+						Nested = shape.Nested.IsDefault ? default : [.. shape.Nested.Select(Finish)],
+					};
 				}
-				foreach (var module in own)
-					foreach (var type in module.Body.OfType<ClassDecl>())
-						Visit(type);
-				return [.. compiled.Select(instance => instance.ImageHash)];
+				SurfaceTarget Target(SurfaceTarget target) => target?.Class == null ? target : target with { Class = Finish(target.Class) };
+				return surface with
+				{
+					Own = [.. surface.Own.Select(module => module with { Bindings = [.. module.Bindings.Select(binding => binding with { Target = Target(binding.Target) })] })],
+					Tables = [.. surface.Tables.Select(table => table with { Names = [.. table.Names.Select(name => name with { Target = Target(name.Target) })] })],
+					CompiledBases = [.. program.CompiledBases(own).Select(instance => instance.ImageHash)],
+					References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
+				};
 			}
 
 			public List<ModuleInfo> Modules => modules;
 			public List<ModuleInfo> Tops => tops;
 
-			public UnitSurface Build()
+			// The class shapes of script and inline C# classes, by the declarations whose bases give their roots and operators.
+			private readonly Dictionary<SurfaceClass, object> declarations = new(ReferenceEqualityComparer.Instance);
+			// A class is shaped once, however many names of the unit's tables bind it.
+			private readonly Dictionary<(object Declaration, string Path), SurfaceClass> shapes = [];
+			private UnitSurface built;
+
+			/// <summary>The binding part of the unit's surface, built once: resolving class bases reads it before
+			/// <see cref="Complete"/> gives the whole surface.</summary>
+			public UnitSurface Build() => built ??= BuildSurface();
+
+			private UnitSurface BuildSurface()
 			{
 				GatherVocabulary();
 				var owned = own.Select(Own).ToArray();
@@ -317,7 +324,10 @@ namespace Keysharp.Compilation.Syntax
 					DeclaredName = module.Enclosing != null && module != module.Group.Root && module.ClassName != module.DeclaredName ? module.DeclaredName : null,
 					BackCompat = IsBackCompat(module.Compat ?? module.Group.Root.Compat),
 					StatementModes = [.. module.Stream.Select(entry => entry.Modes)],
-					AppAllowed = program._mainGroup != null && module == program._mainGroup.Root && !program.IsImport,
+					// Only a module with #App is told whether it is the application's, so a file without one is the same unit as the
+					// program's file and as an import (R9).
+					AppAllowed = program._mainGroup != null && module == program._mainGroup.Root && !program.IsImport
+						&& nodes.OfType<DirectiveStmt>().Any(directive => string.Equals(directive.Name, "app", StringComparison.OrdinalIgnoreCase)),
 					Variables = Canonical(module, module.DirectVariables),
 					ExportedVariables = Canonical(module, module.Exports.Where(export => export.Value == ExportK.Variable
 						&& module.OwnBindings.ContainsKey(export.Key)).Select(export => export.Key)),
@@ -413,18 +423,22 @@ namespace Keysharp.Compilation.Syntax
 
 			private SurfaceClass Inline(TypeDeclarationSyntax type, string path, ModuleInfo owner)
 			{
+				if (shapes.TryGetValue((type, path), out var known)) return known;
 				var facts = program.InlineFacts(type);
 				var constructor = type.Members.OfType<MethodDeclarationSyntax>().FirstOrDefault(method => IsScriptVisible(method)
 					&& !program.InlineFacts(method).Hidden && !method.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword))
 					&& method.Identifier.ValueText == "__New");
 				var (root, operators) = program.InlineChain(type);
-				return new(Spelling(program.InlineDeclaredName(type, type.Identifier.ValueText), owner), path, facts.StructClass,
+				var shape = new SurfaceClass(Spelling(program.InlineDeclaredName(type, type.Identifier.ValueText), owner), path, facts.StructClass,
 					constructor == null ? default : Caseless(program.InlineParameters(constructor)), root, operators,
 					[.. InlineNested(type.Members).Select(nested => Inline(nested, path + "." + nested.Identifier.Text, owner))]);
+				declarations[shape] = type;
+				return shapes[(type, path)] = shape;
 			}
 
 			private SurfaceClass Script(ClassDecl type, string path, ModuleInfo owner)
 			{
+				if (shapes.TryGetValue((type, path), out var known)) return known;
 				var constructor = type.Methods.FirstOrDefault(method => !method.Static && StringComparer.OrdinalIgnoreCase.Equals(method.Name, "__New"));
 				var inline = (type.CSharpBlocks ?? []).SelectMany(block => program.Parsed(block).Members).ToList();
 				var (root, operators) = program.ClassChain(type);
@@ -432,8 +446,10 @@ namespace Keysharp.Compilation.Syntax
 				var nested = Mentioned(type.Nested, item => item.Name)
 					.Select(item => Script(item, path + "." + NameMangler.ClassType(item.Name), owner))
 					.Concat(InlineNested(inline).Select(item => Inline(item, path + "." + item.Identifier.Text, owner)));
-				return new(Spelling(type.Name, owner), path, type.IsStruct, constructor == null ? default : Caseless(Parameters(constructor.Params)),
+				var shape = new SurfaceClass(Spelling(type.Name, owner), path, type.IsStruct, constructor == null ? default : Caseless(Parameters(constructor.Params)),
 					root, operators, [.. nested]);
+				declarations[shape] = type;
+				return shapes[(type, path)] = shape;
 			}
 
 			private IEnumerable<T> Mentioned<T>(IEnumerable<T> classes, Func<T, string> name) =>
@@ -588,9 +604,12 @@ namespace Keysharp.Compilation.Syntax
 
 		private string _referenceKey;
 
+		/// <summary>Builds every surface anew after the bases are resolved, as a test compares with the surfaces built once.</summary>
+		internal static bool FreshSurfaces { get; set; }
+
 		private UnitInput CreateUnitInput(ModuleInfo[] own)
 		{
-			var builder = new SurfaceBuilder(this, own);
+			var builder = (FreshSurfaces ? null : _surfaceBuilders.GetValueOrDefault(own)) ?? new SurfaceBuilder(this, own);
 			var surface = builder.Complete();
 			return new UnitInput
 			{

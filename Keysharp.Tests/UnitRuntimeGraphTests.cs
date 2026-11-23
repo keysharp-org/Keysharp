@@ -59,7 +59,7 @@ public class UnitRuntimeGraphTests : TestRunner
 		var main = Write("before/main.ahk", Directives + "#Import \"Lib.ahk\" as Lib\nx := Lib.Value()\n");
 		var first = Compile(main);
 		var before = CompiledUnitFormat.Read(new MemoryStream(Transport(first)));
-		File.WriteAllText(library, "; heading\n\n#Warning current warning\nValue() => A_LineNumber\n");
+		File.WriteAllText(library, "; heading\n\n\nValue() => A_LineNumber\n");
 		var edited = Compile(main);
 		var after = CompiledUnitFormat.Read(new MemoryStream(Transport(edited)));
 		Assert.That(edited.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
@@ -67,8 +67,12 @@ public class UnitRuntimeGraphTests : TestRunner
 		var beforeSource = before.Instances.Single(instance => instance.CodeId == libraryId).Source;
 		var afterSource = after.Instances.Single(instance => instance.CodeId == libraryId).Source;
 		Assert.That(afterSource.Sites.Max(site => site.Line), Is.GreaterThan(beforeSource.Sites.Max(site => site.Line)));
-		Assert.That(edited.WarningText, Does.Contain("current warning"));
 		Assert.That(after.GetUnit(libraryId).CodeImage, Is.EqualTo(before.GetUnit(libraryId).CodeImage));
+		// A #Warning that appears compiles its module (D16), and the warning is reported.
+		File.WriteAllText(library, "; heading\n\n#Warning current warning\nValue() => A_LineNumber\n");
+		var warned = Compile(main);
+		Assert.That(warned.WarningText, Does.Contain("current warning"));
+		File.WriteAllText(library, "; heading\n\n\nValue() => A_LineNumber\n");
 		Directory.Move(Path.Combine(directory, "before"), Path.Combine(directory, "elsewhere"));
 		var relocated = Compile(Path.Combine(directory, "elsewhere", "main.ahk"));
 		var moved = CompiledUnitFormat.Read(new MemoryStream(Transport(relocated)));
@@ -86,10 +90,7 @@ public class UnitRuntimeGraphTests : TestRunner
 		var view = CompiledUnitFormat.Read(new MemoryStream(runtime, writable: false));
 		Assert.That(view.Units.Length, Is.EqualTo(result.CompiledGraph.Units.Length));
 		foreach (var unit in view.Units)
-		{
-			var original = result.CompiledGraph.GetUnit(unit.Descriptor.CodeId);
-			Assert.That(unit.CodeImage, Is.EqualTo(original.CodeImage));
-		}
+			AssertTransported(view, result.CompiledGraph, unit.Descriptor.CodeId);
 		Assert.That(view.Units.SelectMany(unit => unit.Descriptor.Modules).All(module => module.Names.IsDefault), Is.True);
 		Assert.That(view.Instances.SelectMany(instance => instance.Source.Files).Select(file => (file.Name, file.LineFile, file.Text)),
 			Is.EqualTo(result.CompiledGraph.Instances.SelectMany(instance => instance.Source.Files).Select(file => (file.Name, file.LineFile, file.Text))));
@@ -172,7 +173,7 @@ public class UnitRuntimeGraphTests : TestRunner
 		var view = CompiledUnitFormat.Read(new MemoryStream(bytes));
 		var copies = view.Instances.GroupBy(instance => instance.CodeId).Single(group => group.Count() == 2);
 		Assert.That(view.Units.Count(unit => unit.Descriptor.CodeId == copies.Key), Is.EqualTo(1));
-		Assert.That(view.GetUnit(copies.Key).CodeImage, Is.EqualTo(result.CompiledGraph.GetUnit(copies.Key).CodeImage));
+		AssertTransported(view, result.CompiledGraph, copies.Key);
 		Assert.That(Execute(bytes), Is.EqualTo("PASS"));
 		Assert.That(Execute(Transport(Compile(main))), Is.EqualTo("PASS"), "a repeated execution gets fresh state from equal canonical bytes");
 	}
@@ -220,9 +221,24 @@ public class UnitRuntimeGraphTests : TestRunner
 		var bytes = Transport(result);
 		var view = CompiledUnitFormat.Read(new MemoryStream(bytes));
 		foreach (var library in libraries)
-			Assert.That(view.GetUnit(library.Descriptor.CodeId).CodeImage, Is.EqualTo(library.CodeImage));
+			AssertTransported(view, graph, library.Descriptor.CodeId);
 		Assert.That(Execute(bytes), Is.EqualTo("PASS"));
 		Assert.That(Execute(Transport(Compile(main))), Is.EqualTo("PASS"), "both selected implementations load with fresh state again");
+	}
+
+	// A run's graph carries a unit's code once: a unit that loads from a merged image comes without its own (D18).
+	private static void AssertTransported(CompiledUnitGraph view, CompiledUnitGraph original, string codeId)
+	{
+		var unit = view.GetUnit(codeId);
+		if (!unit.InMergedImage)
+		{
+			Assert.That(unit.CodeImage, Is.EqualTo(original.GetUnit(codeId).CodeImage));
+			return;
+		}
+		Assert.That(unit.CodeImage, Is.Empty);
+		var held = view.Instances.Select((instance, index) => (instance, index)).Where(entry => entry.instance.CodeId == codeId).Select(entry => entry.index);
+		Assert.That(held.All(index => view.Merged.Any(image => image.Instances.Contains(index))), Is.True);
+		Assert.That(view.Merged.Select(image => image.CodeImage), Is.EqualTo(original.Merged.Select(image => image.CodeImage)));
 	}
 
 	private string Write(string relative, string text)

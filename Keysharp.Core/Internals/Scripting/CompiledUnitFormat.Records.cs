@@ -121,6 +121,7 @@ public static partial class CompiledUnitFormat
 	{
 		if (!Present(writer, descriptor)) return;
 		WriteText(writer, descriptor.CreatorVersion);
+		WriteText(writer, descriptor.Key);
 		WriteText(writer, descriptor.CodeId);
 		WriteImmutable(writer, descriptor.Modules, WriteModule);
 		writer.Write(descriptor.SourceSiteCount);
@@ -135,6 +136,7 @@ public static partial class CompiledUnitFormat
 	private static UnitDescriptor ReadDescriptor(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
 	{
 		CreatorVersion = ReadText(reader),
+		Key = ReadText(reader),
 		CodeId = ReadText(reader),
 		Modules = ReadImmutable(reader, ReadModule),
 		SourceSiteCount = reader.ReadInt32(),

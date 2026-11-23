@@ -18,9 +18,9 @@ public partial class CompilerHelper
 	// Roslyn's error for a program whose string literals exceed one assembly's user string heap.
 	private const string TooManyUserStrings = "CS8103";
 
-	/// <summary>One unit of the request's graph: its source groups, its modules, the instances its slots bind, and what
-	/// emitting it takes and gives.</summary>
-	private sealed class PlannedUnit
+	/// <summary>One unit of the request's graph: its source groups, its modules, the instances its slots bind, its key, and
+	/// what emitting it takes and gives, or the entry an earlier compile of its key kept.</summary>
+	internal sealed class PlannedUnit
 	{
 		internal int Index;
 		internal int[] Groups = [];
@@ -28,6 +28,16 @@ public partial class CompilerHelper
 		// Each top-level module class's unit-local name.
 		internal readonly Dictionary<string, string> TopLevelTypeNames = new(StringComparer.Ordinal);
 		internal readonly List<int> Slots = [];
+		// The first slots, which the code can name: those of the modules its surfaces number, then its compiled bases. Only
+		// these are in the key and compiled against.
+		internal int KeyedSlots;
+		internal int[] Widths = [];
+		internal string[] Stubs = [];
+		internal HashSet<int> CompiledSlots = [];
+		internal Dictionary<int, int> SlotOf = [];
+		internal string Key;
+		internal UnitEntry Entry;
+		internal string[] InlineWarnings = [];
 		internal bool IsProgram;
 		internal CompiledUnit Unit;
 		internal UnitInstance Instance;
@@ -54,17 +64,25 @@ public partial class CompilerHelper
 
 	/// <summary>Where a module is in the graph: the instance holding it, its module slot there and its type's metadata
 	/// name below the instance's namespace.</summary>
-	private readonly record struct ModulePlace(int Instance, int Slot, string TypeName);
+	internal readonly record struct ModulePlace(int Instance, int Slot, string TypeName);
+
+	/// <summary>The request's units as the link step places them, which is known before anything is lowered.</summary>
+	internal sealed class UnitLinks
+	{
+		internal PlannedUnit[] Units;
+		internal Dictionary<string, ModulePlace> Places;
+		internal List<IReadOnlyDictionary<string, byte[]>> AssetScopes;
+		internal int ProgramWidth;
+	}
 
 	/// <summary>
-	/// Emits the request's units, as its planner grouped them, and links the program's graph. The selected artifacts'
-	/// instances come first, unchanged. Each other unit binds its slots, takes its part of the program's source metadata,
-	/// computes its CodeId from what it is emitted from, which names no path and no other unit's image, and is emitted
-	/// against declaration stubs made from its surface, in any order and in parallel. A .cks, .dll or executable's
-	/// program unit is emitted last, as the assembly carrying the graph. Adds one record per instance to
-	/// <paramref name="images"/> unless it is null. Returns the error text when a unit fails to emit.
+	/// Places the request's units, from its plan and its files' inputs to lowering, before any is lowered: each unit's modules
+	/// and slots, the stubs it compiles against and its key (D10, design 3.4). The key is the build, each of the unit's files'
+	/// token streams and surface, and how the unit's slots are filled: what the unit's image can be is a function of it. A
+	/// slot of a module the surfaces number comes first, in their order, then the instances of compiled bases; other
+	/// dependencies follow, which the code never names.
 	/// </summary>
-	private string BuildUnitGraph(ScriptCompilationResult compilation, string exeDir, string applicationName, List<UnitImageReport> images, bool emitCode)
+	private static UnitLinks PlanLinks(ScriptCompilationResult compilation, string applicationName)
 	{
 		var plan = compilation.UnitPlan ?? throw new InvalidOperationException("The compilation has no unit plan.");
 		var sealedCount = plan.Sealed.Length;
@@ -89,10 +107,8 @@ public partial class CompilerHelper
 				assetScopes.Add(instance.Assets);
 			}
 			unit.Instance = new UnitInstance { CodeId = instance.Instance.CodeId, Bindings = [.. unit.Slots], Source = instance.Source, AssetScope = assetScope };
-			images?.Add(UnitImageReport.Pinned(unit.Unit));
 		}
 
-		static string Top(string module) => module.IndexOf('.') is var dot and >= 0 ? module[..dot] : module;
 		for (var position = 0; position < plan.Units.Length; position++)
 		{
 			var index = sealedCount + position;
@@ -113,9 +129,8 @@ public partial class CompilerHelper
 			}
 		}
 
-		// Each unit's slots: the units its classes' aliases name, in the order its code names them, then those the rest of
-		// its bindings reach and the compiled images its classes extend.
-		var topClasses = compilation.ModuleClasses;
+		var inputs = (compilation.LoweringInputs ?? []).ToDictionary(input => input.Root, StringComparer.Ordinal);
+		var surfaces = inputs.ToDictionary(entry => entry.Key, entry => (Input: entry.Value, Surface: UnitSurface.Decode(entry.Value.Surface)), StringComparer.Ordinal);
 		for (var position = 0; position < plan.Units.Length; position++)
 		{
 			var unit = units[sealedCount + position];
@@ -123,9 +138,13 @@ public partial class CompilerHelper
 			{
 				if (instance != unit.Index && !unit.Slots.Contains(instance)) unit.Slots.Add(instance);
 			}
-			foreach (var top in unit.TopLevelTypeNames.Keys)
-				foreach (var alias in compilation.ScopeAliases.GetValueOrDefault(top, []))
-					Bind(places[alias].Instance);
+			foreach (var group in unit.Groups)
+				if (inputs.TryGetValue(plan.Groups[group].Root, out var input))
+					foreach (var top in input.Tops)
+						if (places.TryGetValue(top, out var place)) Bind(place.Instance);
+			foreach (var instance in plan.CompiledBases[position])
+				Bind(instance);
+			unit.KeyedSlots = unit.Slots.Count;
 			foreach (var group in unit.Groups)
 			{
 				foreach (var dependency in plan.Groups[group].Dependencies)
@@ -133,18 +152,12 @@ public partial class CompilerHelper
 				foreach (var instance in plan.Groups[group].SealedDependencies)
 					Bind(instance);
 			}
-			foreach (var instance in plan.CompiledBases[position])
-				Bind(instance);
 		}
 
 		var programWidth = UnitNames.Width;
 		if (plan.ProgramUnit >= 0 && !compilation.ExportsProject)
-		{
-			if (ProgramNameProblem(applicationName, compilation.Manifest?.Name != null, compilation.ScriptPath, compilation.ReferenceSnapshot) is { } problem)
-				return problem;
 			programWidth = Math.Max(programWidth, Math.Max(Encoding.UTF8.GetByteCount(applicationName),
 				Encoding.UTF8.GetByteCount(UnitLinker.EscapeAssemblyName(applicationName))));
-		}
 
 		// A program run from its file keeps the name it was written under, which a unit a run-time import adds binds it by. Any
 		// other compiled instance is loaded under a name of its own.
@@ -169,25 +182,94 @@ public partial class CompilerHelper
 			return sealedWidths[instance];
 		}
 
+		var buildKey = Build;
+		for (var position = 0; position < plan.Units.Length; position++)
+		{
+			var unit = units[sealedCount + position];
+			unit.SlotOf = unit.Slots.Select((instance, slot) => (instance, slot)).ToDictionary(entry => entry.instance, entry => entry.slot);
+			unit.Widths = [.. unit.Slots.Select(instance => instance < sealedCount ? SealedWidth(instance)
+				: instance == sealedCount + plan.ProgramUnit ? programWidth : UnitNames.Width)];
+			// What each slot is compiled against: a class of a .cks the unit extends is compiled against that file's image, every
+			// other slot against a stub made from the surfaces of the unit's files.
+			unit.CompiledSlots = [.. plan.CompiledBases[position].Select(instance => unit.SlotOf[instance])];
+			unit.Stubs = StubTexts(unit, unit.CompiledSlots, unit.SlotOf, units, places, surfaces);
+
+			using var key = new UnitKeyWriter();
+			key.Add(buildKey);
+			key.Add(unit.Groups.Length.ToString(CultureInfo.InvariantCulture));
+			foreach (var group in unit.Groups)
+			{
+				// A group without input is a file without modules of its own to lower.
+				if (!inputs.TryGetValue(plan.Groups[group].Root, out var input))
+				{
+					key.Add("");
+					continue;
+				}
+				key.Add(input.Streams.Count.ToString(CultureInfo.InvariantCulture));
+				foreach (var stream in input.Streams) key.AddBytes(stream);
+				key.AddBytes(input.Surface);
+				// Where each module the surface numbers is: the unit itself or a slot, and the type there.
+				foreach (var top in input.Tops)
+					key.Add(!places.TryGetValue(top, out var place) ? "?"
+						: (place.Instance == unit.Index ? "-1" : unit.SlotOf[place.Instance].ToString(CultureInfo.InvariantCulture)) + ":" + place.TypeName);
+			}
+			key.Add(unit.KeyedSlots.ToString(CultureInfo.InvariantCulture));
+			for (var slot = 0; slot < unit.KeyedSlots; slot++)
+			{
+				key.Add(unit.Widths[slot].ToString(CultureInfo.InvariantCulture));
+				// A compiled base is named by its image's hash, as the surface names it (D24), and by how its own slots map to the unit's.
+				key.Add(unit.CompiledSlots.Contains(slot)
+					? "image:" + plan.Sealed[unit.Slots[slot]].ImageHash + ":" + string.Join(',', units[unit.Slots[slot]].Slots
+						.Select(bound => unit.SlotOf.TryGetValue(bound, out var at) ? at : -1))
+					: unit.Stubs[slot]);
+			}
+			key.Add(unit.IsProgram ? "program" : "");
+			unit.Key = key.Finish();
+		}
+		return new UnitLinks { Units = units, Places = places, AssetScopes = assetScopes, ProgramWidth = programWidth };
+	}
+
+	/// <summary>
+	/// Emits the request's units, as its planner grouped them and <see cref="PlanLinks"/> placed them, and links the
+	/// program's graph. The selected artifacts' instances come first, unchanged. A unit whose key an earlier compile kept is
+	/// taken from that entry, with nothing lowered or emitted. Each other unit takes its part of the program's source
+	/// metadata and is emitted under its key's names against declaration stubs made from its surface, in any order and in
+	/// parallel. Its CodeId is its key with the interfaces its modules have in this program, which binding describes. A
+	/// .cks, .dll or executable's program unit is emitted last, as the assembly carrying the graph. Adds one record per
+	/// instance to <paramref name="images"/> unless it is null. Returns the error text when a unit fails to emit.
+	/// </summary>
+	private string BuildUnitGraph(ScriptCompilationResult compilation, string exeDir, string applicationName, List<UnitImageReport> images, bool emitCode)
+	{
+		var plan = compilation.UnitPlan ?? throw new InvalidOperationException("The compilation has no unit plan.");
+		var links = compilation.Links ?? throw new InvalidOperationException("The compilation's units are not placed.");
+		var sealedCount = plan.Sealed.Length;
+		var units = links.Units;
+		var places = links.Places;
+		foreach (var unit in units.Take(sealedCount))
+			images?.Add(UnitImageReport.Pinned(unit.Unit));
+
+		static string Top(string module) => module.IndexOf('.') is var dot and >= 0 ? module[..dot] : module;
+		var topClasses = compilation.ModuleClasses;
+		if (plan.ProgramUnit >= 0 && !compilation.ExportsProject
+			&& ProgramNameProblem(applicationName, compilation.Manifest?.Name != null, compilation.ScriptPath, compilation.ReferenceSnapshot) is { } problem)
+			return problem;
+
 		var parseOptions = new CSharpParseOptions(LanguageVersion.LatestMajor, DocumentationMode.None, SourceCodeKind.Regular);
 		var inlineTrees = BuildInlineTrees(compilation, parseOptions);
 		var libraryReferences = CompilationReferences(exeDir, false);
-		string libraryReferenceKey = null, inlineReferenceKey = null;
-		var surfaces = (compilation.LoweringInputs ?? []).ToDictionary(input => input.Root, input => (Input: input, Surface: UnitSurface.Decode(input.Surface)),
-			StringComparer.Ordinal);
-		var buildKey = BuildKey();
 		var emitted = new List<PlannedUnit>(plan.Units.Length);
 		try
 		{
 			for (var position = 0; position < plan.Units.Length; position++)
 			{
 				var unit = units[sealedCount + position];
+				var entry = unit.Entry;
 				bool Owns(string module) => places.TryGetValue(Top(module), out var place) && place.Instance == unit.Index;
-				var slotOf = unit.Slots.Select((instance, slot) => (instance, slot)).ToDictionary(entry => entry.instance, entry => entry.slot);
+				var slotOf = unit.SlotOf;
 
 				// The scopes in the unit's order, under their unit-local names. Each addresses its sites from its base, which
 				// follows the sites of the classes before it in the instance's table, and its aliases name the unit's own
-				// classes or those of the slots, abstractly here, as the vocabulary is made from them.
+				// classes or those of the slots, abstractly here, as the vocabulary is made from the key.
 				var siteOrder = new List<int> { 0 };
 				var scopes = new List<(string Top, string Name, int Offset, (int Slot, string Path)[] Targets)>();
 				foreach (var (top, name) in unit.TopLevelTypeNames)
@@ -235,51 +317,20 @@ public partial class CompilerHelper
 					.Order(StringComparer.OrdinalIgnoreCase)];
 				var components = Requirements(plan.Schedule.Components);
 				var providers = Requirements(plan.Schedule.Providers);
-				// Inline C# is compiled against the broader framework and package references; other code only needs the curated set.
-				var isPartial = ownInline.Length != 0;
-				unit.References = isPartial ? compilation.ReferenceSnapshot : libraryReferences;
-				var referenceKey = isPartial ? inlineReferenceKey ??= ReferenceKey(unit.References) : libraryReferenceKey ??= ReferenceKey(libraryReferences);
-				var moduleBytes = JsonSerializer.SerializeToUtf8Bytes(modules, unitInterfaceJsonOptions);
-				// What each slot is compiled against: a class of a .cks the unit extends is compiled against that file's
-				// image, every other slot against a stub made from the surfaces of the unit's files.
-				var compiledSlots = plan.CompiledBases[position].Select(instance => slotOf[instance]).ToHashSet();
-				var stubs = StubTexts(unit, compiledSlots, slotOf, units, places, surfaces);
-				var widths = unit.Slots.Select(instance => instance < sealedCount ? SealedWidth(instance)
-					: instance == sealedCount + plan.ProgramUnit ? programWidth : UnitNames.Width).ToArray();
 
+				// The image is its key's. The interfaces are this program's, as a name a wildcard import supplies is in them and in
+				// no key (D16), so the CodeId holds both.
 				string codeId;
 				using (var key = new UnitKeyWriter())
 				{
-					key.Add(buildKey);
-					key.Add(scopes.Count.ToString(CultureInfo.InvariantCulture));
-					foreach (var (top, name, offset, targets) in scopes)
-					{
-						key.Add(UnitKeyWriter.HashOf(writer => UnitKeyWriter.WriteTree(writer, RenameClass(topClasses[top], "_"))));
-						key.Add(name);
-						key.Add(offset.ToString(CultureInfo.InvariantCulture));
-						key.Add(targets.Length.ToString(CultureInfo.InvariantCulture));
-						foreach (var (slot, path) in targets) key.Add(slot.ToString(CultureInfo.InvariantCulture) + ":" + path);
-					}
-					key.Add(hasOperators ? "operators" : "");
-					key.AddBytes(moduleBytes);
-					key.Add(codeSites.ToString(CultureInfo.InvariantCulture));
+					key.Add(unit.Key);
+					key.AddBytes(JsonSerializer.SerializeToUtf8Bytes(modules, unitInterfaceJsonOptions));
 					key.Add(unit.Slots.Count.ToString(CultureInfo.InvariantCulture));
-					for (var slot = 0; slot < unit.Slots.Count; slot++)
-					{
-						key.Add(widths[slot].ToString(CultureInfo.InvariantCulture));
-						key.Add(compiledSlots.Contains(slot) ? "image:" + units[unit.Slots[slot]].Unit.Descriptor.CodeId : stubs[slot]);
-					}
-					key.Add(referenceKey);
-					key.Add(string.Join('\n', capabilities));
-					key.Add(persistent ? "persistent" : "");
-					key.Add(string.Join('\n', components));
-					key.Add(string.Join('\n', providers));
-					AddInlineInputs(key, ownInline, unit.InlineFileNames);
 					if (unit.IsProgram)
 					{
 						// The program's own unit carries the other units and the application, and is named by it.
 						key.Add(applicationName);
-						foreach (var other in units.Where(other => other != unit)) key.Add(other.Unit?.Descriptor.CodeId ?? "");
+						foreach (var other in units.Where(other => other != unit)) key.Add(other.Unit?.Descriptor.CodeId ?? other.Key ?? "");
 						foreach (var attribute in compilation.ApplicationAttributes) key.Add(attribute.Attr + "=" + attribute.Value);
 						foreach (var (name, bytes) in CarriedResources(compilation).OrderBy(resource => resource.Key, StringComparer.Ordinal))
 						{
@@ -291,28 +342,10 @@ public partial class CompilerHelper
 					}
 					codeId = key.Finish();
 				}
-
-				var vocabulary = UnitNames.Vocabulary(codeId);
-				// A transpiled project is one unit nothing links, and its C# keeps the namespace its users edit it in (D8).
-				var ns = compilation.ExportsProject ? Keywords.MainNamespaceName : UnitNames.NamespacePlaceholder(vocabulary, 0);
-				unit.Namespace = ns;
-				unit.AssemblyName = UnitNames.AssemblyPlaceholder(vocabulary, 0, unit.IsProgram && !compilation.ExportsProject ? programWidth : UnitNames.Width);
-				NameSyntax Target((int Slot, string Path) target) => SyntaxFactory.ParseName("global::"
-					+ (target.Slot < 0 ? ns : UnitNames.NamespacePlaceholder(vocabulary, target.Slot + 1)) + "." + target.Path.Replace('+', '.'));
-				unit.Tree = CreateUnitTree(ns, topClasses, scopes.Select(scope => (scope.Top, scope.Name, scope.Offset, scope.Targets.Select(Target).ToArray())).ToList(),
-					hasOperators, operatorScopes, unit.IsProgram && !compilation.ExportsProject ? compilation : null);
-				unit.Inline = [.. ownInline.Select(tree => tree.WithRootAndOptions(InUnitNamespace(tree.GetCompilationUnitRoot(), ns), tree.Options))];
-				unit.InlineFiles = [.. ownInlineSources.Select(entry => SourceFile(plan, entry.inline.Module))];
-				unit.ScopeFiles = [.. scopes.Select(scope => (scope.Name, SourceFile(plan, scope.Top)))];
-				unit.Header = $"// Unit {unit.Index}: {string.Join(", ", instanceSource.Files.Take(unit.Groups.Length).Select(file => file.Name))}";
-				unit.SlotReferences = [.. unit.Slots.Select((instance, slot) => compiledSlots.Contains(slot)
-					? CompiledBaseReference(units, instance, slotOf, vocabulary, slot, widths)
-					: CSharpCompilation.Create(UnitNames.AssemblyPlaceholder(vocabulary, slot + 1, widths[slot]),
-						[SyntaxFactory.ParseSyntaxTree(stubs[slot].Replace(StubNamespaceMark, UnitNames.NamespacePlaceholder(vocabulary, slot + 1)), parseOptions)],
-						libraryReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).ToMetadataReference())];
 				unit.Descriptor = new UnitDescriptor
 				{
 					CreatorVersion = CompiledUnitFormat.CreatorVersion,
+					Key = unit.Key,
 					CodeId = codeId,
 					Modules = modules,
 					SourceSiteCount = codeSites,
@@ -324,6 +357,38 @@ public partial class CompilerHelper
 					RequiredProviders = providers,
 				};
 				unit.Instance = new UnitInstance { CodeId = codeId, Bindings = [.. unit.Slots], Source = instanceSource with { CodeId = codeId } };
+				unit.Header = $"// Unit {unit.Index}: {string.Join(", ", instanceSource.Files.Take(unit.Groups.Length).Select(file => file.Name))}";
+
+				if (entry != null)
+				{
+					unit.Descriptor = unit.Descriptor with { Modules = entry.CompleteInterfaces(modules) };
+					unit.Unit = new CompiledUnit { CodeImage = entry.Image, Descriptor = unit.Descriptor };
+					unit.InlineWarnings = entry.InlineWarnings;
+					compilation.InlineWarnings = [.. compilation.InlineWarnings ?? [], .. entry.InlineWarnings];
+					images?.Add(UnitImageReport.Reused(unit.Unit));
+					continue;
+				}
+
+				var vocabulary = UnitNames.Vocabulary(unit.Key);
+				// A transpiled project is one unit nothing links, and its C# keeps the namespace its users edit it in (D8).
+				var ns = compilation.ExportsProject ? Keywords.MainNamespaceName : UnitNames.NamespacePlaceholder(vocabulary, 0);
+				unit.Namespace = ns;
+				unit.AssemblyName = UnitNames.AssemblyPlaceholder(vocabulary, 0, unit.IsProgram && !compilation.ExportsProject ? links.ProgramWidth : UnitNames.Width);
+				NameSyntax Target((int Slot, string Path) target) => SyntaxFactory.ParseName("global::"
+					+ (target.Slot < 0 ? ns : UnitNames.NamespacePlaceholder(vocabulary, target.Slot + 1)) + "." + target.Path.Replace('+', '.'));
+				unit.Tree = CreateUnitTree(ns, topClasses, scopes.Select(scope => (scope.Top, scope.Name, scope.Offset, scope.Targets.Select(Target).ToArray())).ToList(),
+					hasOperators, operatorScopes, unit.IsProgram && !compilation.ExportsProject ? compilation : null);
+				unit.Inline = [.. ownInline.Select(tree => tree.WithRootAndOptions(InUnitNamespace(tree.GetCompilationUnitRoot(), ns), tree.Options))];
+				unit.InlineFiles = [.. ownInlineSources.Select(entry => SourceFile(plan, entry.inline.Module))];
+				unit.ScopeFiles = [.. scopes.Select(scope => (scope.Name, SourceFile(plan, scope.Top)))];
+				// Inline C# is compiled against the broader framework and package references; other code only needs the curated set.
+				unit.References = ownInline.Length != 0 ? compilation.ReferenceSnapshot : libraryReferences;
+				// Only the slots the code can name are compiled against: no other is in the key.
+				unit.SlotReferences = [.. Enumerable.Range(0, unit.KeyedSlots).Select(slot => unit.CompiledSlots.Contains(slot)
+					? CompiledBaseReference(units, unit.Slots[slot], slotOf, vocabulary, slot, unit.Widths)
+					: CSharpCompilation.Create(UnitNames.AssemblyPlaceholder(vocabulary, slot + 1, unit.Widths[slot]),
+						[SyntaxFactory.ParseSyntaxTree(unit.Stubs[slot].Replace(StubNamespaceMark, UnitNames.NamespacePlaceholder(vocabulary, slot + 1)), parseOptions)],
+						libraryReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).ToMetadataReference())];
 				emitted.Add(unit);
 			}
 			compilation.DescribeModules = null;
@@ -345,7 +410,7 @@ public partial class CompilerHelper
 				program.ProgramModuleName = applicationName + ".exe";
 				program.ProgramManifest = compilation.Manifest;
 				program.ProgramOmitsIcon = compilation.OmitsDefaultIcon;
-				var graph = Graph(compilation, plan, units, places, assetScopes, applicationName, carrying: true);
+				var graph = Graph(compilation, plan, units, places, links.AssetScopes, applicationName, carrying: true);
 				EmitUnit(program, ProgramResources(compilation, graph));
 				Complete(compilation, program, images);
 				// The program runs under its own name, written over the slot its units reference it by (D24).
@@ -364,8 +429,29 @@ public partial class CompilerHelper
 		compilation.UnitCodeHeaders = [.. emitted.Select(unit => unit.Header)];
 		compilation.UnitParts = compilation.ExportsProject
 			? [.. emitted.Select(unit => new UnitSourceParts(unit.Inline, unit.InlineFiles, unit.ScopeFiles))] : null;
-		compilation.CompiledGraph = Graph(compilation, plan, units, places, assetScopes, applicationName, carrying: false);
+		compilation.CompiledGraph = Graph(compilation, plan, units, places, links.AssetScopes, applicationName, carrying: false);
 		return null;
+	}
+
+	/// <summary>
+	/// Keeps every unit this request emitted under its key, for compiles of the same key to take, once the whole compile has
+	/// succeeded: a failed compile is not kept (D16). A unit of source without a file is kept in memory only, as such text can
+	/// hold secrets and is rarely run twice. A program's own unit and a transpiled project are never kept.
+	/// </summary>
+	private static void KeepUnits(ScriptCompilationResult compilation)
+	{
+		if (!compilation.ReusesUnits || compilation.Links is not { } links) return;
+		var plan = compilation.UnitPlan;
+		var inputs = compilation.LoweringInputs.ToDictionary(input => input.Root, StringComparer.Ordinal);
+		foreach (var unit in links.Units.Skip(plan.Sealed.Length))
+		{
+			if (unit.Entry != null || unit.IsProgram || unit.Image == null) continue;
+			var files = unit.Groups.Select(group => inputs.GetValueOrDefault(plan.Groups[group].Root)?.Code).ToArray();
+			if (files.Any(file => file == null)) continue;
+			var entry = new UnitEntry(unit.Image, files, unit.Inline.Length == 0 ? [] : unit.Descriptor.Modules, unit.InlineWarnings);
+			CompiledStore.Write(unit.Key, entry.Encode(), persist: unit.Groups.All(group => plan.Groups[group].Path != null));
+		}
+		CompiledStore.TrimIfDue();
 	}
 
 	/// <summary>The graph of the program: its units, one per CodeId, its instances, schedule and application. In the graph a
@@ -400,17 +486,6 @@ public partial class CompilerHelper
 		};
 	}
 
-	// What makes up the build, which every unit's CodeId holds: Core fixes the runtime the code calls, the compiler and
-	// Roslyn the code emitted.
-	private static string BuildKey()
-	{
-		using var key = new UnitKeyWriter();
-		key.Add(CompiledUnitFormat.Version.ToString(CultureInfo.InvariantCulture));
-		key.Add(typeof(CompiledUnitFormat).Module.ModuleVersionId.ToString());
-		key.Add(typeof(CompilerHelper).Module.ModuleVersionId.ToString());
-		key.Add(typeof(CSharpCompilation).Module.ModuleVersionId.ToString());
-		return key.Finish();
-	}
 
 	/// <summary>
 	/// Why <paramref name="name"/> cannot name a compiled program's assembly, or null: it must be a name Roslyn accepts for
@@ -552,24 +627,6 @@ public partial class CompilerHelper
 		inline.ReplaceNodes(inline.Members.OfType<BaseNamespaceDeclarationSyntax>(),
 			(original, _) => original.WithName(SyntaxFactory.ParseName(ns).WithTriviaFrom(original.Name)));
 
-	/// <summary>
-	/// The inputs of a unit's inline C# beyond its lowered code: each tree with the file name [CallerFilePath] gives in it,
-	/// and its symbols. A unit without inline C# adds an empty list.
-	/// </summary>
-	private static void AddInlineInputs(UnitKeyWriter key, IReadOnlyList<SyntaxTree> inlineTrees, InlineFileNames fileNames)
-	{
-		key.Add(inlineTrees.Count.ToString(CultureInfo.InvariantCulture));
-		if (inlineTrees.Count == 0) return;
-		foreach (var tree in inlineTrees)
-		{
-			key.AddTree(tree.GetRoot());
-			key.Add(fileNames.Of(tree.FilePath));
-			var symbols = tree.Options.PreprocessorSymbolNames.ToArray();
-			key.Add(symbols.Length.ToString(CultureInfo.InvariantCulture));
-			foreach (var symbol in symbols) key.Add(symbol);
-		}
-	}
-
 	internal static string ReferenceKey(IReadOnlyList<MetadataReference> references)
 	{
 		using var key = new UnitKeyWriter();
@@ -581,18 +638,29 @@ public partial class CompilerHelper
 			key.Add(reference.Properties.Aliases.Length.ToString(CultureInfo.InvariantCulture));
 			foreach (var alias in reference.Properties.Aliases) key.Add(alias);
 			if (reference is not PortableExecutableReference pe) throw new InvalidOperationException("A compiled unit requires PE references.");
-			var metadata = pe.GetMetadata();
-			var modules = metadata is AssemblyMetadata assembly ? assembly.GetModules() : [(ModuleMetadata)metadata];
-			key.Add(modules.Length.ToString(CultureInfo.InvariantCulture));
-			foreach (var module in modules)
-			{
-				var reader = module.GetMetadataReader();
-				key.Add(reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString());
-			}
+			key.Add(referenceIdentities.GetValue(pe.GetMetadata(), ReferenceIdentity));
 		}
 		return key.Finish();
 	}
 
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Metadata, string> referenceIdentities = new();
+
+	/// <summary>
+	/// What a key holds of a reference: the hash of each of its modules' metadata, the bytes Roslyn compiles against, never
+	/// what the file claims to be, as an MVID is. It is hashed once per loaded metadata, which the framework's stays.
+	/// </summary>
+	private static unsafe string ReferenceIdentity(Metadata metadata)
+	{
+		var modules = metadata is AssemblyMetadata assembly ? assembly.GetModules() : [(ModuleMetadata)metadata];
+		using var key = new UnitKeyWriter();
+		key.Add(modules.Length.ToString(CultureInfo.InvariantCulture));
+		foreach (var module in modules)
+		{
+			var reader = module.GetMetadataReader();
+			key.Add(Convert.ToHexString(SHA256.HashData(new ReadOnlySpan<byte>(reader.MetadataPointer, reader.MetadataLength))));
+		}
+		return key.Finish();
+	}
 	/// <summary>
 	/// The image of a sealed instance a unit's class extends, as a reference under the unit's name for its slot. The
 	/// instances it binds are named as the unit's slots bound to them, and the rest as nothing the unit references.
@@ -784,8 +852,10 @@ public partial class CompilerHelper
 		if (unit.Inline.Length != 0)
 		{
 			var inlinePaths = unit.Inline.Select(inline => inline.FilePath).ToHashSet(StringComparer.Ordinal);
-			compilation.InlineWarnings = [.. compilation.InlineWarnings ?? [], .. unit.Result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Warning
-				&& inlinePaths.Contains(diagnostic.Location.SourceTree?.FilePath ?? ""))];
+			// A warning names its inline tree's file, so the text a kept unit holds is the same.
+			unit.InlineWarnings = [.. unit.Result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Warning
+				&& inlinePaths.Contains(diagnostic.Location.SourceTree?.FilePath ?? "")).Select(diagnostic => FormatDiagnostic(diagnostic, ""))];
+			compilation.InlineWarnings = [.. compilation.InlineWarnings ?? [], .. unit.InlineWarnings];
 			descriptor = descriptor with { Modules = InlineShapes.Complete(descriptor.Modules, unit.Compilation, unit.Inline, unit.Namespace) };
 			unit.Descriptor = descriptor;
 		}
@@ -978,47 +1048,6 @@ public partial class CompilerHelper
 			if (text != null) hash.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(text.AsSpan()));
 		}
 		internal void AddBytes(byte[] bytes) => Add(Convert.ToHexString(SHA256.HashData(bytes)));
-		internal void AddTree(SyntaxNode node) => Add(HashOf(writer => WriteTree(writer, node)));
-
-		/// <summary>The SHA-256 of what <paramref name="write"/> writes, as hex.</summary>
-		internal static string HashOf(Action<BinaryWriter> write) => HashInputWriter.Hash(write);
-
-		/// <summary>A tree's structural encoding: each node's kind and child count before its children, in order, and each
-		/// token's kind, text and trivia.</summary>
-		internal static void WriteTree(BinaryWriter writer, SyntaxNode node)
-		{
-			var pending = new Stack<SyntaxNodeOrToken>();
-			pending.Push(node);
-			while (pending.TryPop(out var current))
-			{
-				if (current.IsToken)
-				{
-					WriteToken(writer, current.AsToken());
-					continue;
-				}
-				writer.Write(current.RawKind);
-				var children = current.AsNode().ChildNodesAndTokens();
-				writer.Write(children.Count);
-				for (var i = children.Count - 1; i >= 0; i--) pending.Push(children[i]);
-			}
-		}
-
-		// An escaped identifier, @where or one with a \u escape, also writes the name it declares or binds, so two tokens
-		// printed alike but naming different members do not hash alike. Only such text can bind another name, and the
-		// text is written first, so whether the name follows is part of the stream.
-		private static void WriteToken(BinaryWriter writer, SyntaxToken token)
-		{
-			var text = token.Text;
-			writer.Write(token.RawKind);
-			writer.Write(text);
-			writer.Write(token.LeadingTrivia.Count == 0 ? "" : token.LeadingTrivia.ToFullString());
-			writer.Write(token.TrailingTrivia.Count == 0 ? "" : token.TrailingTrivia.ToFullString());
-			if (text.Length == 0 || text[0] != '@' && !text.Contains('\\') || !token.IsKind(SyntaxKind.IdentifierToken)) return;
-			var name = token.ValueText;
-			if (name.StartsWith('@'))
-				throw new InvalidOperationException($"Generated identifier '{text}' names the member '{name}', which no script name has.");
-			writer.Write(name);
-		}
 		internal string Finish() => Convert.ToHexString(hash.GetHashAndReset());
 		public void Dispose() => hash.Dispose();
 	}

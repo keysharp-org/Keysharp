@@ -19,13 +19,19 @@ namespace Keysharp.Compilation
 
 		/// <summary>The compiled units and instances of a successful compilation, in dependency order, with its schedule.</summary>
 		public CompiledUnitGraph CompiledGraph { get; internal set; }
-		/// <summary>Roslyn's warnings about the script's inline C#, from the emission of the unit holding it.</summary>
-		internal Microsoft.CodeAnalysis.Diagnostic[] InlineWarnings { get; set; }
+		/// <summary>Roslyn's warnings about the script's inline C#, formatted, from the emission of the unit holding it or the
+		/// entry kept of that emission.</summary>
+		internal string[] InlineWarnings { get; set; }
+		/// <summary>Whether this compile takes units an earlier compile kept and keeps its own: a run, a validation or a run-time
+		/// import whose caller wants no generated C# and no Roslyn diagnostics, which a kept unit does not have.</summary>
+		internal bool ReusesUnits { get; set; }
+		/// <summary>The request's units as the link step places them, with their keys and the entries kept of them.</summary>
+		internal CompilerHelper.UnitLinks Links { get; set; }
 		/// <summary>The application's launch data and error routing, which the compiled graph carries beside its units.</summary>
 		internal ApplicationMetadata Application { get; set; } = new();
 		/// <summary>The #App assembly attributes, which an artifact's bootstrap carries.</summary>
 		internal IReadOnlyList<(string Attr, string Value)> ApplicationAttributes { get; set; } = [];
-		/// <summary>The C# of each source unit, in graph order, as it is compiled.</summary>
+		/// <summary>The C# of each unit this compile emitted, in graph order: a unit taken from the store has none.</summary>
 		internal IReadOnlyList<CompilationUnitSyntax> UnitTrees { get; set; }
 		internal IReadOnlyList<string> UnitCodeHeaders { get; set; }
 		/// <summary>The request is a <see cref="ScriptCompilationOutput.CSharpProject"/>, which needs <see cref="UnitParts"/>.</summary>

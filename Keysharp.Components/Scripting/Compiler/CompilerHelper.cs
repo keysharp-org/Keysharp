@@ -417,7 +417,7 @@ namespace Keysharp.Compilation
 		/// Gives [CallerFilePath] in a unit's inline trees the name of each one's module file (D12), while a diagnostic keeps
 		/// the tree's own path, as its position is a line of the generated C#. A script's compilation resolves no other path.
 		/// </summary>
-		private sealed class InlineFileNames(IReadOnlyDictionary<string, string> byTreePath) : SourceReferenceResolver
+		internal sealed class InlineFileNames(IReadOnlyDictionary<string, string> byTreePath) : SourceReferenceResolver
 		{
 			internal string Of(string treePath) => byTreePath.GetValueOrDefault(treePath, treePath);
 			public override string NormalizePath(string path, string baseFilePath) => Of(path);
@@ -584,9 +584,9 @@ namespace Keysharp.Compilation
 		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null) =>
 			CreateCompilationUnit(fileName, name, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile);
 
-		private ScriptCompilationResult CreateCompilationUnit(string fileName, string name, ScriptCompilationOutput output, string includeDirOverride, IEnumerable<string> defines, bool allowPackageRestore, bool? sourceIsFile, string outputDirectory, int codePage, string includeFile)
+		private ScriptCompilationResult CreateCompilationUnit(string fileName, string name, ScriptCompilationOutput output, string includeDirOverride, IEnumerable<string> defines, bool allowPackageRestore, bool? sourceIsFile, string outputDirectory, int codePage, string includeFile, bool reusesUnits = false)
 		{
-			var compilation = new ScriptCompilationResult { ExportsProject = output == ScriptCompilationOutput.CSharpProject, OmitsDefaultIcon = output == ScriptCompilationOutput.Assembly };
+			var compilation = new ScriptCompilationResult { ExportsProject = output == ScriptCompilationOutput.CSharpProject, OmitsDefaultIcon = output == ScriptCompilationOutput.Assembly, ReusesUnits = reusesUnits };
 			var errors = compilation.Errors;
 			var isFile = sourceIsFile ?? (fileName.IsNamedPipe() || File.Exists(fileName));
 			var scriptPath = isFile ? Path.GetFullPath(fileName) : "*";
@@ -624,7 +624,7 @@ namespace Keysharp.Compilation
 				else
 				{
 					Lower(compilation, scriptPath, includeDir, allowPackageRestore,
-						lowerer => lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory));
+						lowerer => lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory), name);
 				}
 			}
 			catch (ParseException e)
@@ -643,14 +643,16 @@ namespace Keysharp.Compilation
 		/// <summary>
 		/// Lowers a request with a new lowerer and takes what the lowering produced into <paramref name="compilation"/>. A
 		/// diagnostic that names no file is reported against <paramref name="errorFile"/>, or else <paramref name="scriptPath"/>.
+		/// <paramref name="applicationName"/> names the program when #App does not.
 		/// </summary>
 		private static void Lower(ScriptCompilationResult compilation, string scriptPath, string includeDir, bool allowPackageRestore,
-			Func<Syntax.Lowerer, IReadOnlyDictionary<string, ClassDeclarationSyntax>> build, string errorFile = null)
+			Func<Syntax.Lowerer, IReadOnlyDictionary<string, ClassDeclarationSyntax>> build, string applicationName, string errorFile = null)
 		{
 			var errors = compilation.Errors;
 			errorFile ??= scriptPath;
 			var packagesPrepared = false;
-			var lowerer = new Syntax.Lowerer
+			Syntax.Lowerer lowerer = null;
+			lowerer = new Syntax.Lowerer
 			{
 				InlineReferenceProvider = packages =>
 				{
@@ -659,6 +661,7 @@ namespace Keysharp.Compilation
 					compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && packages.Count > 0;
 					return errors.HasErrors ? null : CompilationReferences(includeDir, true, compilation.Packages);
 				},
+				ReusedUnits = () => FindKeptUnits(compilation, lowerer, lowerer.Manifest?.Name ?? applicationName ?? "*"),
 			};
 			compilation.ModuleClasses = build(lowerer);
 			compilation.SourceMetadata = lowerer.SourceMetadata;
@@ -735,7 +738,7 @@ namespace Keysharp.Compilation
 			exeDir ??= Path.GetFullPath(Path.GetDirectoryName(asm.Location.IsNullOrEmpty() ? Environment.ProcessPath : asm.Location));
 			var writesArtifact = output != ScriptCompilationOutput.InMemory;
 			var compilation = CreateCompilationUnit(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory,
-				codePage, includeFile);
+				codePage, includeFile, reusesUnits: output == ScriptCompilationOutput.InMemory && !emitCode && diagnosticSink == null);
 			return BuildLowered(compilation, nameNoExt, exeDir, emitCode, defines, includeComponents, excludeComponents,
 				emitArtifact, reportUnitReuse, diagnosticSink, writesArtifact);
 		}
@@ -787,6 +790,7 @@ namespace Keysharp.Compilation
 				if (BuildUnitGraph(compilation, exeDir, assemblyName, images, emitCode) is { } failure)
 					return (null, failure, compilation);
 				var merged = MergeUnits(compilation);
+				KeepUnits(compilation);
 				// PrettyPrinter.Print walks a whole syntax tree and is comparatively expensive, so the C# is printed only when a
 				// caller wants it (emitCode, e.g. --transpile). Debug test runs also validate PrettyPrinter against Roslyn's own
 				// normalizer, which walks each unit's tree twice more: seconds on a large script.
@@ -827,8 +831,8 @@ namespace Keysharp.Compilation
 				// HandleCompilerErrors intentionally returns no text for warning-only results.
 				var sbw = new StringBuilder();
 				_ = sbw.AppendLine("The following warnings occurred:");
-				foreach (var d in inlineWarnings)
-					_ = sbw.AppendLine($"\t{FormatDiagnostic(d, assemblyName)}");
+				foreach (var warning in inlineWarnings)
+					_ = sbw.AppendLine($"\t{warning}");
 				compilation.AppendWarnings(sbw.ToString());
 			}
 

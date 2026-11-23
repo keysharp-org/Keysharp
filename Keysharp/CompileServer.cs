@@ -290,6 +290,8 @@ internal static class CompileServer
 	{
 		System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
 		GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+		// An idle daemon also keeps the disk store within its bound (D16).
+		Keysharp.Internals.Scripting.CompiledStore.Trim();
 	}
 
 	private static void SetDaemonWorkingDirectory(string exeDir)

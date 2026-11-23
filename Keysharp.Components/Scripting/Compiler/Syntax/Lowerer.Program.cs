@@ -270,14 +270,18 @@ namespace Keysharp.Compilation.Syntax
 				_moduleSourceNames.Add(new ModuleSourceName
 				{ TypeName = ProgramTypePrefix + module.CodeName.Replace('.', '+'), Name = module.DeclaredName });
 
-			if (LowerUnits(mods) is not { } moduleClasses) return null;
+			PrepareUnits(mods);
 			CreateSourceUnitPlan();
+			if (LowerUnits(mods, ReusedUnits?.Invoke() ?? new Dictionary<int, LoweredUnit>()) is not { } moduleClasses) return null;
+			ScheduleUnits();
 			// Inline C#'s errors follow every module's, as a program can be planned with them.
 			LinkInlineSources();
+			// A module taken from a compiled unit has no class: the unit holds its code.
 			var enclosed = mods.ToLookup(module => module.Enclosing);
 			ClassDeclarationSyntax WithNested(ModuleInfo module) => enclosed[module].Any()
 				? moduleClasses[module].AddMembers([.. enclosed[module].Select(WithNested)]) : moduleClasses[module];
-			return ModuleClasses = enclosed[null].ToDictionary(module => module.CodeName, module => WithOperators(module.CodeName, WithNested(module)), StringComparer.Ordinal);
+			return ModuleClasses = enclosed[null].Where(moduleClasses.ContainsKey)
+				.ToDictionary(module => module.CodeName, module => WithOperators(module.CodeName, WithNested(module)), StringComparer.Ordinal);
 		}
 
 		/// <summary>The top-level module classes by code name, each holding its nested modules.</summary>

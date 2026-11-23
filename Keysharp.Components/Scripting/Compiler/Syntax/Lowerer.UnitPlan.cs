@@ -138,7 +138,8 @@ namespace Keysharp.Compilation.Syntax
 				if (_boundModules.FirstOrDefault(module => module.CodeName == block.Module)?.Group is { } group)
 					inlineGroups.Add(group);
 			var joined = JoinInheritance(groups, indexes);
-			var compiledBases = CompiledBaseInstances(groups, indexes, sealedIndexes);
+			var compiledBases = groups.Select(group => CompiledBases(_boundModules.Where(module => module.Group == group))
+				.Select(instance => sealedIndexes[instance]).ToArray()).ToArray();
 
 			var sourceGroups = groups.Select((group, index) => new SourceUnitGroup(index, group.Path, group.Root.CodeName,
 				_boundModules.Where(module => module.Group == group).Select(module => module.CodeName).ToArray(),
@@ -148,22 +149,34 @@ namespace Keysharp.Compilation.Syntax
 			var groupFiles = groups.Select(group => _sourceFiles.IndexOf(group.Path ?? _scriptPath)).ToArray();
 			// An import that names a module the application or an artifact already has brings no source of its own.
 			var mainGroup = _mainGroup == null || !indexes.TryGetValue(_mainGroup, out var main) ? -1 : main;
+			_ownerModule = OwnerModule;
 			return UnitPlan = new SourceUnitPlan(mainGroup, sourceGroups,
 				_boundModules.ToDictionary(module => module.CodeName, module => indexes[module.Group], StringComparer.Ordinal),
 				execOrder, units, programUnit, groupFiles)
 			{
 				Sealed = sealedInstances,
 				Merging = MergingUnits(sourceGroups, units, programUnit),
-				CompiledBases = [.. units.Select(unit => unit.SelectMany(group => compiledBases[group]).Distinct().Order().ToArray())],
-				// AHK's and __Main's sections run in the auto-execute thread, where a setting is a script default. An import
-				// enters the module it names, and each of its sections runs in a thread of its own.
-				Schedule = new((_importedModule ?? _mainGroup.Root).CodeName, [.. execOrder.Where(_startupModules.Contains)], _declarationModules,
-					IsImport ? [] : [_mainGroup.Root.CodeName, .. _ahkModule == null ? [] : new[] { _ahkModule.CodeName }],
+				CompiledBases = [.. units.Select(unit => unit.SelectMany(group => compiledBases[group]).Distinct().ToArray())],
+			};
+		}
+
+		private Func<string, ModuleInfo> _ownerModule;
+
+		/// <summary>Adds to the plan its schedule and its modules' effects, which lowering, or the compiled units taken in its
+		/// place, gave.</summary>
+		private void ScheduleUnits()
+		{
+			// AHK's and __Main's sections run in the auto-execute thread, where a setting is a script default. An import
+			// enters the module it names, and each of its sections runs in a thread of its own.
+			UnitPlan = UnitPlan with
+			{
+				Schedule = new((_importedModule ?? _mainGroup.Root).CodeName, [.. UnitPlan.ModuleExecutionOrder.Where(_startupModules.Contains)],
+					_declarationModules, IsImport ? [] : [_mainGroup.Root.CodeName, .. _ahkModule == null ? [] : new[] { _ahkModule.CodeName }],
 					_moduleCapabilities, _persistentModules,
 					[.. _operatorClasses.Select(entry =>
 					{
 						var target = _classBases.GetValueOrDefault(entry.Class) is { Builtin: null } resolved ? resolved : null;
-						var baseModule = target == null ? null : (OwnerModule(target.Type) ?? target.Module)?.CodeName;
+						var baseModule = target == null ? null : (_ownerModule(target.Type) ?? target.Module)?.CodeName;
 						var baseOperators = target != null && (target.Decl != null ? ClassChain(target.Decl).Operators
 							: target.InlineDeclaration != null ? InlineChain(target.InlineDeclaration).Operators
 							: CompiledClassAt(target.Type) is var (module, compiled) && compiled != null && CompiledChain(module, compiled).Operators);
@@ -284,38 +297,41 @@ namespace Keysharp.Compilation.Syntax
 			return [.. Enumerable.Range(0, groups.Count).Select(Find)];
 		}
 
-		/// <summary>For each group, the sealed instances its classes' compiled bases are in, with the instances their chains
-		/// reach, by their indexes in the plan's sealed instances.</summary>
-		private int[][] CompiledBaseInstances(List<ModuleGroup> groups, Dictionary<ModuleGroup, int> indexes,
-			Dictionary<SealedInstance, int> sealedIndexes)
+		/// <summary>
+		/// The sealed instances whose images the classes of <paramref name="modules"/> are compiled against, in the order a walk
+		/// of their classes meets them: the instance of each base compiled into a .cks, then those its chain passes through.
+		/// A unit's surface names them by their images' hashes and its plan compiles it against them, both from this walk.
+		/// </summary>
+		private List<SealedInstance> CompiledBases(IEnumerable<ModuleInfo> modules)
 		{
-			var result = groups.Select(_ => new SortedSet<int>()).ToArray();
-			void Add(SortedSet<int> set, SealedInstance instance)
+			var compiled = new List<SealedInstance>();
+			void Add(SealedInstance instance)
 			{
-				if (!set.Add(sealedIndexes[instance])) return;
+				if (compiled.Contains(instance)) return;
+				compiled.Add(instance);
 				foreach (var dependency in instance.Instance.Bindings)
-					Add(set, instance.Artifact.Instances[dependency]);
+					Add(instance.Artifact.Instances[dependency]);
 			}
-			void Visit(SortedSet<int> set, ClassDecl type)
+			void Visit(ClassDecl type)
 			{
-				foreach (var nested in type.Nested) Visit(set, nested);
+				foreach (var nested in type.Nested) Visit(nested);
 				var seen = new HashSet<ClassDecl>(ReferenceEqualityComparer.Instance);
 				for (var current = type; current != null && seen.Add(current);)
 				{
-					if (_classBases.GetValueOrDefault(current) is not { Type: { } path } resolved) break;
+					if (_classBases.GetValueOrDefault(current) is not { Type: { } path } resolved) return;
 					if (resolved is { Module: null, Decl: null, InlineDeclaration: null })
 					{
-						Add(set, CompiledOwner(path).Group.Sealed);
-						break;
+						Add(CompiledOwner(path).Group.Sealed);
+						return;
 					}
 					current = resolved.Decl;
 				}
 			}
-			foreach (var module in _boundModules)
-				if (module.Group.Sealed == null && indexes.TryGetValue(module.Group, out var group))
+			foreach (var module in modules)
+				if (module.Group.Sealed == null)
 					foreach (var type in module.Body.OfType<ClassDecl>())
-						Visit(result[group], type);
-			return [.. result.Select(set => set.ToArray())];
+						Visit(type);
+			return compiled;
 		}
 	}
 }

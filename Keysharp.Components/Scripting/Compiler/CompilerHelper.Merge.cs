@@ -69,7 +69,8 @@ public partial class CompilerHelper
 				{
 					throw new UnitMergeException($"Merging the code of {string.Join(", ", instances.Select(instance => Path.GetFileName(InstanceFile(graph, instance))))} failed: {e.Message}");
 				}
-				CompiledStore.Write(codeId, image);
+				// Code of source without a file is kept in memory only, as a unit of it is.
+				CompiledStore.Write(codeId, image, persist: assembly.All(position => plan.Units[position].All(group => plan.Groups[group].Path != null)));
 			}
 			merged.Add(new MergedImage { CodeId = codeId, CodeImage = image, Instances = instances, Dependencies = [.. dependencies] });
 			reports.Add(new MergedImageReport

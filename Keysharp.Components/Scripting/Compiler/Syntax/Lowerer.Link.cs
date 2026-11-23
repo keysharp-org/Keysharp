@@ -16,8 +16,17 @@ namespace Keysharp.Compilation.Syntax
 		private readonly Dictionary<string, string[]> _scopeAliases = new(StringComparer.Ordinal);
 		private readonly List<string> _warningScopes = [];
 
-		/// <summary>Each unit's inputs to lowering with its code, once every unit is lowered.</summary>
+		/// <summary>Each unit's inputs to lowering, in the order of <see cref="SourceUnits"/>, with its code once it is lowered or
+		/// taken from a compiled unit.</summary>
 		internal IReadOnlyList<LoweringInput> LoweringInputs { get; private set; } = [];
+		/// <summary>
+		/// Asked once the units' inputs and the plan are known and before anything is lowered: for each input, by its index in
+		/// <see cref="LoweringInputs"/>, what an earlier compile of the same key gave, which is then not lowered. Its modules
+		/// have no class and no inline C#: the compiled unit holds their code.
+		/// </summary>
+		internal Func<IReadOnlyDictionary<int, LoweredUnit>> ReusedUnits { get; init; }
+		private UnitInput[] _unitInputs;
+		private readonly HashSet<ModuleInfo> _reusedModules = new(ReferenceEqualityComparer.Instance);
 		/// <summary>The sites each top-level module class addresses, in its local order.</summary>
 		internal IReadOnlyDictionary<string, int[]> ScopeSites => _scopeSites;
 		/// <summary>The top-level module class each alias of a top-level module class stands for, by alias number.</summary>
@@ -33,12 +42,23 @@ namespace Keysharp.Compilation.Syntax
 			public LoweredUnit Code;
 		}
 
-		/// <summary>Lowers each unit from its bytes and links it, or returns null with the first failing module's errors.</summary>
-		private Dictionary<ModuleInfo, ClassDeclarationSyntax> LowerUnits(List<ModuleInfo> modules)
+		/// <summary>Writes each unit's inputs to lowering, its token streams and surface, before anything is lowered.</summary>
+		private void PrepareUnits(List<ModuleInfo> modules)
 		{
 			var units = SourceUnits(modules);
 			ResolveClassBases(modules, units);
-			var inputs = units.Select(CreateUnitInput).ToArray();
+			_unitInputs = [.. units.Select(CreateUnitInput)];
+			LoweringInputs = [.. _unitInputs.Select(input => new LoweringInput(input.Own[0].Group.Path ?? _scriptPath, input.Streams, input.Surface, null,
+				input.Own[0].Group.Root.CodeName, [.. input.Tops.Select(top => top.CodeName)]))];
+		}
+
+		/// <summary>
+		/// Lowers each unit from its bytes, or takes what an earlier compile of its key gave, and links it. Returns the classes
+		/// of the modules it lowered, or null with the first failing module's errors.
+		/// </summary>
+		private Dictionary<ModuleInfo, ClassDeclarationSyntax> LowerUnits(List<ModuleInfo> modules, IReadOnlyDictionary<int, LoweredUnit> reused)
+		{
+			var inputs = _unitInputs;
 			var places = new Dictionary<ModuleInfo, (int Unit, int Number)>(ReferenceEqualityComparer.Instance);
 			for (var unit = 0; unit < inputs.Length; unit++)
 				for (var number = 0; number < inputs[unit].Own.Length; number++)
@@ -52,7 +72,10 @@ namespace Keysharp.Compilation.Syntax
 			{
 				var (index, number) = places[module];
 				var unit = linked[index] ??= new LinkedUnit
-					{ Input = inputs[index], Code = UnitLowering.Lower(inputs[index].Streams, inputs[index].Surface) };
+				{
+					Input = inputs[index],
+					Code = reused.GetValueOrDefault(index) ?? UnitLowering.Lower(inputs[index].Streams, inputs[index].Surface),
+				};
 				var code = unit.Code.Modules[number];
 				// A site is an ordinal in both parses of the module, which the streams must give alike.
 				if (code.SiteShape != Parser.SiteShape(unit.Input.Nodes[number]))
@@ -64,7 +87,10 @@ namespace Keysharp.Compilation.Syntax
 					ReportLowered(unit, number, code.Diagnostics);
 					return null;
 				}
-				classes.Add(module, module.Enclosing == null ? CompilerHelper.RenameClass(code.Class, module.CodeName) : code.Class);
+				if (reused.ContainsKey(index))
+					_reusedModules.Add(module);
+				else
+					classes.Add(module, module.Enclosing == null ? CompilerHelper.RenameClass(code.Class, module.CodeName) : code.Class);
 				LinkEffects(module, unit, number, code);
 				_errorStdOutActive |= code.SetsErrorStdOut;
 				if (code.Inline != null) inline.Add((module, unit, number, code));
@@ -78,8 +104,7 @@ namespace Keysharp.Compilation.Syntax
 					_scopeAliases.Add(name, [.. scope.Aliases.Select(alias => unit.Input.Tops[alias].CodeName)]);
 				}
 			_loweredInline = inline;
-			LoweringInputs = [.. linked.Select(unit => new LoweringInput(unit.Input.Own[0].Group.Path ?? _scriptPath, unit.Input.Streams, unit.Input.Surface, unit.Code,
-				unit.Input.Own[0].Group.Root.CodeName, [.. unit.Input.Tops.Select(top => top.CodeName)]))];
+			LoweringInputs = [.. LoweringInputs.Select((input, index) => input with { Code = linked[index].Code })];
 			return classes;
 		}
 
@@ -200,6 +225,12 @@ namespace Keysharp.Compilation.Syntax
 			var sources = new List<InlineCSharpSource>();
 			foreach (var codeName in (_inlineBlocks ?? []).Select(block => block.Module).Distinct(StringComparer.Ordinal))
 			{
+				// A compiled unit holds the C# of a module it was taken from, whose name this program gives may still clash.
+				if (_reusedModules.FirstOrDefault(reused => reused.CodeName == codeName) is { } compiled)
+				{
+					if (compiled.Enclosing == null) CheckTopModuleName(compiled);
+					continue;
+				}
 				var (module, unit, number, code) = _loweredInline.First(entry => entry.Module.CodeName == codeName);
 				ReportLowered(unit, number, code.InlineDiagnostics);
 				if (module.Enclosing == null) CheckTopModuleName(module);
@@ -255,7 +286,7 @@ namespace Keysharp.Compilation.Syntax
 			var found = new List<(ClassDecl Class, ClassBase Base)>();
 			foreach (var unit in derived)
 			{
-				var builder = new SurfaceBuilder(this, unit);
+				var builder = _surfaceBuilders[unit] = new SurfaceBuilder(this, unit);
 				var view = new SurfaceView(builder.Build());
 				for (var number = 0; number < unit.Length; number++)
 				{
@@ -279,6 +310,9 @@ namespace Keysharp.Compilation.Syntax
 			// A surface's shapes read them, so every unit resolves over the same binding part.
 			foreach (var (type, resolved) in found) _classBases[type] = resolved;
 		}
+
+		// Each unit's surface builder that resolving class bases made, whose binding part its surface then completes.
+		private readonly Dictionary<ModuleInfo[], SurfaceBuilder> _surfaceBuilders = new(ReferenceEqualityComparer.Instance);
 
 		private Dictionary<string, (ModuleInfo, ClassDecl, TypeDeclarationSyntax)> DeclaredClasses(List<ModuleInfo> modules)
 		{

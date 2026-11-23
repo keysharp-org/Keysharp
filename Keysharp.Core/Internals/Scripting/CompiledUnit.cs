@@ -13,7 +13,11 @@ public sealed record CompiledUnit
 	public UnitDescriptor Descriptor { get; init; } = new();
 	/// <summary>Whether the unit's code is the assembly that carries its graph.</summary>
 	[JsonIgnore]
-	public bool IsCarrier => CodeImage.Length == 0;
+	public bool IsCarrier => CodeImage.Length == 0 && !InMergedImage;
+	/// <summary>Whether the unit came without its image, as every instance of it loads from a merged image: a run's graph
+	/// from the daemon carries only the merged one (D18).</summary>
+	[JsonIgnore]
+	public bool InMergedImage { get; internal init; }
 	/// <summary>
 	/// Where bytes were cut out of <see cref="CodeImage"/>, which loading reads back as zeros: an imported program's own file
 	/// is carried without the data of its managed resources (D24), which hold what that program carries itself.
@@ -39,8 +43,12 @@ public sealed record CompiledUnit
 public sealed record UnitDescriptor
 {
 	public string CreatorVersion { get; init; } = "";
-	/// <summary>The hash of what the unit was emitted from, which names no path. Its first bytes are the vocabulary of the
-	/// unit's placeholder names (<see cref="UnitNames"/>).</summary>
+	/// <summary>The unit's key: the build, its files' token streams and surfaces, and how its slots are filled, which name no
+	/// path (D10). Its image is a function of it, and its first bytes are the vocabulary of the image's placeholder names
+	/// (<see cref="UnitNames"/>).</summary>
+	public string Key { get; init; } = "";
+	/// <summary>The unit's key with what this descriptor adds for the program it is compiled in: its modules' interfaces,
+	/// which binding describes. Units of a graph are one per CodeId.</summary>
 	public string CodeId { get; init; } = "";
 	/// <summary>The unit's modules. Each address's type name is below the instance's namespace, which loading gives.</summary>
 	public ImmutableArray<CompiledModuleInterface> Modules { get; init; } = [];
@@ -63,7 +71,7 @@ public sealed record UnitDescriptor
 	/// <summary>The package providers its code loads packages through at run time.</summary>
 	public string[] RequiredProviders { get; init; } = Array.Empty<string>();
 	[JsonIgnore]
-	public ulong Vocabulary => UnitNames.Vocabulary(CodeId);
+	public ulong Vocabulary => UnitNames.Vocabulary(Key);
 }
 
 /// <summary>A module of a graph: the instance holding it and its slot in that instance's unit.</summary>

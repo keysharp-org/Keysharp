@@ -15,7 +15,7 @@ namespace Keysharp.Internals.Scripting;
 public static partial class CompiledUnitFormat
 {
 	/// <summary>The layout this build writes and reads, which the graph's header holds once.</summary>
-	public const int Version = 4;
+	public const int Version = 5;
 	/// <summary>The resource a compiled program's assembly carries its graph in.</summary>
 	public const string ResourceName = "Keysharp.CompiledProgram";
 	/// <summary>The largest compiled artifact, or graph payload in one, a reader accepts.</summary>
@@ -50,7 +50,8 @@ public static partial class CompiledUnitFormat
 
 	/// <summary>
 	/// Writes a graph. Without <paramref name="interfaces"/> the module export names, which only an import binds against,
-	/// are left out, as a run needs none of them. The writers trust their graph: a reader validates whatever it receives.
+	/// are left out, as a run needs none of them, and so is the image of a unit whose every instance loads from a merged
+	/// image. The writers trust their graph: a reader validates whatever it receives.
 	/// </summary>
 	public static void Write(Stream stream, CompiledUnitGraph graph, bool interfaces = true)
 	{
@@ -73,9 +74,13 @@ public static partial class CompiledUnitFormat
 				foreach (var unit in graph.Units)
 					WriteInterfaces(names, unit.Descriptor);
 		});
+		var inMerged = graph.Merged.SelectMany(image => image.Instances).ToHashSet();
 		foreach (var unit in graph.Units)
 		{
-			WriteBlob(writer, unit.CodeImage);
+			var held = !interfaces && graph.Instances.Select((instance, index) => (instance, index))
+				.Where(entry => entry.instance.CodeId == unit.Descriptor.CodeId).All(entry => inMerged.Contains(entry.index));
+			writer.Write(held);
+			WriteBlob(writer, held ? [] : unit.CodeImage);
 			writer.Write(unit.GapOffset);
 			writer.Write(unit.GapLength);
 		}
@@ -179,10 +184,12 @@ public static partial class CompiledUnitFormat
 		var units = new CompiledUnit[descriptors.Length];
 		for (var i = 0; i < units.Length; i++)
 		{
+			var held = reader.ReadBoolean();
 			var image = ReadBytes(reader, MaximumImageBytes);
 			var gapOffset = reader.ReadInt32();
 			var gapLength = reader.ReadInt32();
-			units[i] = new CompiledUnit { Descriptor = descriptors[i], CodeImage = image, GapOffset = gapOffset, GapLength = gapLength };
+			if (held && image.Length != 0) throw new InvalidDataException("A unit a merged image holds has an image of its own.");
+			units[i] = new CompiledUnit { Descriptor = descriptors[i], CodeImage = image, GapOffset = gapOffset, GapLength = gapLength, InMergedImage = held };
 		}
 		for (var i = 0; i < (merged?.Length ?? 0); i++)
 			merged[i] = (merged[i] ?? throw new InvalidDataException("Invalid compiled-graph merged image.")) with { CodeImage = ReadBytes(reader, MaximumImageBytes) };
@@ -283,6 +290,10 @@ public static partial class CompiledUnitFormat
 			|| graph.Instances.Any(instance => instance.AssetScope < -1 || instance.AssetScope >= graph.AssetScopes.Count))
 			throw new InvalidDataException("Invalid compiled-graph asset scopes.");
 		ValidateMerged(graph, units);
+		var held = graph.Merged.SelectMany(image => image.Instances).ToHashSet();
+		for (var index = 0; index < graph.Instances.Length; index++)
+			if (units[graph.Instances[index].CodeId].InMergedImage && !held.Contains(index))
+				throw new InvalidDataException($"Compiled-graph instance {index} has no image to load.");
 		return graph;
 	}
 
@@ -357,7 +368,7 @@ public static partial class CompiledUnitFormat
 		var descriptor = unit.Descriptor ?? throw new InvalidDataException("Invalid compiled-unit descriptor.");
 		if (CreatorProblem(descriptor.CreatorVersion, runtimeVersion, transpiled) is { } problem)
 			throw new InvalidDataException(problem);
-		if (!IsCodeId(descriptor.CodeId)
+		if (!IsCodeId(descriptor.Key) || !IsCodeId(descriptor.CodeId)
 			|| descriptor.SourceSiteCount <= 0 || descriptor.SlotCount < 0 || descriptor.Capabilities == null
 			|| descriptor.Capabilities.Any(string.IsNullOrEmpty) || descriptor.RequiredComponents == null
 			|| descriptor.RequiredComponents.Any(string.IsNullOrEmpty) || descriptor.RequiredProviders == null

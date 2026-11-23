@@ -481,7 +481,8 @@ public class DaemonCompilationTests
 			File.WriteAllText(main, Directives + "#Import \"a.ahk\" {A}\n#Import \"b.ahk\" {B}\nFileAppend(A() B(), '*')\n");
 			var expected = nonce + "2";
 
-			// The status of the run's one merged image, and its key.
+			// The status of the run's one merged image, and its key. The files whose units this run lowered are in lowered.
+			var lowered = new List<string>();
 			(string Status, string Key) Launch(string enabled)
 			{
 				var start = StartInfo(launcher, directory, enabled, enabled == "0", "--errorstdout", main);
@@ -489,9 +490,14 @@ public class DaemonCompilationTests
 				var (exitCode, output, error) = RunBytes(start);
 				Assert.That((exitCode, Encoding.UTF8.GetString(output).Trim()), Is.EqualTo((0, expected)), error);
 				var line = error.Split('\n').Single(text => text.StartsWith(Runner.UnitReuseReportPrefix, StringComparison.Ordinal));
-				var merged = UnitReuseReport.FromJson(line[Runner.UnitReuseReportPrefix.Length..]).Merged.Single();
+				var report = UnitReuseReport.FromJson(line[Runner.UnitReuseReportPrefix.Length..]);
+				var merged = report.Merged.Single();
 				Assert.That(merged.Instances, Has.Length.EqualTo(3));
 				_ = kept.Add(merged.CodeId);
+				foreach (var image in report.Images) _ = kept.Add(image.Key);
+				Assert.That(report.Instances.All(instance => instance.Lowered == instance.Emitted && instance.Lowered != instance.Reused), Is.True);
+				lowered.Clear();
+				lowered.AddRange(report.Instances.Where(instance => instance.Lowered).Select(instance => Path.GetFileName(instance.Files.Single())).Order());
 				return (merged.Status, merged.CodeId);
 			}
 			Process StartDaemon()
@@ -509,10 +515,12 @@ public class DaemonCompilationTests
 
 			var (status, key) = Launch("0");
 			Assert.That(status, Is.EqualTo("merge"));
+			Assert.That(lowered, Is.EqualTo(new[] { "a.ahk", "b.ahk", "main.ahk" }), "a first run compiles every unit");
 			var entry = Path.Combine(store, key);
 			var first = File.ReadAllBytes(entry);
 			File.Delete(entry);
 			Assert.That(Launch("0").Status, Is.EqualTo("merge"));
+			Assert.That(lowered, Is.Empty, "a second process takes every unit from the disk store");
 			Assert.That(File.ReadAllBytes(entry), Is.EqualTo(first), "separate processes merge the same input to the same bytes");
 			Assert.That(Launch("0").Status, Is.EqualTo("kept"), "an unchanged run without a daemon");
 
@@ -524,16 +532,26 @@ public class DaemonCompilationTests
 
 			daemon = StartDaemon();
 			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "a daemon finds the entry");
+			Assert.That(lowered, Is.Empty, "a new daemon takes every unit from the disk store");
 			File.WriteAllText(Path.Combine(directory, "b.ahk"), "B() => 3\n");
 			expected = nonce + "3";
 			Assert.That(Launch("1").Status, Is.EqualTo("merge"), "an edit merges again");
+			Assert.That(lowered, Is.EqualTo(new[] { "b.ahk" }), "an edit compiles its own file");
 			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "an unchanged run with a daemon");
+			Assert.That(lowered, Is.Empty);
 			Stop(daemon);
 			daemon = StartDaemon();
 			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "after the daemon's restart");
+			Assert.That(lowered, Is.Empty, "after the daemon's restart");
 			Stop(daemon);
 			daemon = null;
 			Assert.That(Launch("0").Status, Is.EqualTo("kept"), "without the daemon");
+			Assert.That(lowered, Is.Empty, "without the daemon");
+			// Back at the content before the edit: unchanged means still kept, whatever came in between (D16).
+			File.WriteAllText(Path.Combine(directory, "b.ahk"), "B() => 2\n");
+			expected = nonce + "2";
+			_ = Launch("0");
+			Assert.That(lowered, Is.Empty, "older content");
 		}
 		finally
 		{
@@ -542,7 +560,7 @@ public class DaemonCompilationTests
 				Stop(daemon);
 				daemon.Dispose();
 			}
-			foreach (var key in kept)
+			foreach (var key in kept.Where(key => key?.Length == 64))
 				File.Delete(Path.Combine(store, key));
 			Directory.Delete(directory, true);
 		}

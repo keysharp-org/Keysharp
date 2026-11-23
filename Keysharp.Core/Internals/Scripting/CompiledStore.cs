@@ -8,14 +8,18 @@ namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// Compiled code kept for runs that compile the same input again, by a key that names everything the code was made from,
-/// the build included: bounded memory over the per-user cache folder (D14), shared by the compile daemon and compiles in
-/// a script's own process. An entry is checked whole and for its key, and anything wrong with it is a miss. Writing is
-/// best effort: a failure costs the next run a compile, never this one.
+/// the build included: compiled units and the merged images made of them (D10, D18), in bounded memory over the per-user
+/// cache folder (D14), shared by the compile daemon and compiles in a script's own process. An entry is checked whole and
+/// for its key, and anything wrong with it is a miss. Writing is best effort: a failure costs the next run a compile,
+/// never this one. The folder is bounded at <see cref="Limit"/>, least recently used first.
 /// <para>On Windows an entry follows D13. It is labelled with the integrity level of the process that wrote it when it is
 /// created, is used only by a process at that level or below, and is read with its label through one handle, on the
-/// local system volume and not through a link. It is published by a rename that overwrites nothing; only an entry
-/// labelled below the writer or damaged is replaced, and otherwise the writer keeps what it made. What a process above
-/// medium integrity creates is owned by its user. Other systems keep entries in memory only.</para>
+/// local system volume. Every folder from the user's local application data down, and every entry, is opened from the
+/// handle of the one above it without following a link, and the entry is created, published and deleted through those
+/// handles, so nothing can redirect it between a check and its use. It is published by a rename that overwrites
+/// nothing; only an entry labelled below the writer or damaged is replaced, and otherwise the writer keeps what it made.
+/// What a process above medium integrity creates is owned by its user. On Linux and macOS the folder is used only where it
+/// is this user's, closed to others and where no other user can replace it.</para>
 /// </summary>
 internal static class CompiledStore
 {
@@ -26,6 +30,9 @@ internal static class CompiledStore
 	private const int HashLength = 32;
 	private const int MaximumContent = 256 << 20;
 	private const long MemoryBudget = 64L << 20;
+	// A hit refreshes an entry's last use at most this often, and an in-process compile trims at most this often.
+	private static readonly TimeSpan RefreshInterval = TimeSpan.FromDays(1);
+	private const string TrimMark = "trimmed";
 	private static readonly Lock memoryLock = new();
 	private static readonly LinkedList<(string Key, byte[] Content)> recent = new();
 	private static long memoryUsed;
@@ -33,9 +40,15 @@ internal static class CompiledStore
 	/// <summary>The folder of the disk store. Tests point it elsewhere.</summary>
 	internal static string Folder { get; set; } = Path.Combine(CacheFolder.Root, "compiled");
 
+	/// <summary>The most the disk store holds, 1 GiB (D16). Tests set less.</summary>
+	internal static long Limit { get; set; } = 1L << 30;
+
 #if WINDOWS
 	/// <summary>The integrity level entries are written and read at: the process's. Tests set another.</summary>
 	internal static uint? Level { get; set; } = OwnLevel();
+
+	/// <summary>Runs between opening the folder and creating an entry in it, for a test to change what the path names.</summary>
+	internal static Action BeforeCreate { get; set; }
 
 	private static uint? OwnLevel()
 	{
@@ -56,16 +69,25 @@ internal static class CompiledStore
 					recent.AddFirst(node);
 					return node.Value.Content;
 				}
-		var content = ReadEntry(key);
+		byte[] content = null;
+		try
+		{
+			content = ReadEntry(key);
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+		{
+		}
 		if (content != null) Remember(key, content);
 		return content;
 	}
 
-	/// <summary>Keeps <paramref name="content"/> under <paramref name="key"/>.</summary>
-	internal static void Write(string key, byte[] content)
+	/// <summary>Keeps <paramref name="content"/> under <paramref name="key"/>, on disk too unless <paramref name="persist"/> is
+	/// false, as for code compiled from source without a file.</summary>
+	internal static void Write(string key, byte[] content, bool persist = true)
 	{
 		if (!IsKey(key) || content is not { Length: > 0 and <= MaximumContent }) return;
 		Remember(key, content);
+		if (!persist) return;
 		try
 		{
 			WriteEntry(key, content);
@@ -139,19 +161,83 @@ internal static class CompiledStore
 		return hash.SequenceEqual(entry[(HeaderLength + length)..]) ? content.ToArray() : null;
 	}
 
+	/// <summary>Trims the disk store once a day at most, which a compile in a script's own process does after keeping code.</summary>
+	internal static void TrimIfDue()
+	{
+		try
+		{
+			var mark = Path.Combine(Folder, TrimMark);
+			if (File.Exists(mark) && DateTime.UtcNow - File.GetLastWriteTimeUtc(mark) < RefreshInterval) return;
+			Trim();
+			MarkTrimmed();
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+		{
+		}
+	}
+
+	/// <summary>
+	/// Deletes the least recently used entries until the disk store is within <see cref="Limit"/>, and temporary files a
+	/// writer left an hour or more ago. It deletes only files of the store's own folder and no link or what one names. An
+	/// entry it cannot delete, such as one labelled above this process, stays and counts.
+	/// </summary>
+	internal static void Trim()
+	{
+		try
+		{
+			TrimFolder();
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+		{
+		}
+	}
+
+	private static void TrimFolder()
+	{
+		var entries = new List<(string Name, long Length, DateTime Used)>();
+		var stale = new List<string>();
+		var info = new DirectoryInfo(Folder);
+		if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0) return;
+		foreach (var file in info.EnumerateFiles())
+		{
+			if ((file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+			if (IsKey(file.Name)) entries.Add((file.Name, file.Length, file.LastWriteTimeUtc));
+			else if (file.Name.EndsWith(".tmp", StringComparison.Ordinal) && DateTime.UtcNow - file.LastWriteTimeUtc > TimeSpan.FromHours(1)) stale.Add(file.Name);
+		}
+		var total = entries.Sum(entry => entry.Length);
+		if (total <= Limit && stale.Count == 0) return;
+		using var folder = OpenFolder(create: false);
+		if (folder == null) return;
+		foreach (var name in stale) _ = DeleteIn(folder, name);
+		foreach (var (name, length, _) in entries.OrderBy(entry => entry.Used))
+		{
+			if (total <= Limit) break;
+			if (DeleteIn(folder, name)) total -= length;
+		}
+	}
+
 #if WINDOWS
-	private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
+	private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, Delete = 0x10000, Synchronize = 0x100000, ReadControl = 0x20000;
+	private const uint ListDirectory = 1, Traverse = 0x20, ReadAttributes = 0x80, WriteAttributes = 0x100;
 	private const uint ShareRead = 1, ShareWrite = 2, ShareDelete = 4;
-	private const uint CreateNew = 1, OpenExisting = 3;
-	private const uint OpenReparsePoint = 0x00200000, SequentialScan = 0x08000000, BackupSemantics = 0x02000000;
+	private const uint OpenExisting = 3;
+	private const uint FileOpen = 1, FileCreate = 2, FileOpenIf = 3;
+	private const uint DirectoryFile = 1, SynchronousIo = 0x20, NonDirectoryFile = 0x40, OpenReparsePointOption = 0x200000;
+	private const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
 	private const uint ReparsePointAttribute = 0x400, DirectoryAttribute = 0x10;
-	private const uint MoveReplaceExisting = 1;
+	private const uint CaseInsensitive = 0x40;
+	private const int RenameInformation = 10, DispositionInformation = 4, BasicInformation = 0;
 
 	private static byte[] ReadEntry(string key)
 	{
-		if (!IsTrustedFolder(Folder)) return null;
-		using var file = Open(Path.Combine(Folder, key));
-		return file == null ? null : ReadTrusted(file, key, Level);
+		using var folder = OpenFolder(create: false);
+		if (folder == null) return null;
+		using var file = OpenIn(folder, key, GenericRead | Synchronize, ShareRead | ShareDelete, FileOpen, null);
+		if (file == null || !IsPlainFile(file, out var written)) return null;
+		var content = ReadTrusted(file, key, Level);
+		if (content != null && DateTime.UtcNow - DateTime.FromFileTimeUtc(written) > RefreshInterval)
+			Refresh(folder, key);
+		return content;
 	}
 
 	// The content of an open entry, when its label is at the level or above and it is whole.
@@ -164,38 +250,13 @@ internal static class CompiledStore
 		return RandomAccess.Read(file, entry, 0) == length ? Decode(key, entry) : null;
 	}
 
-	// An existing file on the system volume that is no link, opened for reading, or null.
-	private static SafeFileHandle Open(string path)
+	// The last use is the entry's write time. A process below the entry's label cannot change it, which costs nothing.
+	private static unsafe void Refresh(SafeFileHandle folder, string key)
 	{
-		var file = new SafeFileHandle(WindowsAPI.CreateFile(path, GenericRead, ShareRead | ShareDelete, 0, OpenExisting,
-			OpenReparsePoint | SequentialScan, 0), true);
-		if (!file.IsInvalid && GetFileInformationByHandle(file, out var information)
-			&& (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == 0 && information.VolumeSerialNumber == SystemVolume)
-			return file;
-		file.Dispose();
-		return null;
-	}
-
-	private static readonly uint? systemVolume = ReadSystemVolume();
-	private static uint SystemVolume => systemVolume ?? 0;
-
-	private static uint? ReadSystemVolume() =>
-		GetVolumeInformationW(Path.GetPathRoot(Environment.SystemDirectory), 0, 0, out var serial, out _, out _, 0, 0) ? serial : null;
-
-	// The folder and those above it up to the user's local application data are no links, on the system volume.
-	private static bool IsTrustedFolder(string folder)
-	{
-		var top = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-		if (systemVolume == null) return false;
-		for (var current = new DirectoryInfo(folder); current != null; current = current.Parent)
-		{
-			if (!current.Exists || (current.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-			if (string.Equals(Path.TrimEndingDirectorySeparator(current.FullName), Path.TrimEndingDirectorySeparator(top), StringComparison.OrdinalIgnoreCase))
-				break;
-		}
-		using var probe = new SafeFileHandle(WindowsAPI.CreateFile(folder, GenericRead, ShareRead | ShareWrite | ShareDelete, 0, OpenExisting,
-			OpenReparsePoint | BackupSemantics, 0), true);
-		return !probe.IsInvalid && GetFileInformationByHandle(probe, out var information) && information.VolumeSerialNumber == SystemVolume;
+		using var file = OpenIn(folder, key, WriteAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null);
+		if (file == null) return;
+		var basic = new FileBasicInfo { LastWriteTime = DateTime.UtcNow.ToFileTimeUtc() };
+		_ = SetFileInformationByHandle(file, BasicInformation, &basic, sizeof(FileBasicInfo));
 	}
 
 	private static unsafe void WriteEntry(string key, byte[] content)
@@ -205,65 +266,193 @@ internal static class CompiledStore
 		using (var identity = WindowsIdentity.GetCurrent())
 			account = identity.User?.Value;
 		if (account == null) return;
-		CreateFolders(account);
-		if (!IsTrustedFolder(Folder)) return;
-		var path = Path.Combine(Folder, key);
-		var temporary = Path.Combine(Folder, key + "." + Guid.NewGuid().ToString("N") + ".tmp");
-		var descriptor = new RawSecurityDescriptor($"O:{account}S:(ML;;NW;;;S-1-16-{level})");
-		var binary = new byte[descriptor.BinaryLength];
-		descriptor.GetBinaryForm(binary, 0);
-		fixed (byte* pointer = binary)
+		using var folder = OpenFolder(create: true, account);
+		if (folder == null) return;
+		BeforeCreate?.Invoke();
+		var temporary = key + "." + Guid.NewGuid().ToString("N") + ".tmp";
+		using var file = OpenIn(folder, temporary, GenericWrite | Delete | Synchronize, 0, FileCreate, $"O:{account}S:(ML;;NW;;;S-1-16-{level})");
+		if (file == null) return;
+		try
 		{
-			var attributes = new SecurityAttributes { Length = sizeof(SecurityAttributes), Descriptor = (nint)pointer };
-			using var file = new SafeFileHandle(WindowsAPI.CreateFile(temporary, GenericWrite, 0, (nint)(&attributes), CreateNew, OpenReparsePoint, 0), true);
-			if (file.IsInvalid) return;
-			try
-			{
-				RandomAccess.Write(file, Encode(key, content), 0);
-			}
-			catch
-			{
-				file.Dispose();
-				_ = DeleteFileW(temporary);
-				throw;
-			}
+			RandomAccess.Write(file, Encode(key, content), 0);
+			if (Rename(file, folder, key, replace: false)) return;
+			// An entry exists: it is replaced only when it is labelled below this writer or is damaged.
+			bool replace;
+			using (var existing = OpenIn(folder, key, GenericRead | Synchronize, ShareRead | ShareDelete, FileOpen, null))
+				replace = existing != null && IsPlainFile(existing, out _) && (CompileDaemonSecurity.GetLabelLevel(existing) is not { } label || label < level
+					|| ReadTrusted(existing, key, label) == null);
+			if (replace && Rename(file, folder, key, replace: true)) return;
 		}
-		if (MoveFileExW(temporary, path, 0))
-			return;
-		// An entry exists: it is replaced only when it is labelled below this writer or is damaged.
-		var replace = false;
-		using (var existing = Open(path))
-			replace = existing != null && (CompileDaemonSecurity.GetLabelLevel(existing) is not { } label || label < level
-				|| ReadTrusted(existing, key, label) == null);
-		if (!replace || !MoveFileExW(temporary, path, MoveReplaceExisting))
-			_ = DeleteFileW(temporary);
+		catch
+		{
+			_ = Dispose(file);
+			throw;
+		}
+		_ = Dispose(file);
 	}
 
-	// Each missing folder is created owned by the user, whatever the process's default owner, as an elevated one's can be
-	// a group such as Administrators.
-	private static unsafe void CreateFolders(string account)
+	// The mark's write time is when the store was last trimmed. It is written through the folder's handle, as an entry is.
+	private static void MarkTrimmed()
 	{
-		var missing = new Stack<string>();
-		for (var folder = Folder; !string.IsNullOrEmpty(folder) && !Directory.Exists(folder); folder = Path.GetDirectoryName(folder))
-			missing.Push(folder);
-		var descriptor = new RawSecurityDescriptor($"O:{account}");
-		var binary = new byte[descriptor.BinaryLength];
-		descriptor.GetBinaryForm(binary, 0);
-		fixed (byte* pointer = binary)
+		using var folder = OpenFolder(create: false);
+		if (folder == null) return;
+		using (var mark = OpenIn(folder, TrimMark, GenericWrite | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpenIf, null)) { }
+		Refresh(folder, TrimMark);
+	}
+
+	private static bool DeleteIn(SafeFileHandle folder, string name)
+	{
+		using var file = OpenIn(folder, name, Delete | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null);
+		return file != null && Dispose(file);
+	}
+
+	// Marks an open file for deletion when its handle closes.
+	private static unsafe bool Dispose(SafeFileHandle file)
+	{
+		byte delete = 1;
+		return SetFileInformationByHandle(file, DispositionInformation, &delete, 1);
+	}
+
+	/// <summary>
+	/// The store's folder, opened from the anchor down, each level from the handle of the one above it and none through a
+	/// link, on the system volume, or null. With <paramref name="create"/> a missing level is created, owned by
+	/// <paramref name="account"/>, whatever the process's default owner, as an elevated one's can be a group.
+	/// </summary>
+	private static SafeFileHandle OpenFolder(bool create, string account = null)
+	{
+		if (systemVolume == null) return null;
+		var folder = Path.GetFullPath(Folder);
+		var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+		// The user's local application data is where the store's trust starts (design 3.5). A folder outside it, as tests
+		// use, is opened from its volume's root.
+		var anchor = local.Length != 0 && folder.StartsWith(Path.TrimEndingDirectorySeparator(local) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+			? Path.TrimEndingDirectorySeparator(local) : Path.GetPathRoot(folder);
+		var current = new SafeFileHandle(WindowsAPI.CreateFile(anchor, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, 0,
+			OpenExisting, OpenReparsePoint | BackupSemantics, 0), true);
+		if (current.IsInvalid || !IsFolder(current))
 		{
-			var attributes = new SecurityAttributes { Length = sizeof(SecurityAttributes), Descriptor = (nint)pointer };
-			while (missing.TryPop(out var folder))
-				if (!CreateDirectoryW(folder, (nint)(&attributes)) && !Directory.Exists(folder))
-					return;
+			current.Dispose();
+			return null;
 		}
+		foreach (var name in folder[anchor.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+		{
+			// Creating in a folder is checked against its access list, not against the rights of the handle it is named from.
+			var next = OpenIn(current, name, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, create ? FileOpenIf : FileOpen, create ? $"O:{account}" : null, folder: true);
+			current.Dispose();
+			if (next == null || !IsFolder(next))
+			{
+				next?.Dispose();
+				return null;
+			}
+			current = next;
+		}
+		return current;
+	}
+
+	private static bool IsFolder(SafeFileHandle handle) => GetFileInformationByHandle(handle, out var information)
+		&& (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == DirectoryAttribute && information.VolumeSerialNumber == systemVolume;
+
+	private static bool IsPlainFile(SafeFileHandle handle, out long written)
+	{
+		var found = GetFileInformationByHandle(handle, out var information);
+		written = information.LastWriteTime;
+		return found && (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == 0 && information.VolumeSerialNumber == systemVolume;
+	}
+
+	/// <summary>Opens or creates <paramref name="name"/> in the folder <paramref name="parent"/> is open on, never through a
+	/// link, with the security descriptor <paramref name="security"/> if it creates it, or returns null.</summary>
+	private static unsafe SafeFileHandle OpenIn(SafeFileHandle parent, string name, uint access, uint share, uint disposition, string security, bool folder = false)
+	{
+		byte[] descriptor = null;
+		if (security != null)
+		{
+			var raw = new RawSecurityDescriptor(security);
+			descriptor = new byte[raw.BinaryLength];
+			raw.GetBinaryForm(descriptor, 0);
+		}
+		var added = false;
+		try
+		{
+			parent.DangerousAddRef(ref added);
+			fixed (char* text = name)
+			fixed (byte* securityDescriptor = descriptor)
+			{
+				var unicode = new UnicodeString { Length = (ushort)(name.Length * 2), MaximumLength = (ushort)(name.Length * 2), Buffer = (nint)text };
+				var attributes = new ObjectAttributes
+				{
+					Length = sizeof(ObjectAttributes), RootDirectory = parent.DangerousGetHandle(), ObjectName = (nint)(&unicode),
+					Attributes = CaseInsensitive, SecurityDescriptor = (nint)securityDescriptor,
+				};
+				var status = NtCreateFile(out var handle, access, ref attributes, out _, 0, 0, share, disposition,
+					(folder ? DirectoryFile : NonDirectoryFile) | SynchronousIo | OpenReparsePointOption, 0, 0);
+				if (status >= 0 && !handle.IsInvalid) return handle;
+				handle.Dispose();
+				return null;
+			}
+		}
+		finally
+		{
+			if (added) parent.DangerousRelease();
+		}
+	}
+
+	/// <summary>Renames an open file to <paramref name="name"/> in the folder <paramref name="folder"/> is open on.</summary>
+	private static unsafe bool Rename(SafeFileHandle file, SafeFileHandle folder, string name, bool replace)
+	{
+		// FILE_RENAME_INFO: a flag padded to a pointer, the folder's handle, the name's length in bytes and the name. Its size
+		// counts the structure with its padding, as the call checks it, and then the name.
+		var size = 2 * sizeof(nint) + 8 + name.Length * 2;
+		var buffer = stackalloc byte[size + 8];
+		new Span<byte>(buffer, size + 8).Clear();
+		*(int*)buffer = replace ? 1 : 0;
+		var added = false;
+		try
+		{
+			folder.DangerousAddRef(ref added);
+			*(nint*)(buffer + sizeof(nint)) = folder.DangerousGetHandle();
+			*(int*)(buffer + 2 * sizeof(nint)) = name.Length * 2;
+			name.AsSpan().CopyTo(new Span<char>(buffer + 2 * sizeof(nint) + 4, name.Length));
+			// The kernel's own call, as kernel32's takes no folder handle for the name.
+			return NtSetInformationFile(file, out _, buffer, size, RenameInformation) >= 0;
+		}
+		finally
+		{
+			if (added) folder.DangerousRelease();
+		}
+	}
+
+	private static readonly uint? systemVolume = ReadSystemVolume();
+
+	private static uint? ReadSystemVolume() =>
+		GetVolumeInformationW(Path.GetPathRoot(Environment.SystemDirectory), 0, 0, out var serial, out _, out _, 0, 0) ? serial : null;
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct UnicodeString
+	{
+		internal ushort Length, MaximumLength;
+		internal nint Buffer;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
-	private struct SecurityAttributes
+	private struct ObjectAttributes
 	{
 		internal int Length;
-		internal nint Descriptor;
-		internal int InheritHandle;
+		internal nint RootDirectory, ObjectName;
+		internal uint Attributes;
+		internal nint SecurityDescriptor, SecurityQualityOfService;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct IoStatusBlock
+	{
+		internal nint Status, Information;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct FileBasicInfo
+	{
+		internal long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+		internal uint FileAttributes;
 	}
 
 	// FILETIME is two DWORDs, so the structure packs at 4.
@@ -275,26 +464,92 @@ internal static class CompiledStore
 		internal uint VolumeSerialNumber, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
 	}
 
+	[DllImport("ntdll.dll")]
+	private static extern int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status, nint allocationSize,
+		uint fileAttributes, uint share, uint disposition, uint options, nint extendedAttributes, uint extendedAttributesLength);
+
+	[DllImport("ntdll.dll")]
+	private static extern unsafe int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status, void* information, int length, int informationClass);
+
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern unsafe bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, void* information, int size);
 
 	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
 	private static extern bool GetVolumeInformationW(string root, nint name, int nameLength, out uint serial, out uint componentLength,
 		out uint flags, nint fileSystem, int fileSystemLength);
-
-	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-	private static extern bool MoveFileExW(string existing, string replacement, uint flags);
-
-	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-	private static extern bool DeleteFileW(string path);
-
-	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-	private static extern bool CreateDirectoryW(string path, nint attributes);
 #else
-	private static byte[] ReadEntry(string key) => null;
+	// This user's own folder, closed to others, which no other user can replace; created so where it is missing.
+	private static bool IsOwnFolder(bool create)
+	{
+		if (!create) return CompileDaemonSecurity.IsPrivateFolder(Folder);
+		// The folder above is the cache folder, which a first compile may find missing.
+		_ = Directory.CreateDirectory(Path.GetDirectoryName(Folder), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+		return CompileDaemonSecurity.TryEnsurePrivateFolder(Folder);
+	}
+
+	private static byte[] ReadEntry(string key)
+	{
+		if (!IsOwnFolder(create: false)) return null;
+		var path = Path.Combine(Folder, key);
+		var info = new FileInfo(path);
+		if (!info.Exists || info.LinkTarget != null) return null;
+		var content = Decode(key, File.ReadAllBytes(path));
+		if (content != null && DateTime.UtcNow - info.LastWriteTimeUtc > RefreshInterval)
+			try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+		return content;
+	}
 
 	private static void WriteEntry(string key, byte[] content)
 	{
+		if (!IsOwnFolder(create: true)) return;
+		var path = Path.Combine(Folder, key);
+		var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+		File.WriteAllBytes(temporary, Encode(key, content));
+		try
+		{
+			if (!File.Exists(path))
+			{
+				File.Move(temporary, path, overwrite: false);
+				return;
+			}
+			// An entry exists: it is replaced only when it is damaged.
+			var existing = new FileInfo(path);
+			if (existing.LinkTarget == null && Decode(key, File.ReadAllBytes(path)) == null)
+				File.Move(temporary, path, overwrite: true);
+		}
+		catch (IOException)
+		{
+		}
+		finally
+		{
+			File.Delete(temporary);
+		}
+	}
+
+	private static void MarkTrimmed()
+	{
+		if (IsOwnFolder(create: false)) File.WriteAllBytes(Path.Combine(Folder, TrimMark), []);
+	}
+
+	private static PrivateFolder OpenFolder(bool create) => IsOwnFolder(create) ? new PrivateFolder() : null;
+
+	private static bool DeleteIn(PrivateFolder folder, string name)
+	{
+		var path = Path.Combine(Folder, name);
+		if (new FileInfo(path).LinkTarget != null) return false;
+		File.Delete(path);
+		return true;
+	}
+
+	// A private folder is this user's alone, so a path names what was checked and no handle is held.
+	private sealed class PrivateFolder : IDisposable
+	{
+		public void Dispose()
+		{
+		}
 	}
 #endif
 }

@@ -278,9 +278,8 @@ namespace Keysharp.Compilation.Syntax
 					return target;
 				}
 				if (!name.StartsWith('_') && !module.DirectVariables.Contains(name))
-					foreach (var import in module.ModuleBindings.OrderByDescending(im => im.SourceOrder))
+					foreach (var import in WildcardImports(module))
 					{
-						if (!NamedImports(import.Named).Any(item => item.Name == "*")) continue;
 						var importedSource = ImportSource(import);
 						if (!WildcardSupplies(importedSource, name)) continue;
 						if (ResolveMemberBinding(importedSource, name, visiting: visiting, wildcard: true) is { } target)
@@ -304,6 +303,19 @@ namespace Keysharp.Compilation.Syntax
 				if (_bindingsSealed && !_bindingsComplete) module.Bindings[name] = target;
 				return target;
 			}
+		}
+
+		private readonly Dictionary<ModuleInfo, ImportDirective[]> _wildcardImports = new(ReferenceEqualityComparer.Instance);
+
+		// A module's wildcard imports, the latest first. A surface asks for every name it mentions in every source it reaches,
+		// so once the imports are final they are found once per module rather than once per name.
+		private ImportDirective[] WildcardImports(ModuleInfo module)
+		{
+			if (_bindingsComplete && _wildcardImports.TryGetValue(module, out var known)) return known;
+			ImportDirective[] imports = [.. module.ModuleBindings.OrderByDescending(import => import.SourceOrder)
+				.Where(import => NamedImports(import.Named).Any(item => item.Name == "*"))];
+			if (_bindingsComplete) _wildcardImports[module] = imports;
+			return imports;
 		}
 
 		private readonly Dictionary<ModuleInfo, Dictionary<string, (MemberBinding Target, bool Supplies)>> _settled =
