@@ -786,6 +786,9 @@ public sealed class ScriptUnits
 	/// </summary>
 	internal int Run(string[] args)
 	{
+		// Before a script exists, so error reporting also reads --errorstdout from the process's arguments.
+		if (ExecutableExtraction.Refusal() is { } refusal)
+			return Runner.Message(refusal, true, application.ErrorStdOut);
 		var script = new Script(EntryProgram);
 		try
 		{
@@ -798,9 +801,12 @@ public sealed class ScriptUnits
 			// After the runtime identity and error options, before auto-execution can resolve package-backed members.
 			if (application.LoadPackages)
 			{
-				// A package that cannot be loaded, as one not deployed beside a program run elevated, is a load-time error.
-				if (application.ErrorStdOut) script.ErrorStdOut = true;
+				// A package that cannot be loaded, as one not deployed beside a program run elevated, is a load-time error, which
+				// the directive and the --errorstdout switch both send to standard error. The switch leaves runtime errors alone.
+				var errorStdOut = script.ErrorStdOut;
+				script.ErrorStdOut = errorStdOut || application.ErrorStdOut || Env.FindCommandLineArg("errorstdout") != null;
 				script.LoadPackages();
+				script.ErrorStdOut = errorStdOut;
 			}
 			// The reload handshake runs before auto-execution applies #ErrorStdOut, so the declaration is passed here.
 			script.RunMainWindow(script.ScriptName, AutoExecSection, false, application.ErrorStdOut);

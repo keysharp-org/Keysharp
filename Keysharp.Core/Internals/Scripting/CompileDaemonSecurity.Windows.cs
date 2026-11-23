@@ -15,6 +15,10 @@ internal static class CompileDaemonSecurity
 	private const int KernelObject = 6;
 	private const int LabelSecurityInformation = 0x10;
 	private const int OwnerSecurityInformation = 1;
+	private const int GroupSecurityInformation = 2;
+	private const int DaclSecurityInformation = 4;
+	private const int SecurityIdentification = 1;
+	private const int TokenLinkedToken = 19;
 	private const uint PersistentAcls = 8;
 	private const byte InheritOnlyAce = 8;
 	private const byte MandatoryLabelAce = 0x11;
@@ -175,6 +179,85 @@ internal static class CompileDaemonSecurity
 	internal static bool IsAboveMediumLevel(uint? level) => level is null or > MediumIntegrity;
 
 	/// <summary>
+	/// Whether a process of this user without elevation could change what is in <paramref name="folder"/> or what its path
+	/// names, judged by Windows' own access check against that process's token: the linked token of an elevated process, or
+	/// this process's. Owner and label alone would not do, as a folder an administrator creates below C:\ is the
+	/// Administrators' and unlabelled, yet inherits a grant that lets every user modify it. An elevated process without a
+	/// linked token, as with UAC off, has no such process of its user, so nothing counts.
+	/// </summary>
+	internal static bool CanMediumReplace(string folder)
+	{
+		using var token = MediumToken(out var none);
+		return !none && (token == null || CanReplace(folder, token));
+	}
+
+	/// <summary>
+	/// Whether the token is granted any right that changes <paramref name="folder"/>, a file or folder below it, or one of its
+	/// parents' entries on its path. What cannot be read counts as changeable.
+	/// </summary>
+	internal static bool CanReplace(string folder, SafeAccessTokenHandle token)
+	{
+		// Writing, appending, attributes, extended attributes, deleting a child or the item itself, and changing its owner or
+		// access list. A parent matters only for what replaces the entry on the path.
+		const uint changesItem = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000;
+		const uint changesPath = 0x40 | 0x10000 | 0x40000 | 0x80000;
+		folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+		try
+		{
+			foreach (var item in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories).Prepend(folder))
+				if ((GrantedAccess(item, token) ?? changesItem) is var granted && (granted & changesItem) != 0)
+					return true;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			return true;
+		}
+		for (var parent = Path.GetDirectoryName(folder); !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+			if ((GrantedAccess(parent, token) ?? changesPath) is var granted && (granted & changesPath) != 0)
+				return true;
+		return false;
+	}
+
+	// The token a process of this user at medium integrity has, for an access check; none when an elevated process has no
+	// linked token.
+	private static unsafe SafeAccessTokenHandle MediumToken(out bool none)
+	{
+		none = false;
+		using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
+		if (IsAboveMedium)
+		{
+			nint linked;
+			if (GetTokenInformation(identity.AccessToken, TokenLinkedToken, (nint)(&linked), sizeof(nint), out _))
+				return new SafeAccessTokenHandle(linked);
+			none = true;
+			return null;
+		}
+		return DuplicateToken(identity.AccessToken, SecurityIdentification, out var duplicate) ? duplicate : null;
+	}
+
+	// The rights an access check grants the token to a file or folder, its label included, or null when it cannot be read.
+	private static unsafe uint? GrantedAccess(string path, SafeAccessTokenHandle token)
+	{
+		const uint readControl = 0x20000, shareAll = 7, openExisting = 3, backupSemantics = 0x02000000, maximumAllowed = 0x02000000;
+		using var file = new SafeFileHandle(WindowsAPI.CreateFile(path, readControl, shareAll, 0, openExisting, backupSemantics, 0), true);
+		if (file.IsInvalid || GetSecurityInfo(file, KernelObject, OwnerSecurityInformation | GroupSecurityInformation | DaclSecurityInformation
+			| LabelSecurityInformation, out _, 0, 0, out _, out var descriptor) != 0)
+			return null;
+		try
+		{
+			var mapping = new GenericMapping { Read = 0x120089, Write = 0x120116, Execute = 0x1200A0, All = 0x1F01FF };
+			var privileges = stackalloc byte[256];
+			var length = 256;
+			return AccessCheck(descriptor, token, maximumAllowed, ref mapping, (nint)privileges, ref length, out var granted, out var allowed)
+				? allowed ? granted : 0 : null;
+		}
+		finally
+		{
+			_ = LocalFree(descriptor);
+		}
+	}
+
+	/// <summary>
 	/// The level the mandatory label of a pipe or file gives it, inherited or not, medium without one, or null when it
 	/// cannot be read.
 	/// </summary>
@@ -212,8 +295,15 @@ internal static class CompileDaemonSecurity
 	// The level is the last subauthority, after the SID's 8-byte header. Its second byte counts them.
 	private static unsafe uint? ReadLevel(byte* sid) => sid[1] == 0 ? null : ((uint*)(sid + 8))[sid[1] - 1];
 
+	[DllImport("advapi32.dll", SetLastError = true)]
+	private static extern bool AccessCheck(nint descriptor, SafeAccessTokenHandle token, uint desiredAccess, ref GenericMapping mapping,
+		nint privileges, ref int privilegesLength, out uint grantedAccess, out bool accessStatus);
+
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 	private static extern nint CommandLineToArgvW(string commandLine, out int count);
+
+	[DllImport("advapi32.dll", SetLastError = true)]
+	private static extern bool DuplicateToken(SafeAccessTokenHandle token, int impersonationLevel, out SafeAccessTokenHandle duplicate);
 
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
@@ -258,6 +348,12 @@ internal static class CompileDaemonSecurity
 		var success = address != 0 && ReadProcessMemory(process, address, (nint)(&buffer), (nuint)sizeof(T), out var read) && read == (nuint)sizeof(T);
 		value = buffer;
 		return success;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct GenericMapping
+	{
+		internal uint Read, Write, Execute, All;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

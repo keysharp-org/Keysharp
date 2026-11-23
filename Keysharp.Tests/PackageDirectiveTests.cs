@@ -242,7 +242,8 @@ public class PackageDirectiveTests : TestRunner
 
 	/// <summary>
 	/// A compiled script whose package assets are not beside it, as an elevated run that may not take them from the cache
-	/// finds it, stops before auto-execution, which #ErrorStdOut reports on standard error rather than in a dialog.
+	/// finds it, stops before auto-execution, which #ErrorStdOut or --errorstdout reports on standard error rather than in a
+	/// dialog.
 	/// </summary>
 	[Test, Category("NuGet"), NonParallelizable]
 	public void CompiledCksMissingPackageReportsToStandardError()
@@ -256,14 +257,19 @@ public class PackageDirectiveTests : TestRunner
 
 		try
 		{
-			var script = Path.Combine(dir, "missing.ks");
-			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#SingleInstance Off\n"
-				+ "#Package Newtonsoft.Json 13.0.3\nFileAppend(\"ran\", \"*\")\nExitApp()\n");
-			Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error), Is.Zero, error);
-			Directory.Delete(Path.Combine(dir, ".keysharp"), true);
-			Assert.That(Run(launcher, $"--errorstdout \"{Path.ChangeExtension(script, ".cks")}\"", out var stdout, out error, 30000), Is.Not.Zero);
-			Assert.That(stdout, Is.Empty);
-			Assert.That(error, Does.Contain("#Package: package 'Newtonsoft.Json 13.0.3'"));
+			// With the directive, and with only the switch, which also covers this load-time error. Both runs pass the switch:
+			// a run without it could meet another failure before the script, reported in a dialog.
+			foreach (var directive in new[] { "#ErrorStdOut\n", "" })
+			{
+				var script = Path.Combine(dir, directive.Length != 0 ? "directive.ks" : "switch.ks");
+				File.WriteAllText(script, "#NoTrayIcon\n" + directive + "#Warn StdOut\n#Warn All, StdOut\n#SingleInstance Off\n"
+					+ "#Package Newtonsoft.Json 13.0.3\nFileAppend(\"ran\", \"*\")\nExitApp()\n");
+				Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error), Is.Zero, error);
+				Directory.Delete(Path.Combine(dir, ".keysharp"), true);
+				Assert.That(Run(launcher, $"--errorstdout \"{Path.ChangeExtension(script, ".cks")}\"", out var stdout, out error, 30000), Is.Not.Zero, script);
+				Assert.That(stdout, Is.Empty, script);
+				Assert.That(error, Does.Contain("#Package: package 'Newtonsoft.Json 13.0.3'"), script);
+			}
 		}
 		finally
 		{
