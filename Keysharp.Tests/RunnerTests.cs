@@ -955,7 +955,7 @@ public class RunnerTests : TestRunner
 		var script = Path.Combine(Path.GetTempPath(), "keysharp-instance-" + Guid.NewGuid().ToString("N") + ".ahk");
 		var closeMonitor = headless ? "" : "OnMessage(0x10, (WParam, LParam, Msg, Hwnd) => (FileAppend(\"WM_CLOSE:\", \"*\"), \"\"))";
 #if WINDOWS
-		var endpointRoot = Directory.CreateTempSubdirectory("ks-");
+		var endpointRoot = CreateEndpointRoot();
 #endif
 		Process previous = null, next = null;
 
@@ -1040,6 +1040,27 @@ public class RunnerTests : TestRunner
 	}
 
 #if WINDOWS
+
+	// The children's LOCALAPPDATA, which keeps their sockets apart from the user's scripts. A socket path is limited to
+	// about 108 characters, so the root is in the user's own LocalAppData, as a script's is, rather than in TEMP, which
+	// can be much longer.
+	private static DirectoryInfo CreateEndpointRoot()
+	{
+		var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ks-" + Guid.NewGuid().ToString("N")[..8]);
+		using var self = Process.GetCurrentProcess();
+		var socket = Path.Combine(root, "Keysharp", "Scripts", self.SessionId.ToString(CultureInfo.InvariantCulture), uint.MaxValue.ToString(CultureInfo.InvariantCulture));
+
+		try
+		{
+			_ = new UnixDomainSocketEndPoint(socket);
+		}
+		catch (ArgumentOutOfRangeException)
+		{
+			Assert.Ignore($"A script's socket would be {socket} ({socket.Length} characters), longer than a socket path may be.");
+		}
+
+		return Directory.CreateDirectory(root);
+	}
 
 	// The host accepts the replacement's request without exiting, as a busy or vetoing predecessor would.
 	[Test, Category("Internal")]

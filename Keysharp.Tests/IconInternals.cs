@@ -45,6 +45,40 @@ public class IconInternals : TestRunner
 	}
 
 	/// <summary>
+	/// The ExtractIcon fallback releases the handle it extracted, and disposing the icon it returns releases the copy.
+	/// Each leaked handle is a USER object of this process, so a leak shows in their count.
+	/// </summary>
+	[Test, Category("Gui"), Category("Curated")]
+	public void ExtractedIconReleasesItsHandle()
+	{
+#if WINDOWS
+		const int calls = 64;
+		var shell32 = Path.Combine(Environment.SystemDirectory, "shell32.dll");
+		using var self = Process.GetCurrentProcess();
+		long before = GetGuiResources(self.Handle, UserObjects);
+
+		for (var i = 0; i < calls; i++)
+		{
+			using var icon = GuiHelper.GetIcon(shell32, 0);
+			Assert.That(icon, Is.Not.Null);
+			using var bmp = icon.ToBitmap();//Would fail on a destroyed handle.
+			Assert.That(bmp.Width, Is.GreaterThan(0));
+		}
+
+		Assert.That(GetGuiResources(self.Handle, UserObjects) - before, Is.LessThan(calls / 2), "each extracted icon handle must be destroyed");
+#else
+		Assert.Ignore("ExtractIcon is a Windows facility.");
+#endif
+	}
+
+#if WINDOWS
+	private const uint UserObjects = 1;
+
+	[System.Runtime.InteropServices.DllImport("user32.dll")]
+	private static extern uint GetGuiResources(nint process, uint flags);
+#endif
+
+	/// <summary>
 	/// The requested size reaches the icon, which is what decides the large icon a window shows. A source
 	/// carrying fixed sizes supplies the nearest one it has -- Keysharp.ico has a 48 but no 40 -- while one
 	/// that is resampled anyway lands exactly.

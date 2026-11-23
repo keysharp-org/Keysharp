@@ -88,10 +88,23 @@ public class ProgramTransportTests : TestRunner
 		}
 	}
 
+	// The child runs a script from a file, so it never reads the program written to its stdin. A command such as
+	// --version would do the same, but on Windows it reports through a message box.
 	[Test]
 	public async Task ChildExitDuringProgramWrite()
 	{
-		using var process = Process.Start(StartInfo("--errorstdout", "--version"));
+		var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+		{
+			SourceText = Directives + "#Warn StdOut\n#SingleInstance Off\n",
+			CompilationName = "early_exit",
+			RuntimeDirectory = AppContext.BaseDirectory,
+			Output = ScriptCompilationOutput.Assembly,
+		});
+		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+		var assembly = Path.Combine(directory, "early-exit.cks");
+		File.WriteAllBytes(assembly, compilation.AssemblyBytes);
+		using var process = Process.Start(StartInfo("--errorstdout", "--assembly", assembly));
+		var error = process.StandardError.ReadToEndAsync();
 		var info = new ScriptProcess(process);
 		var exited = false;
 		try
@@ -99,7 +112,7 @@ public class ProgramTransportTests : TestRunner
 			info.SendProgram(new byte[256 << 10]);
 			await process.WaitForExitAsync().WaitAsync(Deadline);
 			exited = true;
-			Assert.That(process.ExitCode, Is.Zero);
+			Assert.That(process.ExitCode, Is.Zero, await error.WaitAsync(Deadline));
 			await Task.Run(() => info.Close()).WaitAsync(Deadline);
 		}
 		finally
