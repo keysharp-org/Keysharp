@@ -128,8 +128,9 @@ public class ParserTests : TestRunner
 		Assert.That(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error), Is.Empty);
 		var hiding = diagnostics.Where(d => d.Id == "CS0108").ToArray();
 		Assert.That(hiding, Has.Length.EqualTo(1));
-		// Inline C# is compiled at its module's file name, which source text has none of (D12).
-		Assert.That(hiding[0].Location.SourceTree?.FilePath, Is.EqualTo("*"));
+		// A C# warning names the generated C# after its module's file, "*" for source text, so it does not read as a line
+		// of the script. The classes are in the file's first module, whose tree name has no module part.
+		Assert.That(hiding[0].Location.SourceTree?.FilePath, Is.EqualTo("*.inline.cs"));
 	}
 
 	// Every diagnostic Roslyn reports while compiling the script's units, which must compile.

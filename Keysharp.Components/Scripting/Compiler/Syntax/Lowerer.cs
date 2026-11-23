@@ -341,7 +341,7 @@ namespace Keysharp.Compilation.Syntax
 				? target with { InlineDeclaration = nested, Type = target.Type + "." + nested.Identifier.Text } : null,
 			{ Class: { } shape } => NestedShape(shape, name) is { } nested
 				? new NameTarget(target.Module, Type: nested.Type, Class: nested) : null,
-			{ Module: { } m, Decl: null, InlineDeclaration: null, Function: null } =>BindingTarget(ResolveMemberBinding(new(m), name)),
+			{ Module: { } m, Decl: null, InlineDeclaration: null, Function: null } => BindingTarget(ResolveMemberBinding(new(m), name)),
 			{ Builtin: Type type } when type == typeof(Keysharp.Runtime.Ahk) => BindingTarget(ResolveMemberBinding(AhkSource, name)),
 			{ Builtin: Type type } when Script.IsModule(type) => BuiltinTarget(FindModuleMember(type, name)),
 			{ Builtin: Type type } => BuiltinTarget(type.GetNestedTypes(System.Reflection.BindingFlags.Public).FirstOrDefault(n =>
