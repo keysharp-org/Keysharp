@@ -15,6 +15,9 @@ namespace Keysharp.Compilation.Syntax
 		private IReadOnlyList<ModuleInfo> _inlineModules;
 		internal Func<IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef>, IReadOnlyList<MetadataReference>> InlineReferenceProvider { get; init; }
 
+		private IReadOnlyList<MetadataReference> InlineReferences() =>
+			_inlineReferences ??= CompilerHelper.CompilationReferences(_includeDir ?? Directory.GetCurrentDirectory(), true);
+
 		private bool PrepareInlineDeclarations(IReadOnlyList<ModuleInfo> modules)
 		{
 			if (_inlineBlocks == null) return true;
@@ -47,44 +50,6 @@ namespace Keysharp.Compilation.Syntax
 
 		private const string ScriptClassAnnotation = "ScriptClass";
 
-		// Partial declarations of each class along a path from Program, the innermost holding the members.
-		private static ClassDeclarationSyntax NestedDeclaration(string path, IEnumerable<MemberDeclarationSyntax> members, BaseListSyntax bases = null)
-		{
-			var parts = path.Split('.');
-			var nested = SyntaxFactory.ClassDeclaration(Tok(parts[^1])).AddModifiers(PublicTok, PartialTok).WithBaseList(bases)
-				.WithMembers(SyntaxFactory.List(members));
-			for (var i = parts.Length - 2; i >= 0; i--)
-				nested = SyntaxFactory.ClassDeclaration(Tok(parts[i])).AddModifiers(PublicTok, PartialTok).AddMembers(nested);
-			return nested;
-		}
-
-		// One module's inline C#, as written, in the scope the final compilation gives it.
-		private SyntaxTree InlineDeclarationTree(ModuleInfo module, IEnumerable<MemberDeclarationSyntax> classes,
-			Func<MemberDeclarationSyntax, MemberDeclarationSyntax> marked)
-		{
-			var members = new List<MemberDeclarationSyntax> { NestedDeclaration(module.CodeName, classes) };
-			var usings = new HashSet<string>(StringComparer.Ordinal)
-			{
-				"using System;", "using System.Collections.Generic;", "using System.Runtime.CompilerServices;",
-				"using System.Runtime.InteropServices;", "using Keysharp.Runtime;"
-			};
-			foreach (var (_, path, directive) in _inlineBlocks.Where(block => block.Module == module.CodeName).OrderBy(block => block.Dir.SourceOrder))
-			{
-				var parsed = Parsed(directive);
-				foreach (var use in parsed.Usings) usings.Add(use);
-				var blockMembers = new List<MemberDeclarationSyntax>();
-				foreach (var declaration in parsed.Members)
-					blockMembers.Add(FreezeConditionals(marked(declaration)));
-				members.Add(NestedDeclaration(path == null ? module.CodeName : module.CodeName + "." + path, blockMembers));
-			}
-			var program = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok, PartialTok)
-				.WithMembers(SyntaxFactory.List(members));
-			var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName("Keysharp.CompiledMain"))
-				.WithUsings(SyntaxFactory.List(usings.Select(text => SyntaxFactory.ParseCompilationUnit(text).Usings[0])))
-				.AddMembers(program);
-			return CSharpSyntaxTree.Create(SyntaxFactory.CompilationUnit().AddMembers(scope));
-		}
-
 		// The first base of an inline C# class that it doesn't declare: a built-in, or a script class as its skeleton stands for it.
 		private (Type Builtin, ClassDecl Script) InlineRoot(INamedTypeSymbol type)
 		{
@@ -111,15 +76,51 @@ namespace Keysharp.Compilation.Syntax
 			_inlineFacts = new(ReferenceEqualityComparer.Instance);
 			var declarations = new List<SyntaxNode>();
 			var trees = new List<SyntaxTree>();
+			// Partial declarations of each class along a path from Program, the innermost holding the members.
+			static ClassDeclarationSyntax Nest(string path, IEnumerable<MemberDeclarationSyntax> members)
+			{
+				var parts = path.Split('.');
+				var nested = SyntaxFactory.ClassDeclaration(parts[^1]).AddModifiers(PublicTok, PartialTok).WithMembers(SyntaxFactory.List(members));
+				for (var i = parts.Length - 2; i >= 0; i--)
+					nested = SyntaxFactory.ClassDeclaration(parts[i]).AddModifiers(PublicTok, PartialTok).AddMembers(nested);
+				return nested;
+			}
 			foreach (var module in _inlineModules)
-				trees.Add(InlineDeclarationTree(module, module.Body.OfType<ClassDecl>().Select(InlineScriptClassSkeleton),
-					declaration => declaration.ReplaceNodes(declaration.DescendantNodesAndSelf().Where(IsInlineDeclaration),
-						(original, rewritten) =>
-						{
-							var annotation = new SyntaxAnnotation("InlineDeclaration", declarations.Count.ToString(CultureInfo.InvariantCulture));
-							declarations.Add(original);
-							return rewritten.WithAdditionalAnnotations(annotation);
-						})));
+			{
+				var members = new List<MemberDeclarationSyntax>
+				{
+					Nest(module.CodeName, module.Body.OfType<ClassDecl>().Select(InlineScriptClassSkeleton))
+				};
+				var usings = new HashSet<string>(StringComparer.Ordinal)
+				{
+					"using System;", "using System.Collections.Generic;", "using System.Runtime.CompilerServices;",
+					"using System.Runtime.InteropServices;", "using Keysharp.Runtime;"
+				};
+				foreach (var (_, path, directive) in _inlineBlocks.Where(block => block.Module == module.CodeName).OrderBy(block => block.Dir.SourceOrder))
+				{
+					var parsed = Parsed(directive);
+					foreach (var use in parsed.Usings) usings.Add(use);
+					var blockMembers = new List<MemberDeclarationSyntax>();
+					foreach (var declaration in parsed.Members)
+					{
+						var annotated = declaration.ReplaceNodes(declaration.DescendantNodesAndSelf().Where(IsInlineDeclaration),
+							(original, rewritten) =>
+							{
+								var annotation = new SyntaxAnnotation("InlineDeclaration", declarations.Count.ToString(CultureInfo.InvariantCulture));
+								declarations.Add(original);
+								return rewritten.WithAdditionalAnnotations(annotation);
+							});
+						blockMembers.Add(FreezeConditionals(annotated));
+					}
+					members.Add(Nest(path == null ? module.CodeName : module.CodeName + "." + path, blockMembers));
+				}
+				var program = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok, PartialTok)
+					.WithMembers(SyntaxFactory.List(members));
+				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName("Keysharp.CompiledMain"))
+					.WithUsings(SyntaxFactory.List(usings.Select(text => SyntaxFactory.ParseCompilationUnit(text).Usings[0])))
+					.AddMembers(program);
+				trees.Add(CSharpSyntaxTree.Create(SyntaxFactory.CompilationUnit().AddMembers(scope)));
+			}
 			var compilation = CSharpCompilation.Create("InlineDeclarations", trees, InlineReferences(),
 				new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 			var nameAttribute = compilation.GetTypeByMetadataName(typeof(UserDeclaredNameAttribute).FullName);

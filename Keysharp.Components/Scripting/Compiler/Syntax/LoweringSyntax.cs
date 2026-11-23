@@ -1201,11 +1201,6 @@ namespace Keysharp.Compilation.Syntax
 				SyntaxFactory.VariableDeclarator(Tok(name)).WithInitializer(SyntaxFactory.EqualsValueClause(init))))
 			.AddModifiers(PublicTok, StaticTok);
 
-		// Internal, as no other assembly, which another file's C# is in, may rely on a generated name (D16). The runtime finds
-		// no script variable in it either.
-		protected static FieldDeclarationSyntax GeneratedField(string name) =>
-			ObjField(name, Null).WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok));
-
 		protected static PropertyDeclarationSyntax ObjArrowProp(string name, ExpressionSyntax expr) =>
 			SyntaxFactory.PropertyDeclaration(ObjType, Tok(name)).AddModifiers(PublicTok, StaticTok)
 				.WithExpressionBody(SyntaxFactory.ArrowExpressionClause(expr)).WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken));

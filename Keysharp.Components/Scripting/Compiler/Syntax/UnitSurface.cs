@@ -27,17 +27,9 @@ namespace Keysharp.Compilation.Syntax
 	/// <summary>
 	/// What lowering and a declaration stub use of a class: its type, whether it is a struct, the names its constructor is
 	/// checked against, its built-in root, whether it inherits operators and those of its nested classes the unit mentions.
-	/// What C# inherits from one is in <see cref="UnitSurface.Inherited"/>.
 	/// </summary>
 	internal sealed record SurfaceClass(string Name, string Type, bool IsStruct, ImmutableArray<string> Constructor, Type Root,
 		bool InheritsOperators, ImmutableArray<SurfaceClass> Nested);
-
-	/// <summary>
-	/// A type of another file that the unit inherits from or its C# reaches through inheritance, as bound: its declaration and
-	/// those of its members that a deriving class in another assembly can observe, each one line, with constants as values,
-	/// types in full and modules by their numbers in the surface.
-	/// </summary>
-	internal sealed record SurfaceDeclaration(string Type, ImmutableArray<string> Lines);
 
 	/// <summary>
 	/// What a name binds. <paramref name="Name"/> is the unit's own spelling of the name, and the declaration's only where the
@@ -115,10 +107,8 @@ namespace Keysharp.Compilation.Syntax
 		public ImmutableArray<string> AhkNames { get; init; } = [];
 		/// <summary>The names the unit mentions, in its own spelling. Lowering looks up no other name.</summary>
 		public ImmutableArray<string> Vocabulary { get; init; } = [];
-		// Lowering reads none of the rest. It is what emission compiles the unit's C# against.
-		/// <summary>What the unit inherits from other files, as bound (see Lowerer.InheritanceReader).</summary>
-		public ImmutableArray<SurfaceDeclaration> Inherited { get; init; } = [];
-		/// <summary>The interface ids of the compiled units the unit inherits from, with their dependencies'.</summary>
+		// Lowering reads none of the rest, which is what emission compiles against.
+		/// <summary>The interface ids of the compiled units the unit's classes inherit from, with their dependencies'.</summary>
 		public ImmutableArray<string> CompiledBases { get; init; } = [];
 		/// <summary>The package and framework references of the unit's inline C# by their content, or null without any.</summary>
 		public string References { get; init; }
@@ -135,7 +125,6 @@ namespace Keysharp.Compilation.Syntax
 				writer.Write(Ahk);
 				output.List(AhkNames, output.Text);
 				output.List(Vocabulary, output.Text);
-				output.List(Inherited, output.Declaration);
 				output.List(CompiledBases, output.Text);
 				output.Text(References);
 			}
@@ -154,7 +143,6 @@ namespace Keysharp.Compilation.Syntax
 				Ahk = reader.ReadInt32(),
 				AhkNames = input.List(input.Text),
 				Vocabulary = input.List(input.Text),
-				Inherited = input.List(input.Declaration),
 				CompiledBases = input.List(input.Text),
 				References = input.Text(),
 			};
@@ -181,12 +169,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			public void Flag(bool value) => writer.Write(value);
-
-			public void Declaration(SurfaceDeclaration declaration)
-			{
-				writer.Write(declaration.Type);
-				List(declaration.Lines, writer.Write);
-			}
 
 			public void Source(SurfaceSource source)
 			{
@@ -332,8 +314,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			public string Text() => reader.ReadBoolean() ? reader.ReadString() : null;
-
-			public SurfaceDeclaration Declaration() => new(reader.ReadString(), List(reader.ReadString));
 
 			public SurfaceSource Source() => new(reader.ReadInt32(), (Type)Member());
 

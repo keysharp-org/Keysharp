@@ -1121,7 +1121,7 @@ namespace Keysharp.Compilation.Syntax
 		private void DeclareFunctionField(FunctionScope scope)
 		{
 			if (_functionFields.Add(scope.Field))
-				_staticFieldSink.Add(GeneratedField(scope.Field));
+				_staticFieldSink.Add(ObjField(scope.Field, Null));
 		}
 
 		private enum NameKind : byte { ScopeVariable, ScopedImport, InlineAlias, BuiltinProperty, RenamedClass, ModuleField }
@@ -3462,7 +3462,7 @@ namespace Keysharp.Compilation.Syntax
 			foreach (var nc in c.Nested) members.Add(LowerClass(nc));
 
 			var instFields = c.Fields.Where(f => !f.Static && f.Init != null);
-			if (HasInstanceInit(c))
+			if (instFields.Any() || c.InstanceInit.Count > 0)
 				members.Add(InitMethod(NameMangler.InstanceInit, baseType, c.InstanceBackCompat, instFields, null, c.InstanceInit, staticCtx: false));
 			var statFields = c.Fields.Where(f => f.Static && f.Init != null);
 			// A class's typed fields are registered on the prototype (DefineStructFieldOnPrototype with the field's class) in the
@@ -3470,7 +3470,7 @@ namespace Keysharp.Compilation.Syntax
 			var typedFields = c.Fields.Where(f => f.TypeExpr != null);
 			// Lowered by InitMethod as the static __Init's prologue, once, inside its scope and static-method context.
 			var staticPre = typedFields.Any() ? StructFieldDefinitions(typedFields) : null;
-			if (HasStaticInit(c))
+			if (statFields.Any() || typedFields.Any() || c.StaticInit.Count > 0)
 				members.Add(InitMethod(NameMangler.StaticInit(), null, c.StaticBackCompat, statFields, staticPre, c.StaticInit, staticCtx: true));
 
 			// Emit this class's collected static-local backing fields as its own members, then restore the sink/path/frame.
@@ -4117,13 +4117,14 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var p in paramDefaults)
 					if (!p.ByRef && !p.Variadic && p.Default != null)
 					{
-						if (DefaultLiteral(p.Default) is { } literal)
+						var defaultExpr = LowerParamDefault(p.Default);
+						if (defaultExpr is LiteralExpressionSyntax literal)
 							_literalDefaults[p] = literal;
 						else
 						{
 							body.Add(Stamp(p.Default));
 							body.Add(ExprStmt(SyntaxFactory.AssignmentExpression(SyntaxKind.CoalesceAssignmentExpression,
-								LocalValue(scope.Find(p.Name)), LowerParamDefault(p.Default))));
+								LocalValue(scope.Find(p.Name)), defaultExpr)));
 						}
 					}
 
@@ -4531,7 +4532,7 @@ namespace Keysharp.Compilation.Syntax
 			_ = scope.Kinds.TryAdd(lower, kind);
 			var field = scope.Statics[lower] = funcName == null ? null : NameMangler.StaticLocalField(funcName, lower);
 			if (field == null) return;
-			_staticFieldSink.Add(GeneratedField(field));
+			_staticFieldSink.Add(ObjField(field, Null));
 		}
 
 		// ---- scaffold ----

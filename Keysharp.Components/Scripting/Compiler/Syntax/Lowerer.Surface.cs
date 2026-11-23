@@ -92,21 +92,43 @@ namespace Keysharp.Compilation.Syntax
 				hasInline = own.Any(module => program.InlineBlocksOf(module).Count != 0);
 			}
 
-			/// <summary>
-			/// A surface with what emission adds to lowering's: inherited declarations as bound, compiled bases, references.
-			/// </summary>
-			public UnitSurface Complete(IReadOnlyList<ModuleInfo> all)
+			/// <summary>A surface with what emission adds to lowering's: compiled bases and the references of inline C#.</summary>
+			public UnitSurface Complete() => Build() with
 			{
-				var surface = Build();
-				var (inherited, compiled) = new InheritanceReader(program, own, owner => paths[Number(owner)]).Read(all);
-				return surface with
+				CompiledBases = CompiledBases(),
+				References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
+			};
+
+			// A class compiled into a .cks is compiled against as it is in its image, which its unit's interface id stands for.
+			private ImmutableArray<string> CompiledBases()
+			{
+				var compiled = new List<SealedInstance>();
+				void Add(SealedInstance instance)
 				{
-					// The declarations can name further modules.
-					Modules = [.. modules.Select((module, index) => new SurfaceModule(paths[index], module.IsAhk, module.Sealed != null))],
-					Inherited = inherited,
-					CompiledBases = compiled,
-					References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
-				};
+					if (compiled.Contains(instance)) return;
+					compiled.Add(instance);
+					foreach (var dependency in instance.Instance.Bindings)
+						Add(instance.Artifact.Instances[dependency]);
+				}
+				void Visit(ClassDecl type)
+				{
+					foreach (var nested in type.Nested) Visit(nested);
+					var seen = new HashSet<ClassDecl>(ReferenceEqualityComparer.Instance);
+					for (var current = type; current != null && seen.Add(current);)
+					{
+						if (program._classBases.GetValueOrDefault(current) is not { Type: { } path } resolved) return;
+						if (resolved is { Module: null, Decl: null, InlineDeclaration: null })
+						{
+							Add(program.CompiledOwner(path).Group.Sealed);
+							return;
+						}
+						current = resolved.Decl;
+					}
+				}
+				foreach (var module in own)
+					foreach (var type in module.Body.OfType<ClassDecl>())
+						Visit(type);
+				return [.. compiled.Select(instance => instance.Unit.Descriptor.InterfaceId)];
 			}
 
 			public List<ModuleInfo> Modules => modules;
@@ -511,6 +533,33 @@ namespace Keysharp.Compilation.Syntax
 			return null;
 		}
 
+		private ModuleInfo CompiledOwner(string path) => _sealedModules
+			.Where(module => path.StartsWith(ModuleOwner(module) + ".", StringComparison.Ordinal))
+			.MaxBy(module => module.CodeName.Length)
+			?? throw new InvalidOperationException($"No module declares the base '{path}'.");
+
+		/// <summary>
+		/// A module's file name, which [CallerFilePath] in its C# gives (D12), as the file system has it: an import's
+		/// spelling of it is the request's.
+		/// </summary>
+		private string ModuleFileName(ModuleInfo module)
+		{
+			var file = module.Group.Path ?? _scriptPath;
+			if (string.IsNullOrEmpty(file) || file == "*") return "*";
+			var name = System.IO.Path.GetFileName(file);
+			var directory = System.IO.Path.GetDirectoryName(file);
+			if (name.Length == 0 || name.AsSpan().IndexOfAny('*', '?') >= 0 || !File.Exists(file)) return name;
+			try
+			{
+				var found = Directory.GetFiles(string.IsNullOrEmpty(directory) ? "." : directory, name);
+				return found.Length == 1 ? System.IO.Path.GetFileName(found[0]) : name;
+			}
+			catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+			{
+				return name;
+			}
+		}
+
 		private (ModuleInfo Module, CompiledClass Class) CompiledClassAt(string path)
 		{
 			var module = CompiledOwner(path);
@@ -542,10 +591,10 @@ namespace Keysharp.Compilation.Syntax
 
 		private string _referenceKey;
 
-		private UnitInput CreateUnitInput(ModuleInfo[] own, IReadOnlyList<ModuleInfo> sources)
+		private UnitInput CreateUnitInput(ModuleInfo[] own)
 		{
 			var builder = new SurfaceBuilder(this, own);
-			var surface = builder.Complete(sources);
+			var surface = builder.Complete();
 			return new UnitInput
 			{
 				Own = own,

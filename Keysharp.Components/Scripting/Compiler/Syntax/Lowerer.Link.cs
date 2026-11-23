@@ -38,8 +38,7 @@ namespace Keysharp.Compilation.Syntax
 		{
 			var units = SourceUnits(modules);
 			ResolveClassBases(modules, units);
-			var sources = units.SelectMany(unit => unit).ToArray();
-			var inputs = units.Select(unit => CreateUnitInput(unit, sources)).ToArray();
+			var inputs = units.Select(CreateUnitInput).ToArray();
 			var places = new Dictionary<ModuleInfo, (int Unit, int Number)>(ReferenceEqualityComparer.Instance);
 			for (var unit = 0; unit < inputs.Length; unit++)
 				for (var number = 0; number < inputs[unit].Own.Length; number++)
