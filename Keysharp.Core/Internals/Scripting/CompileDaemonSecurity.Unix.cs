@@ -4,20 +4,26 @@ using Microsoft.Win32.SafeHandles;
 namespace Keysharp.Internals.Scripting;
 
 /// <summary>
-/// The compile daemon's boundary on Linux and macOS is the user: a record counts only as the file of the effective user,
-/// in a folder where no other user can replace it.
+/// The boundary of the compile daemon and the script endpoint on Linux and macOS is the user: a record, a folder or a
+/// socket's peer counts only as the effective user's, and a path only where no other user can replace it.
 /// </summary>
 internal static class CompileDaemonSecurity
 {
 	private const int MaximumLinks = 40;
 	private const int TypeMask = 0xF000, DirectoryType = 0x4000, RegularType = 0x8000, LinkType = 0xA000;
 	private const int WritableByOthers = (int)(UnixFileMode.GroupWrite | UnixFileMode.OtherWrite);
+	private const int OpenToOthers = 0x3F;
 	private const int Sticky = (int)UnixFileMode.StickyBit;
 	private const int ReadOnly = 0;
 #if OSX
 	private const int NonBlocking = 0x4, CloseOnExec = 0x1000000;
 	private const int NoFollow = 0x100;
+	// SOL_LOCAL and LOCAL_PEERCRED, whose xucred has the effective user after its version.
+	private const int PeerLevel = 0, PeerCredentials = 1, PeerCredentialsSize = 76;
 #else
+	// SOL_SOCKET and SO_PEERCRED, whose ucred has the effective user after the pid.
+	private const int PeerLevel = 1, PeerCredentialsSize = 12;
+	private static readonly int PeerCredentials = RuntimeInformation.ProcessArchitecture is Architecture.Ppc64le ? 21 : 17;
 	private const int NonBlocking = 0x800, CloseOnExec = 0x80000;
 	// ARM and PowerPC place it two bits below the generic Linux definition.
 	private static readonly int NoFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Armv6
@@ -74,11 +80,49 @@ internal static class CompileDaemonSecurity
 					rest.Push(parts[i]);
 			}
 		}
-		// A libc without statx cannot tell, so there is no daemon.
+		// A libc without statx cannot tell, so no folder is safe.
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EntryPointNotFoundException)
 		{
 			return false;
 		}
+	}
+
+	/// <summary>Creates this user's private folder, or makes the existing one private. Throws where it is not this user's.</summary>
+	internal static void EnsurePrivateFolder(string folder)
+	{
+		if (!OperatingSystem.IsWindows() && IsSafeFolder(Path.GetDirectoryName(folder)))
+		{
+			const UnixFileMode permissions = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+			_ = Directory.CreateDirectory(folder, permissions);
+
+			// Changing the mode follows links. In a safe parent nobody else can put one in place of this user's folder.
+			if (IsOwnDirectory(folder, out _))
+			{
+				File.SetUnixFileMode(folder, permissions);
+				return;
+			}
+		}
+
+		throw new UnauthorizedAccessException($"'{folder}' is not this user's folder, or another user can replace it.");
+	}
+
+	/// <summary>Whether a folder is this user's, closed to all others and no link, where no other user can replace it.</summary>
+	internal static bool IsPrivateFolder(string folder) => IsSafeFolder(Path.GetDirectoryName(folder))
+		&& IsOwnDirectory(folder, out var mode) && (mode & OpenToOthers) == 0;
+
+	private static bool IsOwnDirectory(string path, out int mode)
+	{
+		var found = TryGetStatus(path, out var status);
+		mode = status.Mode;
+		return found && (mode & TypeMask) == DirectoryType && status.Uid == Platform.Process.EffectiveUserId();
+	}
+
+	/// <summary>Whether a connected socket's other end is this user's. A listener's is the user it started listening as.</summary>
+	internal static bool IsOwnPeer(Socket socket)
+	{
+		Span<byte> credentials = stackalloc byte[PeerCredentialsSize];
+		return socket.GetRawSocketOption(PeerLevel, PeerCredentials, credentials) == PeerCredentialsSize
+			&& BitConverter.ToUInt32(credentials.Slice(4, 4)) == Platform.Process.EffectiveUserId();
 	}
 
 	/// <summary>

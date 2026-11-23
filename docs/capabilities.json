@@ -10024,8 +10024,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Compiles a replacement before requesting the old instance's exit with OnExit reason Reload, including in headless mode. The replacement waits for the old process to exit, offering a retry every 2 seconds; headless replacements and those using #ErrorStdOut or --errorstdout time out after 15 seconds and report to stderr. An OnExit veto leaves the replacement waiting; a timeout or declined retry exits it with code 2. Linux/macOS handoff unverified.",
-                     "tested-by":  "Gui/guitest.ks; RunnerTests.InstanceReplacementWaitTimeout (Windows)"
+                     "notes":  "Compiles a replacement before requesting the old instance's exit with OnExit reason Reload, including in headless mode. The replacement waits for the old process to exit, offering a retry every 2 seconds; headless replacements and those using #ErrorStdOut or --errorstdout time out after 15 seconds and report to stderr. An OnExit veto leaves the replacement waiting; a timeout or declined retry exits it with code 2. The macOS handoff is unverified.",
+                     "tested-by":  "Gui/guitest.ks; RunnerTests.InstanceReplacementWaitTimeout (Windows); RunnerTests.ScriptMessageAndReload (Linux, macOS)"
                  },
                  {
                      "category":  "Core Language",

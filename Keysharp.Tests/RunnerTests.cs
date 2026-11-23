@@ -606,7 +606,12 @@ public class RunnerTests : TestRunner
 		var pid = Environment.ProcessId;
 		var path = ScriptEndpoint.PathFor(pid);
 		var processStartTicks = ScriptEndpoint.CurrentProcessStartTicks;
-		_ = Directory.CreateDirectory(Path.GetDirectoryName(path));
+		var folder = Directory.CreateDirectory(Path.GetDirectoryName(path));
+
+		// Scripts use only a folder that is closed to other users.
+		if (!OperatingSystem.IsWindows())
+			File.SetUnixFileMode(folder.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
 		File.Delete(path);
 
 		try
@@ -675,9 +680,259 @@ public class RunnerTests : TestRunner
 				Assert.That(accepted, Is.EqualTo(new byte[] { ScriptEndpoint.Accepted }));
 			}
 			finally { s.FlowData.pendingReload = null; }
+
+			endpoint.Dispose();
+			Assert.That(File.Exists(path), Is.False, "A script which ends removes its socket.");
 		}
 		finally { File.Delete(path); }
 	}
+
+#if !WINDOWS
+	private const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+	private const UnixFileMode SharedMode = PrivateMode | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+		| UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+#if LINUX
+	// A system socket, reached through a link, stands in for one that another user put in the folder.
+	[Test, Category("Internal"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public async Task ScriptEndpointRefusesAnotherUsersSocket()
+	{
+		const string systemSocket = "/run/dbus/system_bus_socket";
+
+		if (Platform.Process.EffectiveUserId() == 0 || !File.Exists(systemSocket))
+			Assert.Ignore("No socket of another user's to connect to.");
+
+		var path = ScriptEndpoint.PathFor(int.MaxValue);
+		_ = Directory.CreateDirectory(Path.GetDirectoryName(path), PrivateMode);
+		File.SetUnixFileMode(Path.GetDirectoryName(path), PrivateMode);
+		File.Delete(path);
+		File.CreateSymbolicLink(path, systemSocket);
+
+		try
+		{
+			using var timeout = new CancellationTokenSource(5000);
+			var refused = await Assert.CatchAsync<IOException>(async () =>
+				await ScriptEndpoint.RequestAsync(int.MaxValue, 1, [ScriptEndpoint.Version, ScriptEndpoint.Info], timeout.Token));
+			Assert.That(refused.Message, Does.Contain("another user's"));
+		}
+		finally { File.Delete(path); }
+	}
+#endif
+
+	// This user's own socket, where any user could have put one, poses as a running script.
+	[TestCase("open runtime", "Ignore"), TestCase("open runtime", "Off"), TestCase("linked folder", "Ignore"), TestCase("open folder", "Ignore")]
+	[Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void ScriptEndpointIgnoresPlantedSockets(string kind, string mode)
+	{
+		var directory = CreateEndpointDirectory();
+
+		try
+		{
+			var runtime = Directory.CreateDirectory(Path.Combine(directory, "runtime"), PrivateMode).FullName;
+			var folder = Path.Combine(runtime, "keysharp");
+			var planted = kind == "linked folder" ? Path.Combine(directory, "theirs") : folder;
+			_ = Directory.CreateDirectory(planted);
+			var plantedMode = kind == "open runtime" ? PrivateMode | UnixFileMode.OtherExecute : SharedMode;
+			File.SetUnixFileMode(planted, plantedMode);
+
+			if (kind == "open runtime")
+				File.SetUnixFileMode(runtime, SharedMode);
+			else if (kind == "linked folder")
+				File.CreateSymbolicLink(folder, planted);
+
+			var script = Path.Combine(directory, "script.ks");
+			var pid = Environment.ProcessId;
+			File.WriteAllText(script, EndpointScriptHeader(mode) + $$"""
+				found := ""
+				if ("{{mode}}" = "Off")
+					for running in Script.Running
+						if running.PID = {{pid}}
+							found := " found the planted socket"
+				FileAppend "new" found, "*"
+				""");
+
+			using var info = new MemoryStream();
+
+			using (var writer = new BinaryWriter(info, Encoding.UTF8, true))
+			{
+				writer.Write(0); // The frame's length, once it is known.
+				writer.Write(script);
+				writer.Write(ScriptEndpoint.CurrentProcessStartTicks);
+				writer.Write(script);
+				writer.Seek(0, SeekOrigin.Begin);
+				writer.Write((int)info.Length - sizeof(int));
+			}
+
+			using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+			listener.Bind(new UnixDomainSocketEndPoint(Path.Combine(planted, pid.ToString(CultureInfo.InvariantCulture))));
+			listener.Listen();
+			var connections = 0;
+			var posing = Task.Run(() =>
+			{
+				try
+				{
+					while (true)
+					{
+						using var client = listener.Accept();
+						_ = Interlocked.Increment(ref connections);
+						_ = client.Receive(new byte[64]);
+						_ = client.Send(info.ToArray());
+					}
+				}
+				catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+			});
+
+			var output = RunEndpointScript(runtime, script);
+			listener.Dispose();
+			_ = posing.Wait(5000);
+			Assert.That(output, Is.EqualTo("new"));
+			Assert.That(connections, Is.Zero, "nothing connects through a folder that others control");
+
+			if (kind != "open folder")
+				Assert.That(File.GetUnixFileMode(planted), Is.EqualTo(plantedMode), "nothing is changed through such a folder");
+		}
+		finally { Directory.Delete(directory, true); }
+	}
+
+	[Test, Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void ScriptEndpointLeavesSwappedFolderAlone()
+	{
+		var directory = CreateEndpointDirectory();
+
+		try
+		{
+			var runtime = Directory.CreateDirectory(Path.Combine(directory, "runtime"), PrivateMode).FullName;
+			var other = Directory.CreateDirectory(Path.Combine(directory, "other"), PrivateMode).FullName;
+			var script = Path.Combine(directory, "script.ks");
+			var exit = Path.Combine(directory, "exit");
+			File.WriteAllText(script, EndpointScriptHeader() + $$"""
+				FileAppend "ready`n", "*"
+				Loop 400 {
+					if FileExist("{{exit}}")
+						break
+					Sleep 50
+				}
+				""");
+			using var process = Process.Start(EndpointScript(runtime, script));
+
+			try
+			{
+				var ready = process.StandardOutput.ReadLineAsync();
+				Assert.That(ready.Wait(30000) && ready.Result == "ready", Is.True);
+				var folder = Path.Combine(runtime, "keysharp");
+				Directory.Move(folder, Path.Combine(directory, "moved"));
+				File.CreateSymbolicLink(folder, other);
+				var victim = Path.Combine(other, process.Id.ToString(CultureInfo.InvariantCulture));
+				File.WriteAllText(victim, "keep");
+				File.WriteAllText(exit, "");
+				Assert.That(process.WaitForExit(30000), Is.True);
+				Assert.That(File.Exists(victim), Is.True, "exiting deletes nothing through a folder put in the socket's place");
+			}
+			finally
+			{
+				if (!process.HasExited)
+					process.Kill(entireProcessTree: true);
+			}
+		}
+		finally { Directory.Delete(directory, true); }
+	}
+
+	[TestCase("private"), TestCase("open"), TestCase("none"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void ScriptMessageAndReload(string runtimeFolder)
+	{
+		var directory = CreateEndpointDirectory();
+
+		try
+		{
+			string runtime = null;
+
+			if (runtimeFolder != "none")
+			{
+				runtime = Directory.CreateDirectory(Path.Combine(directory, "runtime"), PrivateMode).FullName;
+
+				if (runtimeFolder == "open")
+					File.SetUnixFileMode(runtime, SharedMode);
+			}
+
+			var script = Path.Combine(directory, "script.ks");
+			var started = Path.Combine(directory, "started");
+			File.WriteAllText(script, EndpointScriptHeader() + $$"""
+				if FileExist("{{started}}") {
+					FileAppend " reloaded", "*"
+					ExitApp
+				}
+				FileAppend "", "{{started}}"
+				Persistent
+				SetTimer(() => ExitApp(88), -20000)
+				Script.OnMessage((Data, Sender) => "reply")
+				for running in Script.Running
+					if running.PID = ProcessExist()
+						FileAppend running.Send("message"), "*"
+				OnExit((Reason, Code) => FileAppend(" " Reason, "*"))
+				Reload
+				""");
+			Assert.That(RunEndpointScript(runtime, script), Is.EqualTo("reply Reload reloaded"));
+		}
+		finally { Directory.Delete(directory, true); }
+	}
+
+	// Not in a raw string, where a line starting with # is a C# directive to the compilers that skip this block.
+	private static string EndpointScriptHeader(string mode = "Off") =>
+		$"#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n#SingleInstance {mode}\n#Import Ks {{ Script }}\n";
+
+	// A short path, as a socket's is limited.
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	private static string CreateEndpointDirectory()
+	{
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp")))
+			Assert.Ignore("Keysharp launcher is not built.");
+
+		return Directory.CreateDirectory(Path.Combine("/tmp", "ks-ep-" + Guid.NewGuid().ToString("N")[..8]), PrivateMode).FullName;
+	}
+
+	private static ProcessStartInfo EndpointScript(string runtime, string script)
+	{
+		var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Keysharp"))
+		{
+			UseShellExecute = false,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			ArgumentList = { script }
+		};
+		start.Environment["KEYSHARP_DAEMON"] = "0";
+		start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+
+		if (runtime == null)
+		{
+			_ = start.Environment.Remove("XDG_RUNTIME_DIR");
+			_ = start.Environment.Remove("TMPDIR");
+		}
+		else
+			start.Environment[OperatingSystem.IsMacOS() ? "TMPDIR" : "XDG_RUNTIME_DIR"] = runtime;
+
+		return start;
+	}
+
+	private static string RunEndpointScript(string runtime, string script)
+	{
+		using var process = Process.Start(EndpointScript(runtime, script));
+		var output = process.StandardOutput.ReadToEndAsync();
+		var error = process.StandardError.ReadToEndAsync();
+
+		if (!process.WaitForExit(30000) || !Task.WaitAll(new Task[] { output, error }, 30000))
+		{
+			process.Kill(entireProcessTree: true);
+			Assert.Fail("The script did not exit.");
+		}
+
+		Assert.That(error.Result, Is.Empty);
+		return output.Result;
+	}
+#endif
 
 	[TestCase("Ignore"), TestCase("Force"), TestCase("Off"), TestCase("Prompt"), TestCase("Default"), Category("Curated")]
 	public void HeadlessSingleInstance(string mode) => CheckSingleInstance(mode, true);
