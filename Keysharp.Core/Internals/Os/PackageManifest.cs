@@ -212,11 +212,15 @@ namespace Keysharp.Internals.Os
 			return null;
 		}
 
-		/// <summary>Locates deployed assets first and build-cache assets only as a development fallback.</summary>
+		/// <summary>
+		/// Locates deployed assets first and build-cache assets only as a development fallback, which an elevated process
+		/// does not take (<see cref="PackageResolver.Elevated"/>).
+		/// </summary>
 		internal bool TryLocate(Assembly scriptAssembly, out List<PackageResolver.ResolvedPackage> resolved, out string missing)
 		{
 			resolved = [];
 			missing = null;
+			var cache = !PackageResolver.Elevated;
 			// A .cks has its assets beside it, and a single-file executable where it extracted itself: the application base
 			// directory, last, because for a .cks run by the launcher it is the Keysharp installation.
 			var besides = new[]
@@ -230,9 +234,9 @@ namespace Keysharp.Internals.Os
 			foreach (var entry in Packages)
 			{
 				var package = new PackageResolver.ResolvedPackage { Provider = entry.Provider, Id = entry.Id, Version = entry.Resolved };
-				var ok = LocateAll(besides, entry.Managed, package.Managed, package.ManagedKeys)
-						 && LocateAll(besides, entry.Resources, package.Resources, package.ManagedKeys)
-						 && LocateAll(besides, entry.Native, package.Native);
+				var ok = LocateAll(besides, cache, entry.Managed, package.Managed, package.ManagedKeys)
+						 && LocateAll(besides, cache, entry.Resources, package.Resources, package.ManagedKeys)
+						 && LocateAll(besides, cache, entry.Native, package.Native);
 
 				if (ok)
 				{
@@ -243,19 +247,20 @@ namespace Keysharp.Internals.Os
 				if (entry.Optional)
 					continue;
 
-				missing = $"package '{entry.Id} {entry.Resolved}' is incomplete. Rebuild the artifact, or restore it by running the source script.";
+				missing = cache ? $"package '{entry.Id} {entry.Resolved}' is incomplete. Rebuild the artifact, or restore it by running the source script."
+					: $"package '{entry.Id} {entry.Resolved}' is not deployed beside the script, and an elevated process does not load it from the package cache. {PackageResolver.ElevatedRoute}";
 				return false;
 			}
 
 			return true;
 		}
 
-		private static bool LocateAll(string[] besides, IEnumerable<Asset> assets, List<string> into, Dictionary<string, string> managedKeys = null)
+		private static bool LocateAll(string[] besides, bool cache, IEnumerable<Asset> assets, List<string> into, Dictionary<string, string> managedKeys = null)
 		{
 			foreach (var asset in assets)
 			{
 				if (TryFindDeployed(besides, asset, out var path)
-						|| File.Exists(asset.Source) && Set(asset.Source, out path))
+						|| cache && File.Exists(asset.Source) && Set(asset.Source, out path))
 				{
 					asset.Source = path;
 					into.Add(path);

@@ -797,7 +797,11 @@ public sealed class ScriptUnits
 				return Environment.ExitCode;
 			// After the runtime identity and error options, before auto-execution can resolve package-backed members.
 			if (application.LoadPackages)
+			{
+				// A package that cannot be loaded, as one not deployed beside a program run elevated, is a load-time error.
+				if (application.ErrorStdOut) script.ErrorStdOut = true;
 				script.LoadPackages();
+			}
 			// The reload handshake runs before auto-execution applies #ErrorStdOut, so the declaration is passed here.
 			script.RunMainWindow(script.ScriptName, AutoExecSection, false, application.ErrorStdOut);
 		}

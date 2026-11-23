@@ -945,6 +945,51 @@ public class RunnerTests : TestRunner
 	}
 #endif
 
+	/// <summary>
+	/// The information switches print to standard output, without a message box, when it is redirected and headless mode is
+	/// forced. Only run in that case: elsewhere they would show a box. --errorstdout keeps a failure off a dialog too.
+	/// </summary>
+	[TestCase("--version"), TestCase("--help"), TestCase("--about"), Category("Curated")]
+	public void InformationSwitchesPrintWhenRedirected(string option)
+	{
+		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
+
+		if (!File.Exists(launcher))
+			Assert.Ignore($"launcher not built at {launcher}");
+
+		var start = new ProcessStartInfo(launcher)
+		{
+			UseShellExecute = false,
+			CreateNoWindow = true,
+			RedirectStandardInput = true,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+		};
+		start.ArgumentList.Add("--errorstdout");
+		start.ArgumentList.Add(option);
+		start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+		using var process = Process.Start(start);
+		process.StandardInput.Close();
+		var output = process.StandardOutput.ReadToEndAsync();
+		var error = process.StandardError.ReadToEndAsync();
+
+		if (!process.WaitForExit(30000) || !Task.WaitAll([output, error], 30000))
+		{
+			process.Kill(entireProcessTree: true);
+			Assert.Fail($"{option} did not exit, so it may have shown a message box.");
+		}
+
+		Assert.That(process.ExitCode, Is.Zero, error.Result);
+		Assert.That(error.Result, Is.Empty);
+		var expected = option switch
+		{
+			"--version" => (NUnit.Framework.Constraints.IResolveConstraint)Does.Match(@"^\d+\.\d+\.\d+\.\d+\s*$"),
+			"--help" => Does.Contain("--version"),
+			_ => Does.Contain("Copyright"),
+		};
+		Assert.That(output.Result, expected);
+	}
+
 	[TestCase("Ignore"), TestCase("Force"), TestCase("Off"), TestCase("Prompt"), TestCase("Default"), Category("Curated")]
 	public void HeadlessSingleInstance(string mode) => CheckSingleInstance(mode, true);
 

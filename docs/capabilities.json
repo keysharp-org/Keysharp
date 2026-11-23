@@ -446,7 +446,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Windows verified.",
+                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. An elevated process restores nothing and takes no package from the cache, only assets deployed beside a compiled script. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {
@@ -3944,7 +3944,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only runtime NuGet package loading. Calls accumulate and report version conflicts. Prefer #Package when the dependency is known at compile time. Windows verified.",
+                     "notes":  "Keysharp-only runtime NuGet package loading. Calls accumulate and report version conflicts. Prefer #Package when the dependency is known at compile time. An elevated process restores and resolves nothing through it. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {

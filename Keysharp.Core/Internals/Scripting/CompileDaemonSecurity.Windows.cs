@@ -172,7 +172,7 @@ internal static class CompileDaemonSecurity
 	}
 
 	// A level that cannot be read counts as above medium.
-	private static bool IsAboveMediumLevel(uint? level) => level is null or > MediumIntegrity;
+	internal static bool IsAboveMediumLevel(uint? level) => level is null or > MediumIntegrity;
 
 	/// <summary>
 	/// The level the mandatory label of a pipe or file gives it, inherited or not, medium without one, or null when it

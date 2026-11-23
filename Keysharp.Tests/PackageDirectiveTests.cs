@@ -73,6 +73,98 @@ public class PackageDirectiveTests : TestRunner
 		Assert.That(Key(("A", "[1.0]"), ("B", "[2.0]")), Is.Not.EqualTo(Key(("A", "[1.0]"))));
 	}
 
+	/// <summary>The package graphs are rebuildable, so they live in the per-user cache folder rather than in roaming settings.</summary>
+	[Test, Category("Directives")]
+	public void PackageGraphsAreInTheCacheFolder()
+	{
+		var cache = Keysharp.Internals.Os.CacheFolder.Root;
+		Assert.That(Keysharp.Internals.Os.PackageResolver.CacheRoot(), Is.EqualTo(Path.Combine(cache, "packages")));
+#if WINDOWS
+		Assert.That(cache, Is.EqualTo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Keysharp", "Cache")));
+#endif
+	}
+
+	/// <summary>
+	/// An elevated process can't be started here, so the decision is tested with injected levels and the refusal by taking
+	/// the elevated standing: nothing is resolved or restored, so a run or validate from source and Clr.LoadPackage are
+	/// refused with the route, and only assets deployed beside the program are located, never the cache paths.
+	/// </summary>
+	[Test, Category("Directives"), NonParallelizable]
+	public void ElevatedProcessTakesNoPackageFromTheCache()
+	{
+		Assert.That(Keysharp.Internals.Os.PackageResolver.ElevationRefusal("#Package", false), Is.Null);
+		Assert.That(Keysharp.Internals.Os.PackageResolver.ElevationRefusal("#Package", true),
+			Does.StartWith("#Package: ").And.Contain("--compile").And.Contain(Keysharp.Internals.Os.PackageResolver.ElevatedRoute));
+#if WINDOWS
+		Assert.That(CompileDaemonSecurity.IsAboveMediumLevel(0x1000), Is.False, "low");
+		Assert.That(CompileDaemonSecurity.IsAboveMediumLevel(0x2000), Is.False, "medium");
+		Assert.That(CompileDaemonSecurity.IsAboveMediumLevel(0x2100), Is.True, "medium plus");
+		Assert.That(CompileDaemonSecurity.IsAboveMediumLevel(0x3000), Is.True, "high");
+		Assert.That(CompileDaemonSecurity.IsAboveMediumLevel(0x4000), Is.True, "system");
+		Assert.That(CompileDaemonSecurity.IsAboveMediumLevel(null), Is.True, "a level that cannot be read");
+#endif
+		var dir = Path.Combine(Path.GetTempPath(), "ks-elevated-packages-" + Guid.NewGuid().ToString("N"));
+		var id = "Keysharp.Elevated." + Guid.NewGuid().ToString("N");
+		var relative = Path.Combine(".keysharp", "packages", "nuget", id, "managed", "lib", "Elevated.dll");
+		var deployed = Path.Combine(AppContext.BaseDirectory, relative);
+		var wasElevated = Keysharp.Internals.Os.PackageResolver.Elevated;
+		_ = Directory.CreateDirectory(dir);
+
+		try
+		{
+			Keysharp.Internals.Os.PackageResolver.Elevated = true;
+			Keysharp.Internals.Os.PackageResolver.ResetCounters();
+			var route = Keysharp.Internals.Os.PackageResolver.ElevatedRoute;
+
+			Assert.That(Keysharp.Internals.Os.PackageResolver.TryResolve([new("Newtonsoft.Json", "[13.0.3]", false)], true, "#Package", out _, out var failure),
+				Is.False);
+			Assert.That(failure, Does.Contain(route));
+			Assert.That(Keysharp.Internals.Os.PackageResolver.ResolveCount, Is.Zero, "no provider is asked, so none reads the user's configuration");
+
+			var script = Path.Combine(dir, "elevated.ks");
+			File.WriteAllText(script, "#NoTrayIcon\n#Package Newtonsoft.Json 13.0.3\nx := 1\n");
+			foreach (var restore in new[] { true, false })
+			{
+				var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(script, "elevated", allowPackageRestore: restore);
+				Assert.That(arr, Is.Null, restore ? "a run" : "a validate");
+				Assert.That(code, Does.Contain(route), restore ? "a run" : "a validate");
+			}
+
+			Assert.That(Keysharp.Internals.Os.NuGetPackageLoader.LoadOne("Newtonsoft.Json", "13.0.3", false, out var error), Is.Null);
+			Assert.That(error, Does.StartWith("Clr.LoadPackage: ").And.Contain(route));
+			Assert.That(Keysharp.Internals.Os.NuGetPackageLoader.LoadOne("Newtonsoft.Json", "13.0.3", true, out error), Is.Null);
+			Assert.That(error, Is.Null, "an optional package is still optional");
+			Assert.That(Keysharp.Internals.Os.PackageResolver.RestoreCount, Is.Zero);
+
+			// A manifest whose asset is only in the cache, as a run from source has it, and then also deployed beside the program.
+			var cached = Path.Combine(dir, "Elevated.dll");
+			File.WriteAllText(cached, "");
+			var manifest = new Keysharp.Internals.Os.PackageManifest();
+			manifest.Packages.Add(new() { Id = id, Resolved = "1.0.0", Direct = true, Managed = [new() { Source = cached, Deployed = relative }] });
+			Assert.That(manifest.TryLocate(null, out _, out var missing), Is.False);
+			Assert.That(missing, Does.Contain("not deployed").And.Contain(route));
+			Keysharp.Internals.Os.PackageResolver.Elevated = false;
+			Assert.That(manifest.TryLocate(null, out var located, out missing), Is.True, missing);
+			Assert.That(located.Single().Managed.Single(), Is.EqualTo(cached), "unelevated, the cache stays the fallback");
+
+			_ = Directory.CreateDirectory(Path.GetDirectoryName(deployed));
+			File.WriteAllText(deployed, "");
+			manifest.Packages[0].Managed[0].Source = cached;
+			Keysharp.Internals.Os.PackageResolver.Elevated = true;
+			Assert.That(manifest.TryLocate(null, out located, out missing), Is.True, missing);
+			Assert.That(located.Single().Managed.Single(), Is.EqualTo(Path.GetFullPath(deployed)), "assets deployed beside the program load as before");
+		}
+		finally
+		{
+			Keysharp.Internals.Os.PackageResolver.Elevated = wasElevated;
+			try { Directory.Delete(dir, true); } catch { }
+			try { Directory.Delete(Path.Combine(AppContext.BaseDirectory, ".keysharp", "packages", "nuget", id), true); } catch { }
+			// The folders above it go too where nothing else is in them.
+			foreach (var folder in new[] { Path.Combine(".keysharp", "packages", "nuget"), Path.Combine(".keysharp", "packages"), ".keysharp" })
+				try { Directory.Delete(Path.Combine(AppContext.BaseDirectory, folder)); } catch { }
+		}
+	}
+
 	/// <summary>
 	/// `--compile` (a `.cks` beside the script, run later by the installed launcher) deploys package assets
 	/// beside it: the launcher runs the `.cks` from the script's directory, so its packages
@@ -139,6 +231,39 @@ public class PackageDirectiveTests : TestRunner
 				"a .cks must not recreate the legacy providers subtree");
 			Assert.That(Run(launcher, $"--errorstdout \"{compiled}\"", out var stdout, out error), Is.Zero, error);
 			Assert.That(stdout.Trim(), Is.EqualTo("[6,7]"), "stderr: " + error);
+		}
+		finally
+		{
+			try
+			{ Directory.Delete(dir, true); }
+			catch { }
+		}
+	}
+
+	/// <summary>
+	/// A compiled script whose package assets are not beside it, as an elevated run that may not take them from the cache
+	/// finds it, stops before auto-execution, which #ErrorStdOut reports on standard error rather than in a dialog.
+	/// </summary>
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledCksMissingPackageReportsToStandardError()
+	{
+		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
+
+		if (!File.Exists(launcher))
+			Assert.Ignore($"launcher not built at {launcher}");
+
+		var dir = FixedTestDirectory(nameof(CompiledCksMissingPackageReportsToStandardError));
+
+		try
+		{
+			var script = Path.Combine(dir, "missing.ks");
+			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#SingleInstance Off\n"
+				+ "#Package Newtonsoft.Json 13.0.3\nFileAppend(\"ran\", \"*\")\nExitApp()\n");
+			Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error), Is.Zero, error);
+			Directory.Delete(Path.Combine(dir, ".keysharp"), true);
+			Assert.That(Run(launcher, $"--errorstdout \"{Path.ChangeExtension(script, ".cks")}\"", out var stdout, out error, 30000), Is.Not.Zero);
+			Assert.That(stdout, Is.Empty);
+			Assert.That(error, Does.Contain("#Package: package 'Newtonsoft.Json 13.0.3'"));
 		}
 		finally
 		{
@@ -1173,7 +1298,7 @@ public class PackageDirectiveTests : TestRunner
 	private static string Packages() =>
 		"LoadPackages(" + string.Join(", ", lastPackages.Select(p => $"(\"{p.Id}\", \"{p.Version}\", {(p.Optional ? "true" : "false")})")) + ")";
 
-	private static int Run(string exe, string args, out string stdout, out string stderr)
+	private static int Run(string exe, string args, out string stdout, out string stderr, int timeoutMs = 240000)
 	{
 		using var proc = Process.Start(new ProcessStartInfo(exe, args)
 		{
@@ -1185,13 +1310,13 @@ public class PackageDirectiveTests : TestRunner
 		var o = proc.StandardOutput.ReadToEndAsync();
 		var e = proc.StandardError.ReadToEndAsync();
 
-		if (!proc.WaitForExit(240000))
+		if (!proc.WaitForExit(timeoutMs))
 		{
 			try
 			{ proc.Kill(true); }
 			catch { }
 
-			Assert.Fail($"{Path.GetFileName(exe)} did not exit within 240s");
+			Assert.Fail($"{Path.GetFileName(exe)} did not exit within {timeoutMs / 1000}s");
 		}
 
 		stdout = o.GetAwaiter().GetResult();

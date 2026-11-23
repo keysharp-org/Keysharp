@@ -1249,6 +1249,11 @@ namespace Keysharp.Internals.Scripting
 		private static bool TryShowInfoMessageBox(string text)
 		{
 #if WINDOWS
+			// .NET counts a process started without standard handles, as from Explorer, as redirected, though it has nowhere to
+			// print: only an output that opens is a reason not to show the box.
+			if (Script.IsHeadlessForced() || Console.IsOutputRedirected && Console.OpenStandardOutput() != Stream.Null)
+				return false;
+
 			Script.EnsureGdiPlus();
 			return true;
 #else
