@@ -1,13 +1,20 @@
 namespace Keysharp.Main;
 
 /// <summary>
-/// Keeps one daemon per user through a mutex-guarded ownership file. The latest build started replaces
+/// Keeps one daemon per user through a lock-guarded ownership file. The latest build started replaces
 /// a different build; an identical build reuses its owner. PID and start time distinguish stale records.
 /// </summary>
 internal static class DaemonCoordinator
 {
 	private static readonly string LockFile = CompileDaemonProtocol.LockFile;
+#if WINDOWS
 	private static readonly string MutexName = $@"Local\keysharp-compile-coord-{CompileDaemonProtocol.UserKey}";
+#else
+	// Not a named mutex: .NET keeps those per terminal session, which every auto-started daemon leaves, and in a folder
+	// of its own choosing.
+	private static readonly string CoordinationFile = Path.Combine(CompileDaemonProtocol.RuntimeDirectory,
+		$"keysharp-compile-coord-{CompileDaemonProtocol.UserKey}.lock");
+#endif
 
 	/// <summary>
 	/// Whether the lock file names a live daemon serving <paramref name="pipeName"/>. Read without the coordination
@@ -24,9 +31,9 @@ internal static class DaemonCoordinator
 	/// </param>
 	internal static void ReleaseOwnership(TimeSpan? timeout = null)
 	{
-		using var mutex = new Mutex(false, MutexName);
+		using var coordination = TryAcquire(timeout ?? TimeSpan.FromSeconds(5));
 
-		if (!TryAcquire(mutex, timeout ?? TimeSpan.FromSeconds(5), out var acquired))
+		if (coordination == null)
 			return;
 
 		try
@@ -37,26 +44,21 @@ internal static class DaemonCoordinator
 				File.Delete(LockFile);
 		}
 		catch { }
-		finally
-		{
-			Release(mutex, acquired);
-		}
 	}
 
 	internal static void StopOwner()
 	{
 #if !WINDOWS
-		// No record counts there, and a delete would follow whatever link another user puts in the path. So would the
-		// mutex, which .NET keeps in the same folder.
+		// No record counts outside this user's private folder, and a delete would follow whatever link another user put there.
 		if (!CompileDaemonClient.IsPermitted)
 		{
 			CompileServer.Log($"stopped nothing, as another user could replace the daemon's files ('{CompileDaemonProtocol.RuntimeDirectory}').");
 			return;
 		}
 #endif
-		using var mutex = new Mutex(false, MutexName);
+		using var coordination = TryAcquire(TimeSpan.FromSeconds(5));
 
-		if (!TryAcquire(mutex, TimeSpan.FromSeconds(5), out var acquired))
+		if (coordination == null)
 			return;
 
 		try
@@ -76,50 +78,39 @@ internal static class DaemonCoordinator
 				File.Delete(LockFile);
 		}
 		catch { }
-		finally
-		{
-			Release(mutex, acquired);
-		}
 	}
 
 	internal static bool TryBecomeOwner(string pipeName)
 	{
-		using var mutex = new Mutex(false, MutexName);
-
-		// Deliberately shorter than the client's SpawnWaitTimeout. The mutex is held across TryKill's
+		// Deliberately shorter than the client's SpawnWaitTimeout. The lock is held across TryKill's
 		// WaitForExit, so multi-second holds are normal rather than pathological; but if this wait were as
 		// long as the client's whole budget, a contended startup could never finish in time to be used.
-		if (!TryAcquire(mutex, TimeSpan.FromSeconds(4), out var acquired))
+		using var coordination = TryAcquire(TimeSpan.FromSeconds(4));
+
+		if (coordination == null)
 		{
-			CompileServer.Log("could not acquire the coordination mutex; another daemon is starting, so exiting.");
+			CompileServer.Log("could not take the coordination lock, which another daemon holds or this process may not open; exiting.");
 			return false;
 		}
 
-		try
+		var owner = CompileDaemonOwner.Read();
+
+		if (owner != null && owner.Pid != Environment.ProcessId && IsLiveDaemon(owner))
 		{
-			var owner = CompileDaemonOwner.Read();
+			if (string.Equals(owner.Pipe, pipeName, StringComparison.Ordinal))
+				return false; // An identical-build daemon already owns the slot.
 
-			if (owner != null && owner.Pid != Environment.ProcessId && IsLiveDaemon(owner))
-			{
-				if (string.Equals(owner.Pipe, pipeName, StringComparison.Ordinal))
-					return false; // An identical-build daemon already owns the slot.
-
-				_ = TryKill(owner); // Any different build: replace it so only one runs, or take over a record it refuses.
-			}
-
-			// Clients authenticate the pipe server against this ownership record.
-			if (!Write(pipeName))
-			{
-				CompileServer.Log("could not record daemon ownership; exiting.");
-				return false;
-			}
-
-			return true;
+			_ = TryKill(owner); // Any different build: replace it so only one runs, or take over a record it refuses.
 		}
-		finally
+
+		// Clients authenticate the pipe server against this ownership record.
+		if (!Write(pipeName))
 		{
-			Release(mutex, acquired);
+			CompileServer.Log("could not record daemon ownership; exiting.");
+			return false;
 		}
+
+		return true;
 	}
 
 	// A recorded PID counts as a live daemon only if it is running AND is the same process instance that
@@ -147,14 +138,6 @@ internal static class DaemonCoordinator
 	private static bool IsRecordedProcess(Process p, CompileDaemonOwner owner) =>
 		!p.HasExited && string.Equals(p.ProcessName, owner.ProcName, StringComparison.OrdinalIgnoreCase) && StartStamp(p) == owner.StartStamp;
 
-	private static void Release(Mutex mutex, bool acquired)
-	{
-		if (acquired)
-			try
-			{ mutex.ReleaseMutex(); }
-			catch { }
-	}
-
 	// Compared across processes, so it has to be exact. Linux derives Process.StartTime from a boot time which
 	// each process computes from the wall clock, so two processes disagree on it by up to a clock tick; the
 	// kernel's own stamp, in clock ticks since boot, is field 22 of the process's stat line.
@@ -170,29 +153,52 @@ internal static class DaemonCoordinator
 	}
 
 	/// <summary>
-	/// Acquires the coordination mutex, or reports that it could not be had. The result of WaitOne must
-	/// never be discarded: on timeout the caller would otherwise run the compare-and-kill critical section
-	/// with no mutual exclusion at all, and then throw from ReleaseMutex on the way out.
+	/// Takes the coordination lock, released by disposing what this returns, or returns null when it could not be had
+	/// within the timeout or not opened at all, as where any process of the session, another user's too, gave the mutex's
+	/// name to another kind of object or denied this user the mutex. The record is then left alone: no daemon starts, and
+	/// stop stops nothing.
 	/// </summary>
-	private static bool TryAcquire(Mutex mutex, TimeSpan timeout, out bool acquired)
+	private static IDisposable TryAcquire(TimeSpan timeout)
 	{
-		acquired = false;
+#if WINDOWS
+		Mutex mutex = null;
 
 		try
 		{
-			acquired = mutex.WaitOne(timeout);
-		}
-		catch (AbandonedMutexException)
-		{
-			acquired = true; // A previous owner died holding it; ownership passes to us.
-		}
-		catch
-		{
-			return false;
-		}
+			mutex = new Mutex(false, MutexName);
 
-		return acquired;
+			try
+			{
+				if (mutex.WaitOne(timeout))
+					return new HeldMutex(mutex);
+			}
+			catch (AbandonedMutexException)
+			{
+				return new HeldMutex(mutex); // A previous owner died holding it; ownership passes to us.
+			}
+		}
+		catch { }
+
+		mutex?.Dispose();
+		return null;
+#else
+		return CompileDaemonSecurity.TryLock(CoordinationFile, timeout);
+#endif
 	}
+
+#if WINDOWS
+	private sealed class HeldMutex(Mutex mutex) : IDisposable
+	{
+		public void Dispose()
+		{
+			try
+			{ mutex.ReleaseMutex(); }
+			catch { }
+
+			mutex.Dispose();
+		}
+	}
+#endif
 
 	/// <summary>
 	/// Kills the process the record names. Whoever can write the lock file chooses that process, so it must be this user's

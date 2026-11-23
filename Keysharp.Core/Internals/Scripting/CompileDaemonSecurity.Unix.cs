@@ -15,9 +15,11 @@ internal static class CompileDaemonSecurity
 	private const int OpenToOthers = 0x3F;
 	private const int Sticky = (int)UnixFileMode.StickyBit;
 	private const int ReadOnly = 0;
+	private const int ExclusiveLock = 2, DoNotWait = 4, Interrupted = 4;
 #if OSX
 	private const int NonBlocking = 0x4, CloseOnExec = 0x1000000;
 	private const int NoFollow = 0x100;
+	private const int WouldBlock = 35;
 	// SOL_LOCAL and LOCAL_PEERCRED, whose xucred has the effective user after its version.
 	private const int PeerLevel = 0, PeerCredentials = 1, PeerCredentialsSize = 76;
 #else
@@ -25,6 +27,7 @@ internal static class CompileDaemonSecurity
 	private const int PeerLevel = 1, PeerCredentialsSize = 12;
 	private static readonly int PeerCredentials = RuntimeInformation.ProcessArchitecture is Architecture.Ppc64le ? 21 : 17;
 	private const int NonBlocking = 0x800, CloseOnExec = 0x80000;
+	private const int WouldBlock = 11;
 	// ARM and PowerPC place it two bits below the generic Linux definition.
 	private static readonly int NoFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Armv6
 		or Architecture.Arm64 or Architecture.Ppc64le ? 0x8000 : 0x20000;
@@ -33,6 +36,30 @@ internal static class CompileDaemonSecurity
 	private const int PidfdSendSignal = 424, PidfdOpen = 434; // The same on every architecture.
 	private const int KillSignal = 9, NoSuchProcess = 3;
 #endif
+
+	private static string userFolder;
+
+	/// <summary>
+	/// This user's folder for the sockets of scripts and of the compile daemon and for the daemon's lock files, resolved
+	/// once. Whether it is private is checked where it is used.
+	/// </summary>
+	internal static string UserFolder => userFolder ??= ResolveUserFolder();
+
+	private static string ResolveUserFolder()
+	{
+#if LINUX
+		const string usersFolder = "XDG_RUNTIME_DIR";
+#else
+		// macOS gives each user a temporary folder of their own.
+		const string usersFolder = "TMPDIR";
+#endif
+		var sharedName = $"keysharp-{Platform.Process.EffectiveUserId()}";
+		// A full path: file functions drop a ".." before any link is resolved, where a socket's bind would follow the link.
+		var path = Path.GetFullPath(Environment.GetEnvironmentVariable(usersFolder) is { Length: > 0 } own
+			? Path.Combine(own, "keysharp") : Path.Combine(Path.GetTempPath(), sharedName));
+		// Where others can replace the folder, as with sudo -E or WSLg's runtime folder, /tmp's sticky bit still protects one.
+		return IsSafeFolder(Path.GetDirectoryName(path)) ? path : Path.Combine("/tmp", sharedName);
+	}
 
 	/// <summary>
 	/// Whether no other user can change what a folder's path names or replace this user's entries in it. Each component
@@ -106,6 +133,20 @@ internal static class CompileDaemonSecurity
 		throw new UnauthorizedAccessException($"'{folder}' is not this user's folder, or another user can replace it.");
 	}
 
+	/// <summary>Whether this user's private folder is there, created if it was not.</summary>
+	internal static bool TryEnsurePrivateFolder(string folder)
+	{
+		try
+		{
+			EnsurePrivateFolder(folder);
+			return true;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			return false;
+		}
+	}
+
 	/// <summary>Whether a folder is this user's, closed to all others and no link, where no other user can replace it.</summary>
 	internal static bool IsPrivateFolder(string folder) => IsSafeFolder(Path.GetDirectoryName(folder))
 		&& IsOwnDirectory(folder, out var mode) && (mode & OpenToOthers) == 0;
@@ -126,12 +167,12 @@ internal static class CompileDaemonSecurity
 	}
 
 	/// <summary>
-	/// Opens a record to read, or returns null unless it is this user's regular file in a safe folder. Opening neither
-	/// follows a link nor waits for a FIFO's writer, and the owner and type are those of what was opened.
+	/// Opens a record to read, or returns null unless it is this user's regular file in this user's private folder. Opening
+	/// neither follows a link nor waits for a FIFO's writer, and the owner and type are those of what was opened.
 	/// </summary>
 	internal static SafeFileHandle OpenRecord(string path)
 	{
-		if (!IsSafeFolder(Path.GetDirectoryName(path)))
+		if (!IsPrivateFolder(Path.GetDirectoryName(path)))
 			return null;
 
 		var file = new SafeFileHandle(Open(path, ReadOnly | NoFollow | NonBlocking | CloseOnExec), ownsHandle: true);
@@ -150,17 +191,59 @@ internal static class CompileDaemonSecurity
 	/// </summary>
 	internal static void ReplaceRecord(string path, string text)
 	{
-		if (!IsSafeFolder(Path.GetDirectoryName(path)))
-			throw new UnauthorizedAccessException("Another user can replace the compile daemon's files.");
+		if (!IsPrivateFolder(Path.GetDirectoryName(path)))
+			throw new UnauthorizedAccessException("The compile daemon's folder is not this user's private folder.");
 
 		File.Delete(path);
+		using var file = new FileStream(path, NewOwnFile());
+		file.Write(Encoding.UTF8.GetBytes(text));
+	}
+
+	private static FileStreamOptions NewOwnFile()
+	{
 		var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
 
 		if (!OperatingSystem.IsWindows())
 			options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
-		using var file = new FileStream(path, options);
-		file.Write(Encoding.UTF8.GetBytes(text));
+		return options;
+	}
+
+	/// <summary>
+	/// Takes the lock of a file in this user's private folder, created if missing, or returns null when the folder is not
+	/// private or the lock is not had within the timeout. Closing the handle releases it, as the process's end does.
+	/// </summary>
+	internal static SafeFileHandle TryLock(string path, TimeSpan timeout)
+	{
+		try
+		{
+			if (!File.Exists(path) && IsPrivateFolder(Path.GetDirectoryName(path)))
+				new FileStream(path, NewOwnFile()).Dispose();
+		}
+		// Another process created it first, or what is there is refused below.
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+		}
+
+		var file = OpenRecord(path);
+
+		if (file == null)
+			return null;
+
+		var waited = Stopwatch.StartNew();
+
+		while (Lock(file, ExclusiveLock | DoNotWait) != 0)
+		{
+			if (Marshal.GetLastPInvokeError() is not (WouldBlock or Interrupted) || waited.Elapsed >= timeout)
+			{
+				file.Dispose();
+				return null;
+			}
+
+			Thread.Sleep(10);
+		}
+
+		return file;
 	}
 
 	/// <summary>Whether a process has this user's effective id, which is also what the daemon's socket checks.</summary>
@@ -168,6 +251,9 @@ internal static class CompileDaemonSecurity
 
 	[DllImport("libc", EntryPoint = "open", SetLastError = true)]
 	private static extern int Open(string path, int flags);
+
+	[DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+	private static extern int Lock(SafeFileHandle file, int operation);
 
 #if OSX
 	// x64 keeps the 64-bit inode variants under a suffix.

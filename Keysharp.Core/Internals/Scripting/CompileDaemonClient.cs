@@ -13,13 +13,14 @@ internal static class CompileDaemonClient
 	/// <summary>
 	/// Whether this process may use, start or be a daemon. On Windows none above medium integrity may, elevated or not:
 	/// a client runs the code a daemon returns, and other processes of the user can write a medium one's memory. On Linux
-	/// and macOS none may where another user can replace the daemon's lock file or socket, as with sudo -E.
+	/// and macOS none may unless the daemon's folder is this user's private one, created here if missing, where no other
+	/// user can put a record, a link or a socket.
 	/// </summary>
 	internal static bool IsPermitted =>
 #if WINDOWS
 		!CompileDaemonSecurity.IsAboveMedium;
 #else
-		CompileDaemonSecurity.IsSafeFolder(CompileDaemonProtocol.RuntimeDirectory);
+		CompileDaemonSecurity.TryEnsurePrivateFolder(CompileDaemonProtocol.RuntimeDirectory);
 #endif
 
 	private static bool IsRequested => Conversions.ParseBoolish(Environment.GetEnvironmentVariable("KEYSHARP_DAEMON")?.Trim())
@@ -159,10 +160,14 @@ internal static class CompileDaemonProtocol
 		"XDG_CONFIG_DIRS", "XDG_CONFIG_HOME", "XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR"
 	];
 	internal static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(60);
-	// A full path: file functions drop a ".." before any link is resolved, where the socket's bind would follow the link.
-	internal static readonly string RuntimeDirectory = Path.GetFullPath(
-		Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } directory && Directory.Exists(directory)
+	/// <summary>The folder of the daemon's lock file, and on Linux and macOS also of its socket and those of scripts.</summary>
+	internal static readonly string RuntimeDirectory =
+#if WINDOWS
+		Path.GetFullPath(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } directory && Directory.Exists(directory)
 		? directory : Path.GetTempPath());
+#else
+		CompileDaemonSecurity.UserFolder;
+#endif
 	internal static readonly string UserKey = unchecked((uint)CompileDaemonFingerprint.Hash(Encoding.UTF8.GetBytes(
 #if WINDOWS
 		CompileDaemonSecurity.AccountId

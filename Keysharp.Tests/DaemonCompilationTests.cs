@@ -175,7 +175,7 @@ public class DaemonCompilationTests
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
 			Assert.Ignore("Keysharp launcher is not built.");
 		var directory = Path.Combine(Path.GetFullPath(OperatingSystem.IsWindows() ? Path.GetTempPath() : "/tmp"),
-			"keysharp-artifact-daemon-" + Guid.NewGuid().ToString("N"));
+			"keysharp-artifact-daemon-" + Guid.NewGuid().ToString("N")[..8]);
 		CreatePrivateDirectory(directory);
 		Process daemon = null;
 		try
@@ -441,12 +441,11 @@ public class DaemonCompilationTests
 #endif
 
 #if !WINDOWS
-	// What another user can leave at the lock file's path, and paths in which another user can replace it.
+	// What can be at the lock file's path, and a daemon folder that is not this user's own directory.
 	[Category("Misc"), Category("Curated")]
 	[TestCase("link", false), TestCase("link", true)]
 	[TestCase("dangling link", true)]
 	[TestCase("fifo", false), TestCase("fifo", true)]
-	[TestCase("writable folder", false), TestCase("writable folder", true)]
 	[TestCase("linked folder", false), TestCase("linked folder", true)]
 	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
 	public void LockFileIsNotFollowedOrForged(string kind, bool start)
@@ -461,18 +460,17 @@ public class DaemonCompilationTests
 		{
 			var installation = Path.Combine(directory, "host");
 			CopyInstallation(installation);
-			var runtime = Path.Combine(directory, "runtime");
-			var folder = kind == "linked folder" ? Path.Combine(directory, "open", "folder") : runtime;
-			if (kind == "linked folder")
-				CreatePrivateDirectory(Path.GetDirectoryName(folder));
+			CreatePrivateDirectory(Path.Combine(directory, "runtime"));
+			var daemonFolder = DaemonFolder(directory);
+			var folder = kind == "linked folder" ? Path.Combine(directory, "elsewhere") : daemonFolder;
 			CreatePrivateDirectory(folder);
-			if (folder != runtime)
-				File.CreateSymbolicLink(runtime, folder);
+			if (folder != daemonFolder)
+				File.CreateSymbolicLink(daemonFolder, folder);
 
 			var victim = Process.Start(new ProcessStartInfo("/bin/sleep", "300") { UseShellExecute = false });
 			owned.Add(victim);
 			var forged = $"{victim.Id}|{victim.ProcessName}|{ScriptEndpoint.ProcessStartTicks(victim.Id)}|another-build";
-			var lockFile = Path.Combine(runtime, $"keysharp-compile-server-{CompileDaemonProtocol.UserKey}.lock");
+			var lockFile = Path.Combine(folder, $"keysharp-compile-server-{CompileDaemonProtocol.UserKey}.lock");
 			var target = Path.Combine(directory, "target");
 			if (kind == "fifo")
 				Assert.That(MakeFifo(lockFile, 0x180), Is.Zero, "mkfifo failed"); // 0600
@@ -483,17 +481,12 @@ public class DaemonCompilationTests
 				File.CreateSymbolicLink(lockFile, target);
 			}
 			else
-			{
 				File.WriteAllText(lockFile, forged);
-				File.SetUnixFileMode(kind == "linked folder" ? Path.GetDirectoryName(folder) : folder,
-					PrivateFolder | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
-					| UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
-			}
 
-			var refusedFolder = kind.EndsWith("folder", StringComparison.Ordinal);
+			var refusedFolder = kind == "linked folder";
 			var process = StartOwned(owned, installation, directory, start ? ["--daemon"] : ["--daemon", "stop"]);
 			if (start && !refusedFolder)
-				Assert.That(SpinWait.SpinUntil(() => process.HasExited || Directory.GetFiles(runtime, "ksc-*").Length != 0, 20000)
+				Assert.That(SpinWait.SpinUntil(() => process.HasExited || Directory.GetFiles(folder, "ksc-*").Length != 0, 20000)
 					&& !process.HasExited, Is.True, "the daemon did not listen");
 			else
 				Assert.That(process.WaitForExit(20000), Is.True, "Keysharp did not exit");
@@ -507,7 +500,7 @@ public class DaemonCompilationTests
 			if (refusedFolder)
 			{
 				Assert.That(process.ExitCode, Is.EqualTo(start ? 1 : 0));
-				Assert.That(Directory.GetFileSystemEntries(runtime), Is.EqualTo(new[] { lockFile }), "the folder was changed");
+				Assert.That(Directory.GetFileSystemEntries(folder), Is.EqualTo(new[] { lockFile }), "the folder was changed");
 				Assert.That(File.ReadAllText(lockFile), Is.EqualTo(forged));
 			}
 			else if (start)
@@ -519,8 +512,7 @@ public class DaemonCompilationTests
 			else
 			{
 				Assert.That(process.ExitCode, Is.Zero);
-				// Files only, as .NET keeps the coordination mutex in a folder there.
-				Assert.That(Directory.GetFiles(runtime), Is.Empty, "stop left what it refused");
+				Assert.That(File.Exists(lockFile) || new FileInfo(lockFile).LinkTarget != null, Is.False, "stop left what it refused");
 			}
 		}
 		finally
@@ -552,9 +544,8 @@ public class DaemonCompilationTests
 			CreatePrivateDirectory(shared);
 			File.SetUnixFileMode(shared, PrivateFolder | UnixFileMode.StickyBit | UnixFileMode.GroupRead | UnixFileMode.GroupWrite
 				| UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
-			var runtime = Path.Combine(directory, "runtime");
-			File.CreateSymbolicLink(runtime, "./shared");
-			var lockFile = Path.Combine(runtime, $"keysharp-compile-server-{CompileDaemonProtocol.UserKey}.lock");
+			File.CreateSymbolicLink(Path.Combine(directory, "runtime"), "./shared");
+			var lockFile = Path.Combine(DaemonFolder(directory), $"keysharp-compile-server-{CompileDaemonProtocol.UserKey}.lock");
 
 			Process StartOwner()
 			{
@@ -591,7 +582,7 @@ public class DaemonCompilationTests
 			Assert.That(second.WaitForExit(5000), Is.True, "the daemon was not stopped");
 			Assert.That(File.Exists(lockFile), Is.False, "stop left the record");
 
-			// As an earlier build writes it, with the default mode.
+			// A record of the user's own with the default mode.
 			var earlier = Process.Start(new ProcessStartInfo("/bin/sleep", "300") { UseShellExecute = false });
 			owned.Add(earlier);
 			File.WriteAllText(lockFile, $"{earlier.Id}|{earlier.ProcessName}|{ScriptEndpoint.ProcessStartTicks(earlier.Id)}|another-build");
@@ -608,6 +599,179 @@ public class DaemonCompilationTests
 			Directory.Delete(directory, true);
 		}
 	}
+
+	[Test, Category("Internal"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void DaemonSharesScriptsPrivateFolder()
+	{
+		var folder = Path.GetDirectoryName(ScriptEndpoint.PathFor(1));
+		Assert.That(CompileDaemonProtocol.RuntimeDirectory, Is.EqualTo(folder));
+		Assert.That(Path.GetDirectoryName(CompileDaemonProtocol.LockFile), Is.EqualTo(folder));
+		Assert.That(Path.GetDirectoryName(CompileDaemonProtocol.CreatePipeName("0")), Is.EqualTo(folder));
+	}
+
+	// A folder that everyone can write, as /tmp, holds nothing of the daemon's: neither this user's own file moved to the lock
+	// file's name nor a link at the socket's name counts there.
+	[Test, Category("Misc"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void SharedFolderNamesNothing()
+	{
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp")))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Path.Combine("/tmp", "ks-lock-" + Guid.NewGuid().ToString("N")[..8]);
+		CreatePrivateDirectory(directory);
+		var owned = new List<Process>();
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			var runtime = Path.Combine(directory, "runtime");
+			CreatePrivateDirectory(runtime);
+			File.SetUnixFileMode(runtime, PrivateFolder | UnixFileMode.StickyBit | UnixFileMode.GroupRead | UnixFileMode.GroupWrite
+				| UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+
+			var victim = Process.Start(new ProcessStartInfo("/bin/sleep", "300") { UseShellExecute = false });
+			owned.Add(victim);
+			var forged = $"{victim.Id}|{victim.ProcessName}|{ScriptEndpoint.ProcessStartTicks(victim.Id)}|another-build";
+			var sharedRecord = Path.Combine(runtime, $"keysharp-compile-server-{CompileDaemonProtocol.UserKey}.lock");
+			File.WriteAllText(sharedRecord, forged);
+
+			var fingerprint = CompileDaemonFingerprint.Compute(CompileDaemonFingerprint.ReadMvid(Path.Combine(installation, "Keysharp.dll")), installation);
+			var posing = Path.Combine(directory, "posing");
+			using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+			listener.Bind(new UnixDomainSocketEndPoint(posing));
+			listener.Listen();
+			File.CreateSymbolicLink(Path.Combine(runtime, $"ksc-{fingerprint}-{CompileDaemonProtocol.UserKey}"), posing);
+			var connections = 0;
+			var accepting = Task.Run(() =>
+			{
+				try
+				{
+					while (true)
+					{
+						listener.Accept().Dispose();
+						_ = Interlocked.Increment(ref connections);
+					}
+				}
+				catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+			});
+
+			var daemon = StartOwned(owned, installation, directory, "--daemon");
+			Assert.That(SpinWait.SpinUntil(() => daemon.HasExited || victim.HasExited
+				|| (Directory.Exists(DaemonFolder(directory)) && Directory.GetFiles(DaemonFolder(directory), "ksc-*").Length != 0), 20000),
+				Is.True, "the daemon did not listen");
+			Assert.That(victim.WaitForExit(500), Is.False, "a record in the shared folder chose what was killed");
+
+			var script = Path.Combine(directory, "validate.ahk");
+			File.WriteAllText(script, Directives + "#Warn StdOut\nx := 1\n");
+			var launcher = Path.Combine(installation, "Keysharp");
+			var validated = Run(launcher, directory, "1", false, "--validate", script);
+			Assert.That(validated.ExitCode, Is.Zero, validated.Output + validated.Error);
+			Assert.That(Run(launcher, directory, "1", false, "--daemon", "stop").ExitCode, Is.Zero);
+			Assert.That(daemon.WaitForExit(5000), Is.True, "the daemon was not stopped");
+			listener.Dispose();
+			_ = accepting.Wait(5000);
+
+			Assert.That(connections, Is.Zero, "a client connected through the shared folder");
+			Assert.That(File.ReadAllText(sharedRecord), Is.EqualTo(forged));
+			Assert.That(File.GetUnixFileMode(DaemonFolder(directory)), Is.EqualTo(PrivateFolder));
+		}
+		finally
+		{
+			foreach (var process in owned)
+			{
+				Stop(process);
+				process.Dispose();
+			}
+			Directory.Delete(directory, true);
+		}
+	}
+
+	// The lock is held by a process of another session, as every daemon that a launch starts leaves its launcher's.
+	[Test, Category("Misc"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void CoordinationLockSpansSessions()
+	{
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp")))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Path.Combine("/tmp", "ks-lock-" + Guid.NewGuid().ToString("N")[..8]);
+		CreatePrivateDirectory(directory);
+		var owned = new List<Process>();
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			CreatePrivateDirectory(Path.Combine(directory, "runtime"));
+			CreatePrivateDirectory(DaemonFolder(directory));
+			var coordination = Path.Combine(DaemonFolder(directory), $"keysharp-compile-coord-{CompileDaemonProtocol.UserKey}.lock");
+			bool Listens() => new[] { Path.Combine(directory, "runtime"), DaemonFolder(directory) }
+				.Any(folder => Directory.GetFiles(folder, "ksc-*").Length != 0);
+
+			using (var held = File.OpenHandle(coordination, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite))
+			{
+				Assert.That(LockFile(held, 2 | 4), Is.Zero, "flock failed"); // LOCK_EX | LOCK_NB
+				var refused = StartOwned(owned, installation, directory, "--daemon");
+				Assert.That(SpinWait.SpinUntil(() => refused.HasExited || Listens(), 20000), Is.True, "the daemon neither exited nor listened");
+				Assert.That(refused.WaitForExit(500) && !Listens(), Is.True, "a daemon started while another held the lock");
+				Assert.That(Directory.GetFiles(DaemonFolder(directory), "keysharp-compile-server-*"), Is.Empty);
+			}
+
+			var daemon = StartOwned(owned, installation, directory, "--daemon");
+			Assert.That(SpinWait.SpinUntil(() => daemon.HasExited || Listens(), 20000) && !daemon.HasExited, Is.True, "the daemon did not listen");
+			Assert.That(Run(Path.Combine(installation, "Keysharp"), directory, "1", false, "--daemon", "stop").ExitCode, Is.Zero);
+			Assert.That(daemon.WaitForExit(5000), Is.True, "the daemon was not stopped");
+		}
+		finally
+		{
+			foreach (var process in owned)
+			{
+				Stop(process);
+				process.Dispose();
+			}
+			Directory.Delete(directory, true);
+		}
+	}
+
+	// .NET keeps a named mutex below the runtime folder's .dotnet, which another user can squat in a shared one.
+	[Test, Category("Misc"), Category("Curated")]
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	public void DaemonIgnoresDotnetFolder()
+	{
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp")))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Path.Combine("/tmp", "ks-lock-" + Guid.NewGuid().ToString("N")[..8]);
+		CreatePrivateDirectory(directory);
+		var owned = new List<Process>();
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			CreatePrivateDirectory(Path.Combine(directory, "runtime"));
+			File.WriteAllText(Path.Combine(directory, "runtime", ".dotnet"), "");
+
+			var daemon = StartOwned(owned, installation, directory, "--daemon");
+			Assert.That(SpinWait.SpinUntil(() => daemon.HasExited
+				|| (Directory.Exists(DaemonFolder(directory)) && Directory.GetFiles(DaemonFolder(directory), "ksc-*").Length != 0), 20000)
+				&& !daemon.HasExited, Is.True, "the daemon did not listen");
+			var stop = Run(Path.Combine(installation, "Keysharp"), directory, "1", false, "--daemon", "stop");
+			Assert.That(stop.ExitCode, Is.Zero, stop.Error);
+			Assert.That(daemon.WaitForExit(5000), Is.True, "the daemon was not stopped");
+		}
+		finally
+		{
+			foreach (var process in owned)
+			{
+				Stop(process);
+				process.Dispose();
+			}
+			Directory.Delete(directory, true);
+		}
+	}
+
+	private static string DaemonFolder(string directory) => Path.Combine(directory, "runtime", "keysharp");
+
+	[DllImport("libc", EntryPoint = "flock")]
+	private static extern int LockFile(Microsoft.Win32.SafeHandles.SafeFileHandle file, int operation);
 
 	private static Process StartOwned(List<Process> owned, string installation, string directory, params string[] arguments)
 	{
@@ -630,7 +794,7 @@ public class DaemonCompilationTests
 		if (!File.Exists(launcherSource) || !File.Exists("/usr/bin/setsid"))
 			Assert.Ignore("The Keysharp launcher and setsid are required.");
 
-		var directory = Path.Combine("/tmp", "keysharp-daemon-signal-" + Guid.NewGuid().ToString("N"));
+		var directory = Path.Combine("/tmp", "keysharp-daemon-signal-" + Guid.NewGuid().ToString("N")[..8]);
 		CreatePrivateDirectory(directory);
 		Process client = null;
 		Process daemon = null;
@@ -649,7 +813,7 @@ public class DaemonCompilationTests
 			Assert.That(SpinWait.SpinUntil(() => File.Exists(ready) || client.HasExited, 30000), Is.True,
 				"The script did not start.");
 			Assert.That(File.Exists(ready), Is.True, error.IsCompletedSuccessfully ? error.Result : "The script exited before startup.");
-			var ownerFile = Directory.GetFiles(Path.Combine(directory, "runtime"), "keysharp-compile-server-*.lock").Single();
+			var ownerFile = Directory.GetFiles(DaemonFolder(directory), "keysharp-compile-server-*.lock").Single();
 			var owner = File.ReadAllText(ownerFile);
 			daemon = Process.GetProcessById(int.Parse(owner.Split('|')[0]));
 

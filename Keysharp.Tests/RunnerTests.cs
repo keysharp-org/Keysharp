@@ -503,6 +503,17 @@ public class RunnerTests : TestRunner
 		}
 	}
 
+	// Any process of the session, another user's too, can take the coordination mutex's name for another kind of object,
+	// or deny this user the mutex. Then there is no daemon, and stop stops nothing.
+	[Test, Category("Internal"), Category("Curated")]
+	public void DaemonCoordinationNameTaken()
+	{
+		using var taken = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\keysharp-compile-coord-{CompileDaemonProtocol.UserKey}");
+		Assert.That(Keysharp.Main.DaemonCoordinator.TryBecomeOwner("unused"), Is.False);
+		Assert.DoesNotThrow(Keysharp.Main.DaemonCoordinator.StopOwner);
+		Assert.DoesNotThrow(() => Keysharp.Main.DaemonCoordinator.ReleaseOwnership());
+	}
+
 	[StructLayout(LayoutKind.Sequential)]
 	private struct TokenLabel
 	{

@@ -93,17 +93,7 @@ namespace Keysharp.Internals.Scripting
 
 			return Path.Combine(local, "Keysharp", "Scripts", session.ToString(CultureInfo.InvariantCulture));
 #else
-#if LINUX
-			const string usersFolder = "XDG_RUNTIME_DIR";
-#else
-			// macOS gives each user a temporary folder of their own.
-			const string usersFolder = "TMPDIR";
-#endif
-			var sharedName = $"keysharp-{Platform.Process.EffectiveUserId()}";
-			var path = Path.GetFullPath(Environment.GetEnvironmentVariable(usersFolder) is { Length: > 0 } own
-				? Path.Combine(own, "keysharp") : Path.Combine(Path.GetTempPath(), sharedName));
-			// Where others can replace the folder, as with sudo -E or WSLg's runtime folder, /tmp's sticky bit still protects one.
-			return CompileDaemonSecurity.IsSafeFolder(Path.GetDirectoryName(path)) ? path : Path.Combine("/tmp", sharedName);
+			return CompileDaemonSecurity.UserFolder;
 #endif
 		}
 
