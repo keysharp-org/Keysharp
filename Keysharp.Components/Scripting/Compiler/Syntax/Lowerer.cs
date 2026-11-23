@@ -341,7 +341,7 @@ namespace Keysharp.Compilation.Syntax
 				? target with { InlineDeclaration = nested, Type = target.Type + "." + nested.Identifier.Text } : null,
 			{ Class: { } shape } => NestedShape(shape, name) is { } nested
 				? new NameTarget(target.Module, Type: nested.Type, Class: nested) : null,
-			{ Module: { } m, Decl: null, InlineDeclaration: null, Function: null or { IsCompiled: true } } => BindingTarget(ResolveMemberBinding(new(m), name)),
+			{ Module: { } m, Decl: null, InlineDeclaration: null, Function: null } =>BindingTarget(ResolveMemberBinding(new(m), name)),
 			{ Builtin: Type type } when type == typeof(Keysharp.Runtime.Ahk) => BindingTarget(ResolveMemberBinding(AhkSource, name)),
 			{ Builtin: Type type } when Script.IsModule(type) => BuiltinTarget(FindModuleMember(type, name)),
 			{ Builtin: Type type } => BuiltinTarget(type.GetNestedTypes(System.Reflection.BindingFlags.Public).FirstOrDefault(n =>
@@ -4677,7 +4677,7 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		// The module class being lowered and the C# type within it, rooted at Program so no enclosing class can hide them.
-		private string CurrentModuleOwner => "Program." + _currentModuleClass;
+		private string CurrentModuleOwner => Keywords.MainClassName + "." + _currentModuleClass;
 		private string CurrentTypePath => _currentClassPath == null ? CurrentModuleOwner : CurrentModuleOwner + "." + _currentClassPath;
 
 		private (HashSet<string> All, HashSet<string> ByRef) ParamSets(List<Param> ps, bool hasReceiver = false)

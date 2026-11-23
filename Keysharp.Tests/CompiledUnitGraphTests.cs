@@ -618,6 +618,28 @@ public class CompiledUnitGraphTests : TestRunner
 		finally { Directory.Delete(root, true); }
 	}
 
+	// A member of a function is the function object's, also where the function's module exports a name of its own that
+	// equals it, whether the module is imported from source or from a .cks.
+	[Test, Category("Module"), Category("Internal")]
+	public void ImportedFunctionMembersAreTheFunctions()
+	{
+		var root = NewRoot();
+		try
+		{
+			Directory.CreateDirectory(root);
+			var main = Path.Combine(root, "main.ahk");
+			const string library = Directives + "#Import Export AHK { StrUpper as Call }\nF() => \"f\"\nName() => \"lib-name\"\n";
+			const string use = "FileAppend(L.F.Name \"|\" L.F.Call(), \"*\")\n";
+			File.WriteAllText(Path.Combine(root, "L.ahk"), library);
+			File.WriteAllText(main, Directives + "#Import \"L\" as L\n" + use);
+			Assert.That(Execute(Compile(main).CompiledGraph), Is.EqualTo("F|f"), "from source");
+			WriteArtifacts(root, ("L.ahk", library));
+			File.WriteAllText(main, Directives + "#Import \"L.cks\" as L\n" + use);
+			Assert.That(Execute(Compile(main).CompiledGraph), Is.EqualTo("F|f"), "from a .cks");
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
 	[Test, Category("Module"), Category("Internal")]
 	public void SealedImportDiagnostics()
 	{
@@ -1078,7 +1100,6 @@ public class CompiledUnitGraphTests : TestRunner
 			header.Write(false);
 			header.Write(1);
 			header.Write(true);
-			header.Write(CompiledUnitFormat.Version);
 			header.Write(2);
 			header.Write(new byte[] { 0xC3, 0x28 });
 		});

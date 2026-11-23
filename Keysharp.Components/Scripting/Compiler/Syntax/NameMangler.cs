@@ -94,7 +94,7 @@ namespace Keysharp.Compilation.Syntax
 		private static readonly System.Collections.Generic.HashSet<string> ReservedTypeNames =
 			new(System.StringComparer.Ordinal)
 			{
-				"System", "Keysharp", "Program", "MainScript", "__Main", "AHK",
+				"System", "Keysharp", Keywords.MainClassName, "MainScript", "__Main", "AHK",
 				EntryPointMethod, AutoExecMethod, StartupMethod, DeclarationsMethod,
 				OperatorManifestField, SourceBaseField, ScopeSitesClass, ScopeOperatorsClass
 			};

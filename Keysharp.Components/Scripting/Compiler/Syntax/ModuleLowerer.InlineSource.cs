@@ -110,7 +110,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			var text = new System.Text.StringBuilder(emissions.Sum(emission => emission.Body.Length + 200) + usings.Sum(use => use.Length));
-			_ = text.AppendLine("namespace Keysharp.CompiledMain");
+			_ = text.AppendLine("namespace " + Keywords.MainNamespaceName);
 			_ = text.AppendLine("{");
 
 			foreach (var directive in usings)
@@ -118,7 +118,7 @@ namespace Keysharp.Compilation.Syntax
 
 			foreach (var emission in emissions)
 			{
-				var parts = ("Program." + (emission.ClassPath == null ? _module.CodeName : _module.CodeName + "." + emission.ClassPath)).Split('.');
+				var parts = (Keywords.MainClassName + "." + (emission.ClassPath == null ? _module.CodeName : _module.CodeName + "." + emission.ClassPath)).Split('.');
 
 				foreach (var part in parts)
 				{

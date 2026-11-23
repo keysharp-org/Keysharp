@@ -84,7 +84,7 @@ namespace Keysharp.Compilation.Syntax
 			if (WarningsOf(module) is var settings && settings != WarnSettings.Default)
 				_warningSettings.Add(new SourceWarningSettings
 				{
-					TypeName = "Program+" + module.CodeName.Replace('.', '+'),
+					TypeName = ProgramTypePrefix + module.CodeName.Replace('.', '+'),
 					VarUnset = settings.VarUnset, Unreachable = settings.Unreachable, LocalSameAsGlobal = settings.LocalSameAsGlobal,
 					NamedArg = settings.NamedArg, Experimental = settings.Experimental,
 				});

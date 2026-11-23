@@ -38,15 +38,10 @@ public sealed record CompiledUnit
 /// </summary>
 public sealed record UnitDescriptor
 {
-	/// <summary>The unit format this build writes and reads.</summary>
-	public const int CurrentFormatVersion = 3;
-	public int FormatVersion { get; init; } = CurrentFormatVersion;
 	public string CreatorVersion { get; init; } = "";
 	/// <summary>The hash of what the unit was emitted from, which names no path. Its first bytes are the vocabulary of the
 	/// unit's placeholder names (<see cref="UnitNames"/>).</summary>
 	public string CodeId { get; init; } = "";
-	/// <summary>The type holding the unit's modules and its shared script and site base, below the instance's namespace.</summary>
-	public string ProgramTypeName { get; init; } = "Program";
 	/// <summary>The unit's modules. Each address's type name is below the instance's namespace, which loading gives.</summary>
 	public ImmutableArray<CompiledModuleInterface> Modules { get; init; } = [];
 	[JsonIgnore]

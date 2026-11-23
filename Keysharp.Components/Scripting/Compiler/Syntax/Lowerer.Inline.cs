@@ -116,9 +116,9 @@ namespace Keysharp.Compilation.Syntax
 					}
 					members.Add(Nest(path == null ? module.CodeName : module.CodeName + "." + path, blockMembers));
 				}
-				var program = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok, PartialTok)
+				var program = SyntaxFactory.ClassDeclaration(Keywords.MainClassName).AddModifiers(PublicTok, PartialTok)
 					.WithMembers(SyntaxFactory.List(members));
-				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName("Keysharp.CompiledMain"))
+				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(Keywords.MainNamespaceName))
 					.WithUsings(SyntaxFactory.List(usings.Select(text => SyntaxFactory.ParseCompilationUnit(text).Usings[0])))
 					.AddMembers(program);
 				trees.Add(CSharpSyntaxTree.Create(SyntaxFactory.CompilationUnit().AddMembers(scope)));

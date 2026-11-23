@@ -12,7 +12,6 @@ public partial class CompilerHelper
 	{
 		MaxDepth = 256, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault,
 	};
-	private const string ProgramClassName = "Program";
 	private const string BootstrapClassName = "Bootstrap";
 	// Stands for a stub's namespace in the text the CodeId hashes, which the vocabulary names only after it.
 	private const string StubNamespaceMark = "\u0001";
@@ -110,7 +109,7 @@ public partial class CompilerHelper
 			{
 				var module = unit.Modules[slot];
 				var dot = module.IndexOf('.');
-				places[module] = new(index, slot, ProgramClassName + "+" + (unit.TopLevelTypeNames[dot < 0 ? module : module[..dot]] + (dot < 0 ? "" : module[dot..])).Replace('.', '+'));
+				places[module] = new(index, slot, Keywords.MainClassName + "+" + (unit.TopLevelTypeNames[dot < 0 ? module : module[..dot]] + (dot < 0 ? "" : module[dot..])).Replace('.', '+'));
 			}
 		}
 
@@ -217,7 +216,7 @@ public partial class CompilerHelper
 				// interfaces then name.
 				var modules = compilation.DescribeModules(unit.Modules, module =>
 				{
-					if (!places.TryGetValue(module, out var place)) return new(-2, 0, ProgramClassName + "+" + module.Replace('.', '+'));
+					if (!places.TryGetValue(module, out var place)) return new(-2, 0, Keywords.MainClassName + "+" + module.Replace('.', '+'));
 					if (place.Instance == unit.Index) return new(-1, place.Slot, place.TypeName);
 					if (!slotOf.TryGetValue(place.Instance, out var slot))
 					{
@@ -490,7 +489,7 @@ public partial class CompilerHelper
 		var files = new List<int>();
 		foreach (var file in unit.Groups.Select(group => plan.GroupFiles[group]).Concat(sites.Skip(1).Select(site => source.Sites[site].FileIndex)))
 			if (file >= 0 && fileLocal.TryAdd(file, files.Count)) files.Add(file);
-		var typeNames = unit.Modules.ToDictionary(module => ProgramClassName + "+" + module.Replace('.', '+'), module => places[module].TypeName, StringComparer.Ordinal);
+		var typeNames = unit.Modules.ToDictionary(module => Keywords.MainClassName + "+" + module.Replace('.', '+'), module => places[module].TypeName, StringComparer.Ordinal);
 		return source with
 		{
 			Files = [.. files.Select(file => source.Files[file])],
@@ -523,11 +522,11 @@ public partial class CompilerHelper
 	private static ClassDeclarationSyntax UnitProgram(IEnumerable<MemberDeclarationSyntax> members)
 	{
 		var holder = (ClassDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration($$"""
-			public partial class {{ProgramClassName}}
+			public partial class {{Keywords.MainClassName}}
 			{
-				private static readonly global::Keysharp.Runtime.Script MainScript = global::Keysharp.Runtime.Script.ForProgram(typeof({{ProgramClassName}}));
-				private static readonly int {{NameMangler.SourceBaseField}} = MainScript.Units.GetSiteBase(typeof({{ProgramClassName}}));
-				static {{ProgramClassName}}()
+				private static readonly global::Keysharp.Runtime.Script MainScript = global::Keysharp.Runtime.Script.ForProgram(typeof({{Keywords.MainClassName}}));
+				private static readonly int {{NameMangler.SourceBaseField}} = MainScript.Units.GetSiteBase(typeof({{Keywords.MainClassName}}));
+				static {{Keywords.MainClassName}}()
 				{
 				}
 			}
@@ -542,7 +541,7 @@ public partial class CompilerHelper
 	private static CompilationUnitSyntax RenameInlineModules(CompilationUnitSyntax inline, IReadOnlyDictionary<string, string> topLevelTypeNames)
 	{
 		var programs = inline.Members.OfType<BaseNamespaceDeclarationSyntax>().SelectMany(ns => ns.Members.OfType<ClassDeclarationSyntax>())
-			.Where(type => type.Identifier.ValueText == ProgramClassName);
+			.Where(type => type.Identifier.ValueText == Keywords.MainClassName);
 		return inline.ReplaceNodes(programs.SelectMany(program => program.Members.OfType<ClassDeclarationSyntax>())
 				.Where(type => topLevelTypeNames.TryGetValue(type.Identifier.ValueText, out var name) && name != type.Identifier.ValueText),
 			(original, _) => RenameClass(original, topLevelTypeNames[original.Identifier.ValueText]));
@@ -618,7 +617,7 @@ public partial class CompilerHelper
 	private static string[] StubTexts(PlannedUnit unit, HashSet<int> compiledSlots, IReadOnlyDictionary<int, int> slotOf, PlannedUnit[] units,
 		IReadOnlyDictionary<string, ModulePlace> places, IReadOnlyDictionary<string, (LoweringInput Input, UnitSurface Surface)> surfaces)
 	{
-		var stubs = unit.Slots.Select(_ => new StubType("Program", null, false)).ToArray();
+		var stubs = unit.Slots.Select(_ => new StubType(Keywords.MainClassName, null, false)).ToArray();
 		foreach (var top in unit.TopLevelTypeNames.Keys)
 		{
 			if (!surfaces.TryGetValue(top, out var entry)) continue;
@@ -646,7 +645,7 @@ public partial class CompilerHelper
 			StubType PathType(int module, string path, Type root)
 			{
 				if (ModuleType(module) is not { } type) return null;
-				var modulePath = "Program." + surface.Modules[module].Path;
+				var modulePath = Keywords.MainClassName + "." + surface.Modules[module].Path;
 				if (path == modulePath) return type;
 				if (!path.StartsWith(modulePath + ".", StringComparison.Ordinal)) return null;
 				var parts = path[(modulePath.Length + 1)..].Split('.');

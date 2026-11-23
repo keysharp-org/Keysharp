@@ -997,11 +997,11 @@ namespace Keysharp.Compilation.Syntax
 			SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(unitNamespace))
 				.WithUsings(SyntaxFactory.List([HolderUsing(unitNamespace),
 					.. targets.Select((target, index) => SyntaxFactory.UsingDirective(SyntaxFactory.NameEquals(ScopeAlias(index)), target))]))
-				.AddMembers(SyntaxFactory.ClassDeclaration("Program").AddModifiers(PartialTok).AddMembers(type));
+				.AddMembers(SyntaxFactory.ClassDeclaration(Keywords.MainClassName).AddModifiers(PartialTok).AddMembers(type));
 
 		/// <summary>The using directive that binds <see cref="HolderAlias"/> to the holder of <paramref name="unitNamespace"/>.</summary>
 		internal static UsingDirectiveSyntax HolderUsing(string unitNamespace) => SyntaxFactory.UsingDirective(SyntaxFactory.NameEquals(HolderAlias),
-			SyntaxFactory.ParseName("global::" + unitNamespace + ".Program"));
+			SyntaxFactory.ParseName("global::" + unitNamespace + "." + Keywords.MainClassName));
 
 		/// <summary>The operator manifest field a unit's holder declares over the declarations of its module classes
 		/// <paramref name="scopes"/>.</summary>
@@ -1010,7 +1010,7 @@ namespace Keysharp.Compilation.Syntax
 				SyntaxFactory.VariableDeclaration(Ty("Keysharp.Runtime.OperatorManifest")).AddVariables(
 					SyntaxFactory.VariableDeclarator(NameMangler.OperatorManifestField).WithInitializer(
 						SyntaxFactory.EqualsValueClause(Inv(Access("Keysharp.Runtime.OperatorManifest.Join"),
-							[.. scopes.Select(scope => Access($"Program.{scope}.{NameMangler.ScopeOperatorsClass}.{NameMangler.ScopeOperatorsField}"))])))))
+							[.. scopes.Select(scope => Access($"{Keywords.MainClassName}.{scope}.{NameMangler.ScopeOperatorsClass}.{NameMangler.ScopeOperatorsField}"))])))))
 				.AddModifiers(PrivateTok, StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword));
 
 		// An explicit type initializer drops beforefieldinit, which would let the runtime initialize the fields as early as
@@ -1079,7 +1079,7 @@ namespace Keysharp.Compilation.Syntax
 		// The one place a module class is named: a scope's code names one through its alias, and its unit's holder through
 		// HolderAlias, so it holds no program-wide name and no namespace.
 		protected static string Rooted(string dotted) =>
-			dotted.StartsWith("Program.", StringComparison.Ordinal) ? ModuleAlias(dotted) ?? HolderAlias + dotted["Program".Length..]
+			dotted.StartsWith(Keywords.MainClassName + ".", StringComparison.Ordinal) ? ModuleAlias(dotted) ?? HolderAlias + dotted[Keywords.MainClassName.Length..]
 			: dotted.StartsWith("MainScript.", StringComparison.Ordinal) ? HolderAlias + "." + dotted
 			: dotted;
 

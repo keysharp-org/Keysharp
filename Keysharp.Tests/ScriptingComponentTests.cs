@@ -892,8 +892,6 @@ public class ScriptingComponentTests : TestRunner
 		Assert.That(roundtrip.EntryUnit.CodeImage, Is.EqualTo(unit.CodeImage));
 		Assert.That(roundtrip.EntryInstance.Source.Sites, Is.EqualTo(graph.EntryInstance.Source.Sites));
 		CompiledUnitGraph WithUnit(CompiledUnit changed) => graph with { Units = [changed] };
-		var incompatibleSchema = WithUnit(unit with { Descriptor = unit.Descriptor with { FormatVersion = CompiledUnitFormat.Version + 1 } });
-		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(incompatibleSchema));
 		var invalidSites = graph with { Instances = [graph.EntryInstance with { Source = graph.EntryInstance.Source with { Sites = [default] } }] };
 		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(invalidSites));
 		var creator = Version.Parse(unit.Descriptor.CreatorVersion);

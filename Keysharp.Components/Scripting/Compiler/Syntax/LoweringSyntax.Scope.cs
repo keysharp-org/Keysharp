@@ -39,7 +39,7 @@ namespace Keysharp.Compilation.Syntax
 		private protected static string ModuleAlias(string dotted)
 		{
 			if (t_scope is not { } scope) return null;
-			var rest = dotted.AsSpan("Program.".Length);
+			var rest = dotted.AsSpan(Keywords.MainClassName.Length + 1);
 			var top = TopModuleNumber(rest);
 			if (top < 0) return null;
 			var end = rest.IndexOf('.');

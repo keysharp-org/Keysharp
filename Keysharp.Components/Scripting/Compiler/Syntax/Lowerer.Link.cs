@@ -206,7 +206,7 @@ namespace Keysharp.Compilation.Syntax
 				var tree = code.Inline.Unit;
 				var names = unit.Input.Tops.Select((top, index) => (Local: TopModuleName(index), top.CodeName)).ToDictionary(entry => entry.Local, entry => entry.CodeName, StringComparer.Ordinal);
 				var named = tree.DescendantNodes().OfType<ClassDeclarationSyntax>().Where(type => names.ContainsKey(type.Identifier.ValueText)
-					&& type.Parent is ClassDeclarationSyntax { Identifier.ValueText: "Program", Parent: NamespaceDeclarationSyntax }).ToArray();
+					&& type.Parent is ClassDeclarationSyntax { Identifier.ValueText: Keywords.MainClassName, Parent: NamespaceDeclarationSyntax }).ToArray();
 				tree = tree.ReplaceNodes(named, (original, rewritten) => rewritten.WithIdentifier(
 					SyntaxFactory.Identifier(names[original.Identifier.ValueText]).WithTriviaFrom(original.Identifier)));
 				// A diagnostic names the generated C# after the file, and after the module where it is not the file's first.
@@ -268,9 +268,9 @@ namespace Keysharp.Compilation.Syntax
 							continue;
 						}
 						// The resolver names a class under the surface's number of its top-level class.
-						var rest = path.AsSpan("Program.".Length);
+						var rest = path.AsSpan(Keywords.MainClassName.Length + 1);
 						var dot = rest.IndexOf('.');
-						var program = "Program." + builder.Tops[TopModuleNumber(rest)].CodeName + (dot < 0 ? "" : rest[dot..].ToString());
+						var program = Keywords.MainClassName + "." + builder.Tops[TopModuleNumber(rest)].CodeName + (dot < 0 ? "" : rest[dot..].ToString());
 						var (module, decl, inline) = declared.GetValueOrDefault(program);
 						found.Add((type, new ClassBase(Type: program, Module: module, Decl: decl, InlineDeclaration: inline)));
 					}

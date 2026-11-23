@@ -206,7 +206,6 @@ public abstract class TestRunner
 				Output = ScriptCompilationOutput.Assembly,
 			});
 			File.WriteAllBytes("./" + name + ".exe", program.AssemblyBytes);
-			File.WriteAllText("./" + name + ".runtimeconfig.json", CompilerHelper.GenerateRuntimeConfig());//Probably not needed for test exe outputs.
 		}
 
 		// As a launcher does: the application takes A_ScriptFullPath and A_ScriptDir from where the file runs.

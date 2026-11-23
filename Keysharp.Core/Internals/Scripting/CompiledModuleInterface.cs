@@ -54,10 +54,6 @@ public sealed record CompiledModuleInterface
 	/// <summary>As <see cref="TryFind"/>; a sealed module has no member it did not compile, so absence is an error.</summary>
 	public CompiledModuleName Find(string name) => TryFind(name, out var binding) ? binding
 		: throw new KeyNotFoundException($"module '{Name ?? Address?.TypeName}' has no exported member named '{name}'");
-
-	/// <summary>What a <c>{ * }</c> import of the module supplies.</summary>
-	[JsonIgnore]
-	public IEnumerable<CompiledModuleName> WildcardNames => Names.Where(binding => binding.IsWildcardExport);
 }
 
 /// <summary>One script-visible name of a module and what it is bound to.</summary>

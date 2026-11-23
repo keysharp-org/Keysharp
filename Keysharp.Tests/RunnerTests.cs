@@ -166,7 +166,7 @@ public class RunnerTests : TestRunner
 		});
 		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
 		var unit = compilation.CompiledGraph.EntryUnit;
-		var program = Assembly.Load(unit.CodeImage).GetType(UnitNames.NamespacePlaceholder(unit.Descriptor.Vocabulary, 0) + "." + unit.Descriptor.ProgramTypeName, throwOnError: true);
+		var program = Assembly.Load(unit.CodeImage).GetType(UnitNames.NamespacePlaceholder(unit.Descriptor.Vocabulary, 0) + "." + Keywords.MainClassName, throwOnError: true);
 		var previousOutput = Console.Out;
 		using var output = new StringWriter();
 

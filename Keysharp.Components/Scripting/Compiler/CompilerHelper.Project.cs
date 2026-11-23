@@ -9,7 +9,7 @@ namespace Keysharp.Compilation;
 
 public partial class CompilerHelper
 {
-	private const string ProjectBootstrapType = "Keysharp.CompiledMain.Bootstrap";
+	private const string ProjectBootstrapType = Keywords.MainNamespaceName + ".Bootstrap";
 	private const string ProjectMetadataPath = "Keysharp/Program.metadata";
 
 	/// <summary>Exports the lowered code, runtime metadata and assets as a standalone SDK project.</summary>
@@ -84,8 +84,8 @@ public partial class CompilerHelper
 
 	private static void AddBootstrap(ProjectFileSet files, ScriptCompilationResult compilation, CompiledUnitGraph graph)
 	{
-		var bootstrap = SyntaxFactory.ParseCompilationUnit("""
-			namespace Keysharp.CompiledMain
+		var bootstrap = SyntaxFactory.ParseCompilationUnit($$"""
+			namespace {{Keywords.MainNamespaceName}}
 			{
 				// The program holder's fields read the registration RunProgram makes, so the entry point is a type of its own.
 				internal static class Bootstrap
@@ -172,7 +172,7 @@ public partial class CompilerHelper
 #endif
 			new XElement("OutputType", compilation.Manifest?.ConsoleApp == true ? "Exe" : "WinExe"),
 			new XElement("AssemblyName", Escape(name)),
-			new XElement("RootNamespace", "Keysharp.CompiledMain"),
+			new XElement("RootNamespace", Keywords.MainNamespaceName),
 			new XElement("StartupObject", ProjectBootstrapType),
 			new XElement("PlatformTarget", "AnyCPU"),
 			new XElement("LangVersion", "latest"),

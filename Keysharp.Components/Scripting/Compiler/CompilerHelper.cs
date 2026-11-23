@@ -254,31 +254,6 @@ namespace Keysharp.Compilation
 		{
 		}
 
-		public static string GenerateRuntimeConfig()
-		{
-			using (var stream = new MemoryStream())
-			{
-				using (var writer = new Utf8JsonWriter(
-					stream,
-				new JsonWriterOptions() { Indented = true }
-			))
-				{
-					writer.WriteStartObject();
-					writer.WriteStartObject("runtimeOptions");
-					writer.WriteStartObject("framework");
-					writer.WriteString("name", "Microsoft.WindowsDesktop.App");
-					writer.WriteString(
-						"version",
-						RuntimeInformation.FrameworkDescription.Replace(".NET ", "")
-					);
-					writer.WriteEndObject();
-					writer.WriteEndObject();
-					writer.WriteEndObject();
-				}
-				return Encoding.UTF8.GetString(stream.ToArray());
-			}
-		}
-
 		public static (string, string) GetCompilerErrors(CompilerErrorCollection results, string filename = "")
 		{
 			var sbe = new StringBuilder();
@@ -855,56 +830,6 @@ namespace Keysharp.Compilation
 			// A program output's artifact is its own assembly; any other output answers with its entry unit's image.
 			return (emitArtifact && compilation.ProgramImage != null ? compilation.ProgramImage : compilation.CompiledGraph.EntryUnit.CodeImage,
 				compilation.GeneratedCode, compilation);
-		}
-
-		internal object EvaluateCode(string code)
-		{
-			var coreDir = Path.GetDirectoryName(typeof(object).GetTypeInfo().Assembly.Location);
-			var references = new List<MetadataReference>
-			{
-				MetadataReference.CreateFromFile(Path.Combine(coreDir, "mscorlib.dll")),
-				MetadataReference.CreateFromFile(Path.Combine(coreDir, "System.dll")),
-				MetadataReference.CreateFromFile(Path.Combine(coreDir, "System.Private.CoreLib.dll"))
-			};
-			string finalCode = @"
-using System;
-
-namespace Dyn
-{
-	public class DynamicCode
-	{
-		public object Evaluate()
-		{
-			return " + code + @";
-		}
-	}
-}";
-			var tree = SyntaxFactory.ParseSyntaxTree(finalCode,
-					   new CSharpParseOptions(LanguageVersion.LatestMajor, DocumentationMode.None, SourceCodeKind.Regular));
-			var ms = new MemoryStream();
-			var compilation = CSharpCompilation.Create("DynamicCode")
-							  .WithOptions(
-								  new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
-								  .WithOptimizationLevel(OptimizationLevel.Debug)//Quick evaluations don't need to be optimized.
-								  .WithPlatform(Microsoft.CodeAnalysis.Platform.AnyCpu)
-								  .WithConcurrentBuild(true)
-							  )
-							  .AddReferences(references)
-							  .AddSyntaxTrees(tree)
-							  ;
-			var results = compilation.Emit(ms);
-
-			if (results.Success)
-			{
-				_ = ms.Seek(0, SeekOrigin.Begin);
-				var arr = ms.ToArray();
-				var compiledasm = Assembly.Load(arr);
-				object o = compiledasm.CreateInstance("Dyn.DynamicCode");
-				Type t = o.GetType();
-				return t.GetMethod("Evaluate").Invoke(o, null);
-			}
-			else
-				throw new ParseException($"Failed to compile: {code}.");
 		}
 	}
 }

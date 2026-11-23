@@ -383,16 +383,13 @@ namespace Keysharp.Compilation.Syntax
 				var prefix = ModuleOwner(owner);
 				if (path != prefix && !path.StartsWith(prefix + ".", StringComparison.Ordinal))
 					throw new InvalidOperationException($"'{path}' is not declared by module {owner.CodeName}.");
-				return "Program." + paths[Number(owner)] + path[prefix.Length..];
+				return Keywords.MainClassName + "." + paths[Number(owner)] + path[prefix.Length..];
 			}
 
 			private SurfaceFunction Function(MemberBinding target)
 			{
 				if (target.SealedCallable is { } compiled)
-				{
-					_ = AsSource(target.Module);   // a compiled function's member is looked up in its module
 					return new(Caseless(compiled.NamedParameters?.Select(name => name ?? "")), null, null, true);
-				}
 				if (target.Declaration is FunctionDecl function && !target.Inline)
 					return new(Caseless(Parameters(function.Params)), NameMangler.Global(function.Name), IsOwn(target.Module) ? function.Name : null, false);
 				return target.InlineDeclaration is MethodDeclarationSyntax method ? new(Caseless(program.InlineParameters(method)), null, null, false) : null;

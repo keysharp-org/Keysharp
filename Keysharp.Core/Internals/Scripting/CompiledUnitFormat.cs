@@ -11,7 +11,8 @@ namespace Keysharp.Internals.Scripting;
 /// </summary>
 public static partial class CompiledUnitFormat
 {
-	public const int Version = UnitDescriptor.CurrentFormatVersion;
+	/// <summary>The layout this build writes and reads, which the graph's header holds once.</summary>
+	public const int Version = 4;
 	/// <summary>The resource a compiled program's assembly carries its graph in.</summary>
 	public const string ResourceName = "Keysharp.CompiledProgram";
 	/// <summary>The largest compiled artifact, or graph payload in one, a reader accepts.</summary>
@@ -300,8 +301,8 @@ public static partial class CompiledUnitFormat
 	}
 
 	/// <summary>
-	/// Checks one canonical unit: creator and format versions, layout and interfaces. Unit code binds runtime members
-	/// directly, and before 1.0 any release may change them, so a prerelease accepts only its own units.
+	/// Checks one canonical unit: creator version, layout and interfaces. Unit code binds runtime members directly, and
+	/// before 1.0 any release may change them, so a prerelease accepts only its own units.
 	/// </summary>
 	public static void Validate(CompiledUnit unit)
 	{
@@ -311,8 +312,7 @@ public static partial class CompiledUnitFormat
 		if (descriptor == null || !System.Version.TryParse(descriptor.CreatorVersion, out var creator)
 			|| (runtime.Major == 0 ? creator != runtime : creator.Major != runtime.Major))
 			throw new InvalidDataException($"Compiled unit was created by incompatible Keysharp version '{descriptor?.CreatorVersion}'. This runtime is {CreatorVersion}.");
-		if (descriptor.FormatVersion != Version || !IsCodeId(descriptor.CodeId) || string.IsNullOrEmpty(descriptor.ProgramTypeName)
-			|| descriptor.SourceSiteCount <= 0 || descriptor.SlotCount < 0 || descriptor.Capabilities == null
+		if (!IsCodeId(descriptor.CodeId) || descriptor.SourceSiteCount <= 0 || descriptor.SlotCount < 0 || descriptor.Capabilities == null
 			|| descriptor.Capabilities.Any(string.IsNullOrEmpty) || descriptor.RequiredComponents == null
 			|| descriptor.RequiredComponents.Any(string.IsNullOrEmpty) || descriptor.RequiredProviders == null
 			|| descriptor.RequiredProviders.Any(string.IsNullOrEmpty) || descriptor.Modules.IsDefault)

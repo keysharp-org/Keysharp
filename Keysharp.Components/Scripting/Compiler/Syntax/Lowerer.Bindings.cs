@@ -25,7 +25,7 @@ namespace Keysharp.Compilation.Syntax
 		private bool _bindingsSealed;
 		private bool _bindingsComplete;
 
-		private static string ModuleOwner(ModuleInfo module) => "Program." + module.CodeName;
+		private static string ModuleOwner(ModuleInfo module) => Keywords.MainClassName + "." + module.CodeName;
 		// What a `{ * }` import of the module can supply.
 		private IEnumerable<string> ExportNames(ModuleSource source) => source.Script is { } module
 			? source.IsAhk ? module.ExportNames.Concat(AhkMemberNames().Where(name => ExportsMember(module, name))) : module.ExportNames

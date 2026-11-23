@@ -39,7 +39,7 @@ namespace Keysharp.Compilation.Syntax
 			SyntaxFactory.ClassDeclaration(NameMangler.ScopeSitesClass).AddModifiers(PrivateTok, StaticTok).AddMembers(
 				SyntaxFactory.FieldDeclaration(SyntaxFactory.VariableDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.IntKeyword)))
 					.AddVariables(SyntaxFactory.VariableDeclarator(NameMangler.ScopeSiteBaseField).WithInitializer(SyntaxFactory.EqualsValueClause(
-						SyntaxFactory.BinaryExpression(SyntaxKind.AddExpression, Access("Program." + NameMangler.SourceBaseField), IntLit(offset))))))
+						SyntaxFactory.BinaryExpression(SyntaxKind.AddExpression, Access(Keywords.MainClassName + "." + NameMangler.SourceBaseField), IntLit(offset))))))
 				.AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword)));
 	}
 }

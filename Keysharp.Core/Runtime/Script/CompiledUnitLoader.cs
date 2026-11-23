@@ -39,7 +39,7 @@ public static class CompiledUnitLoader
 			var vocabulary = units[carried].Descriptor.Vocabulary;
 			// A transpiled project's code keeps the namespace its users edit, which no unit links.
 			var ns = UnitNames.NamespacePlaceholder(vocabulary, 0);
-			if (carrier.GetType(ns + "." + units[carried].Descriptor.ProgramTypeName) == null) ns = Keywords.MainNamespaceName;
+			if (carrier.GetType(ns + "." + Keywords.MainClassName) == null) ns = Keywords.MainNamespaceName;
 			identities[carried] = new(carrier.GetName().Name, ns);
 			var bindings = graph.Instances[carried].Bindings;
 			for (var slot = 0; slot < bindings.Length; slot++)
@@ -215,7 +215,7 @@ public static class CompiledUnitLoader
 
 	private static ScriptUnits AsOneInstance(Type program, CompiledUnitGraph graph, bool? isCompiled) =>
 		new(graph, UnitsOf(graph), [program.Assembly], [new(program.Assembly.GetName().Name, program.Namespace)],
-			AssemblyLoadContext.GetLoadContext(program.Assembly), program.Assembly, isCompiled, isSourceExecution: false, keepGraph: false);
+			AssemblyLoadContext.GetLoadContext(program.Assembly), program.Assembly, isCompiled, isSourceExecution: false, keepGraph: false, host: program);
 
 	/// <summary>
 	/// The graph of code compiled outside Keysharp without metadata, a hand-written program or the C# host of a script:
@@ -258,7 +258,6 @@ public static class CompiledUnitLoader
 		var prefix = string.IsNullOrEmpty(program.Namespace) ? 0 : program.Namespace.Length + 1;
 		var descriptor = new UnitDescriptor
 		{
-			ProgramTypeName = program.FullName[prefix..],
 			Modules = [.. modules.Select((type, slot) => new CompiledModuleInterface { Address = new(-1, slot, type.FullName[prefix..]) })],
 		};
 		return new()
@@ -426,7 +425,7 @@ public sealed class ScriptUnits
 	internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(this));
 
 	internal ScriptUnits(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, UnitLinker.Identity[] identities,
-		AssemblyLoadContext context, Assembly artifactOwner, bool? isCompiled, bool isSourceExecution, bool keepGraph)
+		AssemblyLoadContext context, Assembly artifactOwner, bool? isCompiled, bool isSourceExecution, bool keepGraph, Type host = null)
 	{
 		ArtifactOwner = artifactOwner;
 		Context = context;
@@ -435,7 +434,7 @@ public sealed class ScriptUnits
 		// Only code that calls Module.Import requires the compiler; any other run lets the graph go once it is loaded.
 		launchGraph = keepGraph && units.Any(unit => unit.Descriptor.RequiredComponents.Contains(ScriptingComponentIds.Compiler)) ? graph : null;
 		application = graph.Application;
-		launch = Add(graph, units, assemblies, identities, 0, out _);
+		launch = Add(graph, units, assemblies, identities, 0, out _, host);
 		entryReference = graph.Schedule.Entry;
 		// A host's graph has no module to enter.
 		if (entryReference != null)
@@ -448,8 +447,11 @@ public sealed class ScriptUnits
 	/// describes the phases that start them, or returns null with the reason in <paramref name="error"/>. Every address
 	/// and phase method is resolved before anything is published, so a graph that names a missing one fails before
 	/// #Startup and leaves the running ones as they were. Launch and <see cref="ModuleImports"/> serialize the calls.
+	/// <paramref name="host"/> is the program type of a C# host's one instance, which may have any name; every compiled
+	/// unit's is <see cref="Keywords.MainClassName"/>.
 	/// </summary>
-	internal Added Add(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, UnitLinker.Identity[] identities, int first, out string error)
+	internal Added Add(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, UnitLinker.Identity[] identities, int first, out string error,
+		Type host = null)
 	{
 		var previous = Current;
 		// An import's own embedded files are its application's resources; the running application keeps its own.
@@ -477,7 +479,7 @@ public sealed class ScriptUnits
 				Identity = identities[index],
 				Dependencies = dependencies,
 				Bindings = bindings,
-				Program = assemblies[index].GetType(prefix + descriptor.ProgramTypeName, throwOnError: true),
+				Program = host ?? assemblies[index].GetType(prefix + Keywords.MainClassName, throwOnError: true),
 				Descriptor = descriptor,
 				Source = source,
 				SiteBase = siteBase,

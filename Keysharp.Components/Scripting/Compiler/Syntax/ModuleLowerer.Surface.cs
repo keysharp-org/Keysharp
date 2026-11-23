@@ -78,7 +78,7 @@ namespace Keysharp.Compilation.Syntax
 			return binding;
 		}
 
-		private static string ModuleOwner(ModuleRef module) => "Program." + module.CodeName;
+		private static string ModuleOwner(ModuleRef module) => Keywords.MainClassName + "." + module.CodeName;
 
 		private static Type BuiltinModuleType(ModuleSource source) => source.IsAhk ? typeof(Ahk) : source.BuiltinType;
 

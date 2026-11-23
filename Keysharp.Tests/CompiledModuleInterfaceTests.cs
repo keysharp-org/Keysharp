@@ -88,7 +88,6 @@ public class CompiledModuleInterfaceTests : TestRunner
 
 			var descriptorJson = JsonSerializer.Serialize(decoded.Descriptor);
 			Assert.That(descriptorJson, Does.Not.Contain("\"ModuleTypeNames\""));
-			Assert.That(descriptorJson, Does.Not.Contain("\"WildcardNames\""));
 			Assert.That(descriptorJson, Does.Not.Contain("\"NamedParameters\""));
 
 			Assert.That(() => CompiledUnitFormat.Unpack(CompiledUnitFormat.Pack(decodedGraph with { Units = [decoded with { Descriptor = decoded.Descriptor with { Modules = [] } }] })),

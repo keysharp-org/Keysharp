@@ -120,10 +120,8 @@ public static partial class CompiledUnitFormat
 	private static void WriteDescriptor(BinaryWriter writer, UnitDescriptor descriptor)
 	{
 		if (!Present(writer, descriptor)) return;
-		writer.Write(descriptor.FormatVersion);
 		WriteText(writer, descriptor.CreatorVersion);
 		WriteText(writer, descriptor.CodeId);
-		WriteText(writer, descriptor.ProgramTypeName);
 		WriteImmutable(writer, descriptor.Modules, WriteModule);
 		writer.Write(descriptor.SourceSiteCount);
 		writer.Write(descriptor.SlotCount);
@@ -136,10 +134,8 @@ public static partial class CompiledUnitFormat
 
 	private static UnitDescriptor ReadDescriptor(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
 	{
-		FormatVersion = reader.ReadInt32(),
 		CreatorVersion = ReadText(reader),
 		CodeId = ReadText(reader),
-		ProgramTypeName = ReadText(reader),
 		Modules = ReadImmutable(reader, ReadModule),
 		SourceSiteCount = reader.ReadInt32(),
 		SlotCount = reader.ReadInt32(),

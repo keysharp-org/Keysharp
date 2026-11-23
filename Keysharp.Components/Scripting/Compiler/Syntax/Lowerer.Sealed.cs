@@ -52,7 +52,7 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private const string CompiledArtifactExtension = ".cks";
-		private const string ProgramTypePrefix = "Program+";
+		private const string ProgramTypePrefix = Keywords.MainClassName + "+";
 
 		private readonly Dictionary<string, SealedArtifact> _sealedArtifacts = new(SourcePathComparer);
 		private readonly List<ModuleInfo> _sealedModules = [];
