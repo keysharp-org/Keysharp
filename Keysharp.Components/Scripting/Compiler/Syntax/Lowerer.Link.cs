@@ -38,7 +38,8 @@ namespace Keysharp.Compilation.Syntax
 		{
 			var units = SourceUnits(modules);
 			ResolveClassBases(modules, units);
-			var inputs = units.Select(CreateUnitInput).ToArray();
+			var sources = units.SelectMany(unit => unit).ToArray();
+			var inputs = units.Select(unit => CreateUnitInput(unit, sources)).ToArray();
 			var places = new Dictionary<ModuleInfo, (int Unit, int Number)>(ReferenceEqualityComparer.Instance);
 			for (var unit = 0; unit < inputs.Length; unit++)
 				for (var number = 0; number < inputs[unit].Own.Length; number++)
@@ -99,11 +100,11 @@ namespace Keysharp.Compilation.Syntax
 		// Replaces what lowering marked in a message: a node's place, a line in a #CSharp block, a declaration's spelling.
 		private string LinkText(LinkedUnit unit, int number, string text)
 		{
-			if (text.AsSpan().IndexOfAny(SiteMark, SpellingMark, BlockLineMark) < 0) return text;
+			if (text.AsSpan().IndexOfAny([SiteMark, SpellingMark, BlockLineMark, ParameterMark]) < 0) return text;
 			var linked = new StringBuilder(text.Length + 32);
 			for (var i = 0; i < text.Length; i++)
 			{
-				if (text[i] is not (SiteMark or SpellingMark or BlockLineMark))
+				if (text[i] is not (SiteMark or SpellingMark or BlockLineMark or ParameterMark))
 				{
 					linked.Append(text[i]);
 					continue;
@@ -119,6 +120,11 @@ namespace Keysharp.Compilation.Syntax
 						break;
 					case SpellingMark:
 						linked.Append(DeclaredSpelling(unit.Input.Modules[module], parts[1], inModule: module == number));
+						break;
+					case ParameterMark:
+						var index = int.Parse(parts[1], CultureInfo.InvariantCulture);
+						var target = ResolveMemberBinding(new ModuleSource(unit.Input.Modules[module]), parts[2]);
+						linked.Append(SpelledParameters(target) is { } spelled && index < spelled.Length ? spelled[index] : "");
 						break;
 					default:
 						var block = (CSharpDirective)FrontNode(unit, new(module, int.Parse(parts[1], CultureInfo.InvariantCulture)));

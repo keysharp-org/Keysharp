@@ -12,8 +12,11 @@ namespace Keysharp.Compilation.Syntax
 {
 	internal sealed partial class Lowerer
 	{
-		/// <summary>One entry of a module's token stream: a statement of a file that was parsed, or, with no file, where another file's sections of the module begin.</summary>
-		private readonly record struct StreamEntry(ProgramNode Program, int Statement, Semver.SemVersion Mode, List<Stmt> Elements);
+		/// <summary>
+		/// One entry of a module's token stream: a statement of a file that was parsed, with the modes it starts in and which
+		/// of what it yields is the module's, or, with no file, where another file's sections of the module begin.
+		/// </summary>
+		private readonly record struct StreamEntry(ProgramNode Program, int Statement, ImmutableArray<bool> Modes, List<Stmt> Elements, List<int> Places);
 
 		/// <summary>
 		/// A unit's inputs to lowering: a token stream for each of its modules and its surface, as bytes. Beside them the program
@@ -52,7 +55,7 @@ namespace Keysharp.Compilation.Syntax
 					if (entry.Program == null)
 						Parser.WriteFileBoundary(writer);
 					else
-						Parser.WriteStatement(writer, entry.Program, entry.Program.Statements[entry.Statement - 1],
+						Parser.WriteStatement(writer, entry.Program, entry.Program.Statements[entry.Statement - 1], entry.Places,
 							[.. Parser.SiteOrder(entry.Elements).OfType<CSharpDirective>().Where(directive => directive.IsFileForm).Select(directive => directive.Code ?? "")]);
 			}
 			return stream.ToArray();
@@ -87,6 +90,23 @@ namespace Keysharp.Compilation.Syntax
 				(this.program, this.own) = (program, own);
 				foreach (var module in own) Number(module);
 				hasInline = own.Any(module => program.InlineBlocksOf(module).Count != 0);
+			}
+
+			/// <summary>
+			/// A surface with what emission adds to lowering's: inherited declarations as bound, compiled bases, references.
+			/// </summary>
+			public UnitSurface Complete(IReadOnlyList<ModuleInfo> all)
+			{
+				var surface = Build();
+				var (inherited, compiled) = new InheritanceReader(program, own, owner => paths[Number(owner)]).Read(all);
+				return surface with
+				{
+					// The declarations can name further modules.
+					Modules = [.. modules.Select((module, index) => new SurfaceModule(paths[index], module.IsAhk, module.Sealed != null))],
+					Inherited = inherited,
+					CompiledBases = compiled,
+					References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
+				};
 			}
 
 			public List<ModuleInfo> Modules => modules;
@@ -164,7 +184,7 @@ namespace Keysharp.Compilation.Syntax
 					foreach (var entry in module.Stream)
 					{
 						if (entry.Program == null) continue;
-						var (start, end, _) = entry.Program.Statements[entry.Statement - 1];
+						var (start, end, _, _) = entry.Program.Statements[entry.Statement - 1];
 						for (var i = start; i < end; i++)
 							if (entry.Program.Tokens[i].Kind is Keysharp.Parsing.Lexing.TokenKind.Identifier or Keysharp.Parsing.Lexing.TokenKind.Number)
 								Mention(entry.Program.Tokens[i].Text);
@@ -246,30 +266,35 @@ namespace Keysharp.Compilation.Syntax
 
 				var bindings = new List<SurfaceBinding>();
 				var named = new List<SurfaceImport>();
-				var others = new List<(string Name, MemberBinding Target)>();
+				var others = new List<(string Name, MemberBinding Target, ModuleImport Import)>();
 				foreach (var (name, target) in module.Bindings)
 				{
-					var isOwn = module.OwnBindings.TryGetValue(name, out var original);
-					if (module.NamedBindings.TryGetValue(name, out var import))
+					var isOwn = module.OwnBindings.ContainsKey(name);
+					module.NamedBindings.TryGetValue(name, out var import);
+					// A whole module's import in binding order, which its importers can change and which is the order these
+					// fields initialize in. Every other binding is sorted, as importers add them in their load order.
+					if (import is { Bound.Member: null })
 					{
-						// In binding order, which is the order these fields initialize in.
 						named.Add(new(import.Bound.Name, Source(import.Bound.Source), import.Bound.Member, import.Directive.ReExport));
 						bindings.Add(new(name, isOwn, Target(target, module)));
 					}
-					else if (isOwn && !original.Synthetic)
-						bindings.Add(new(name, true, Target(target, module)));
-					else if (isOwn || vocabulary.ContainsKey(name))
-						others.Add((name, target));
+					else if (import != null || isOwn || vocabulary.ContainsKey(name))
+						others.Add((name, target, import));
 				}
-				foreach (var (name, target) in others.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase))
-					bindings.Add(new(module.OwnBindings.ContainsKey(name) ? name : vocabulary[name], module.OwnBindings.ContainsKey(name), Target(target, module)));
+				foreach (var (name, target, import) in others.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal))
+				{
+					if (import != null)
+						named.Add(new(import.Bound.Name, Source(import.Bound.Source), import.Bound.Member, import.Directive.ReExport));
+					var isOwn = module.OwnBindings.ContainsKey(name);
+					bindings.Add(new(isOwn || import != null ? name : vocabulary[name], isOwn, Target(target, module)));
+				}
 
 				return new SurfaceOwnModule
 				{
 					Module = number,
 					DeclaredName = module.Enclosing != null && module != module.Group.Root && module.ClassName != module.DeclaredName ? module.DeclaredName : null,
 					BackCompat = IsBackCompat(module.Compat ?? module.Group.Root.Compat),
-					StatementModes = [.. module.Stream.Select(entry => entry.Program == null || IsBackCompat(entry.Mode))],
+					StatementModes = [.. module.Stream.Select(entry => entry.Modes)],
 					AppAllowed = program._mainGroup != null && module == program._mainGroup.Root && !program.IsImport,
 					Variables = Canonical(module, module.DirectVariables),
 					ExportedVariables = Canonical(module, module.Exports.Where(export => export.Value == ExportK.Variable
@@ -279,6 +304,7 @@ namespace Keysharp.Compilation.Syntax
 					Imports = [.. imports],
 					ReopenedNames = [.. reopened],
 					InlineFacts = [.. blocks.SelectMany(block => InlineDeclarationNodes(program.Parsed(block).Members)).Select(program.InlineFacts)],
+					FileName = blocks.Count == 0 ? null : program.ModuleFileName(module),
 					BlockSymbols = [.. blocks.Select(block => NamedSymbols(block.Defines, [block.Code]))],
 					Symbols = blocks.Count == 0 ? [] : NamedSymbols(program._inlineDefines, blocks.Select(block => block.Code)),
 				};
@@ -301,8 +327,7 @@ namespace Keysharp.Compilation.Syntax
 				var names = new List<SurfaceName>();
 				foreach (var name in sortedVocabulary)
 				{
-					var target = program.ResolveMemberBinding(source, name);
-					var supplies = WildcardSupplies(source, name);
+					var (target, supplies) = program.Settled(module, name);
 					if (target != null || supplies)
 						names.Add(new(name, supplies, Target(target, null)));
 				}
@@ -344,11 +369,11 @@ namespace Keysharp.Compilation.Syntax
 				if (target.SealedCallable is { } compiled)
 				{
 					_ = AsSource(target.Module);   // a compiled function's member is looked up in its module
-					return new(Names(compiled.NamedParameters?.Select(name => name ?? "")), null, null, true);
+					return new(Caseless(compiled.NamedParameters?.Select(name => name ?? "")), null, null, true);
 				}
 				if (target.Declaration is FunctionDecl function && !target.Inline)
-					return new(Parameters(function.Params), NameMangler.Global(function.Name), IsOwn(target.Module) ? function.Name : null, false);
-				return target.InlineDeclaration is MethodDeclarationSyntax method ? new(program.InlineParameters(method), null, null, false) : null;
+					return new(Caseless(Parameters(function.Params)), NameMangler.Global(function.Name), IsOwn(target.Module) ? function.Name : null, false);
+				return target.InlineDeclaration is MethodDeclarationSyntax method ? new(Caseless(program.InlineParameters(method)), null, null, false) : null;
 			}
 
 			private SurfaceClass Class(MemberBinding target)
@@ -362,9 +387,10 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			private SurfaceClass Compiled(CompiledClass type, string path, ModuleInfo owner) => new(Spelling(type.Name, owner), path, type.IsStruct,
-				Names(type.Constructor?.NamedParameters?.Select(name => name ?? "")), null, false,
+				Caseless(type.Constructor?.NamedParameters?.Select(name => name ?? "")), program.CompiledChain(owner, type).Root,
+				program.CompiledChain(owner, type).Operators,
 				[.. Mentioned(type.NestedClasses, nested => nested.Name)
-					.Select(nested => Compiled(nested, path + "." + Escape(nested.TypePath[(nested.TypePath.LastIndexOf('+') + 1)..]), owner))], []);
+					.Select(nested => Compiled(nested, path + "." + Escape(nested.TypePath[(nested.TypePath.LastIndexOf('+') + 1)..]), owner))]);
 
 			private SurfaceClass Inline(TypeDeclarationSyntax type, string path, ModuleInfo owner)
 			{
@@ -372,23 +398,23 @@ namespace Keysharp.Compilation.Syntax
 				var constructor = type.Members.OfType<MethodDeclarationSyntax>().FirstOrDefault(method => IsScriptVisible(method)
 					&& !program.InlineFacts(method).Hidden && !method.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword))
 					&& method.Identifier.ValueText == "__New");
-				return new(Spelling(program.InlineDeclaredName(type, type.Identifier.ValueText), owner), path, facts.StructClass, constructor == null ? default : program.InlineParameters(constructor),
-					facts.StructClass ? typeof(Keysharp.Builtins.Struct) : typeof(Keysharp.Builtins.Any), false,
-					[.. InlineNested(type.Members).Select(nested => Inline(nested, path + "." + nested.Identifier.Text, owner))],
-					DeclarationsWithoutBodies(type.Members));
+				var (root, operators) = program.InlineChain(type);
+				return new(Spelling(program.InlineDeclaredName(type, type.Identifier.ValueText), owner), path, facts.StructClass,
+					constructor == null ? default : Caseless(program.InlineParameters(constructor)), root, operators,
+					[.. InlineNested(type.Members).Select(nested => Inline(nested, path + "." + nested.Identifier.Text, owner))]);
 			}
 
 			private SurfaceClass Script(ClassDecl type, string path, ModuleInfo owner)
 			{
 				var constructor = type.Methods.FirstOrDefault(method => !method.Static && StringComparer.OrdinalIgnoreCase.Equals(method.Name, "__New"));
 				var inline = (type.CSharpBlocks ?? []).SelectMany(block => program.Parsed(block).Members).ToList();
-				var (root, operators, inherited) = program.ClassChain(type);
+				var (root, operators) = program.ClassChain(type);
 				// The script's nested class comes before one that inline C# adds under the same name.
 				var nested = Mentioned(type.Nested, item => item.Name)
 					.Select(item => Script(item, path + "." + NameMangler.ClassType(item.Name), owner))
 					.Concat(InlineNested(inline).Select(item => Inline(item, path + "." + item.Identifier.Text, owner)));
-				return new(Spelling(type.Name, owner), path, type.IsStruct, constructor == null ? default : Parameters(constructor.Params),
-					root, operators, [.. nested], inherited);
+				return new(Spelling(type.Name, owner), path, type.IsStruct, constructor == null ? default : Caseless(Parameters(constructor.Params)),
+					root, operators, [.. nested]);
 			}
 
 			private IEnumerable<T> Mentioned<T>(IEnumerable<T> classes, Func<T, string> name) =>
@@ -402,7 +428,9 @@ namespace Keysharp.Compilation.Syntax
 			private static ImmutableArray<string> Parameters(List<Param> parameters) =>
 				parameters.Any(parameter => parameter.Variadic) ? default : [.. parameters.Select(parameter => parameter.Name)];
 
-			private static ImmutableArray<string> Names(IEnumerable<string> names) => names == null ? default : [.. names];
+			// Names bind without case, which the surface leaves out (D16): the link step spells what quotes them.
+			private static ImmutableArray<string> Caseless(IEnumerable<string> names) => names is null or ImmutableArray<string> { IsDefault: true }
+				? default : [.. names.Select(name => name.ToUpperInvariant())];
 		}
 
 		private List<CSharpDirective> InlineBlocksOf(ModuleInfo module) =>
@@ -412,70 +440,82 @@ namespace Keysharp.Compilation.Syntax
 			: [.. method.ParameterList.Parameters.Select(parameter => InlineDeclaredName(parameter, parameter.Identifier.ValueText))];
 
 		/// <summary>
-		/// What C# deriving from these members compiles against: each one that is not private, without its body or
-		/// initializer, on one line.
+		/// A class's built-in root and whether it or a base declares an operator, from the bases binding resolved, through
+		/// inline C# and compiled classes too. A compiled inline C# class's root is in its image alone, so it is null.
 		/// </summary>
-		private static ImmutableArray<string> DeclarationsWithoutBodies(IEnumerable<MemberDeclarationSyntax> members) =>
-			[.. members.Where(IsInheritable).Select(member => WithoutBody(member).WithoutTrivia().NormalizeWhitespace(" ", " ").ToFullString())];
-
-		private static bool IsInheritable(MemberDeclarationSyntax member) => member.Modifiers.Any(token =>
-			token.IsKind(SyntaxKind.PublicKeyword) || token.IsKind(SyntaxKind.ProtectedKeyword) || token.IsKind(SyntaxKind.InternalKeyword));
-
-		private static MemberDeclarationSyntax WithoutBody(MemberDeclarationSyntax member)
-		{
-			var semicolon = SyntaxFactory.Token(SyntaxKind.SemicolonToken);
-			switch (member)
-			{
-				case BaseMethodDeclarationSyntax method when method.Body != null || method.ExpressionBody != null:
-					return method.WithBody(null).WithExpressionBody(null).WithSemicolonToken(semicolon);
-				case FieldDeclarationSyntax field when !field.Modifiers.Any(token => token.IsKind(SyntaxKind.ConstKeyword)):
-					return field.WithDeclaration(field.Declaration.WithVariables(SyntaxFactory.SeparatedList(
-						field.Declaration.Variables.Select(variable => variable.WithInitializer(null)))));
-				case PropertyDeclarationSyntax { ExpressionBody: not null } property:
-					return property.WithExpressionBody(null).WithSemicolonToken(default).WithInitializer(null).WithAccessorList(SyntaxFactory.AccessorList(
-						SyntaxFactory.SingletonList(SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithSemicolonToken(semicolon))));
-				case IndexerDeclarationSyntax { ExpressionBody: not null } indexer:
-					return indexer.WithExpressionBody(null).WithSemicolonToken(default).WithAccessorList(SyntaxFactory.AccessorList(
-						SyntaxFactory.SingletonList(SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithSemicolonToken(semicolon))));
-				case BasePropertyDeclarationSyntax { AccessorList: { } accessors } property:
-					var bare = property.WithAccessorList(accessors.WithAccessors(SyntaxFactory.List(accessors.Accessors.Select(
-						accessor => accessor.WithBody(null).WithExpressionBody(null).WithSemicolonToken(semicolon)))));
-					return bare is PropertyDeclarationSyntax { Initializer: not null } initialized
-						? initialized.WithInitializer(null).WithSemicolonToken(default) : bare;
-				case TypeDeclarationSyntax type:
-					return type.WithMembers(SyntaxFactory.List(type.Members.Where(IsInheritable).Select(WithoutBody)));
-				default:
-					return member;
-			}
-		}
-
-		/// <summary>
-		/// A class's built-in root, whether it or a base declares an operator, and the declarations of the inline C# in its
-		/// chain, from the bases binding resolved.
-		/// </summary>
-		private (Type Root, bool Operators, ImmutableArray<string> Inherited) ClassChain(ClassDecl type)
+		private (Type Root, bool Operators) ClassChain(ClassDecl type)
 		{
 			var operators = false;
-			var inherited = ImmutableArray.CreateBuilder<string>();
 			var seen = new HashSet<ClassDecl>(ReferenceEqualityComparer.Instance);
 			for (var current = type; current != null && seen.Add(current);)
 			{
 				operators |= current.Methods.Any(method => method.IsOperator);
-				if (current.CSharpBlocks != null)
-					inherited.AddRange(DeclarationsWithoutBodies(current.CSharpBlocks.SelectMany(block => Parsed(block).Members)));
 				if (current.Base == null)
-					return (current.IsStruct ? typeof(Keysharp.Builtins.Struct) : typeof(Keysharp.Builtins.KeysharpObject), operators, inherited.ToImmutable());
+					return (current.IsStruct ? typeof(Keysharp.Builtins.Struct) : typeof(Keysharp.Builtins.KeysharpObject), operators);
 				var resolved = _classBases.GetValueOrDefault(current);
 				if (resolved?.Builtin is { } builtin)
-					return (builtin, operators, inherited.ToImmutable());
+					return (builtin, operators);
 				if (resolved?.InlineDeclaration is { } inline)
-				{
-					inherited.AddRange(DeclarationsWithoutBodies(inline.Members));
-					break;
-				}
+					return InlineChain(inline) is var (inlineRoot, inlineOperators) ? (inlineRoot, operators || inlineOperators) : default;
+				if (resolved is { Decl: null, Module: null, Type: { } path } && CompiledClassAt(path) is var (module, compiled) && compiled != null)
+					return CompiledChain(module, compiled) is var (compiledRoot, compiledOperators) ? (compiledRoot, operators || compiledOperators) : default;
 				current = resolved?.Decl;
 			}
-			return (null, operators, inherited.ToImmutable());
+			return (null, operators);
+		}
+
+		private (Type Root, bool Operators) InlineChain(TypeDeclarationSyntax type)
+		{
+			if (_inlineFacts == null) BindInlineDeclarationFacts();
+			return _inlineRoots.GetValueOrDefault(type) switch
+			{
+				(_, { } script) => ClassChain(script),
+				(var root, _) => (root, false),
+			};
+		}
+
+		private (Type Root, bool Operators) CompiledChain(ModuleInfo module, CompiledClass type)
+		{
+			var operators = false;
+			for (var seen = 0; type != null && seen < 64; seen++)
+			{
+				var instance = module.Group.Sealed;
+				operators |= instance.Unit.Descriptor.HasOperators;
+				switch (type.Base)
+				{
+					case null:
+						return (type.IsInlineCSharp ? null : type.IsStruct ? typeof(Keysharp.Builtins.Struct) : typeof(Keysharp.Builtins.KeysharpObject), operators);
+					case { External: { } external }:
+						return (external.AssemblyName == typeof(Keysharp.Builtins.Any).Assembly.GetName().FullName
+							? typeof(Keysharp.Builtins.Any).Assembly.GetType(external.TypeName) : null, operators);
+					case { Script: { } script }:
+						module = SealedModuleAt(instance, script.UnitSlot, script.ModuleSlot);
+						type = CompiledClassOf(module, script.TypePath);
+						break;
+					default:
+						return (null, operators);
+				}
+			}
+			return (null, operators);
+		}
+
+		// A compiled class by its type path below its module class, its nested classes joined by +.
+		private static CompiledClass CompiledClassOf(ModuleInfo module, string typePath)
+		{
+			IEnumerable<CompiledClass> classes = module.Sealed.Names.Select(name => name.Class).Where(type => type != null);
+			while (classes.Any())
+			{
+				if (classes.FirstOrDefault(type => type.TypePath == typePath) is { } found) return found;
+				classes = classes.SelectMany(type => type.NestedClasses.IsDefault ? [] : type.NestedClasses);
+			}
+			return null;
+		}
+
+		private (ModuleInfo Module, CompiledClass Class) CompiledClassAt(string path)
+		{
+			var module = CompiledOwner(path);
+			var rest = path[(ModuleOwner(module).Length + 1)..].Split('.').Select(NameMangler.MetadataName);
+			return (module, CompiledClassOf(module, string.Join('+', rest)));
 		}
 
 		/// <summary>Those of <paramref name="defined"/> that C# <paramref name="texts"/> name, in strings and comments too, with
@@ -500,10 +540,12 @@ namespace Keysharp.Compilation.Syntax
 			return [.. (defined ?? []).Where(named.Contains).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 		}
 
-		private UnitInput CreateUnitInput(ModuleInfo[] own)
+		private string _referenceKey;
+
+		private UnitInput CreateUnitInput(ModuleInfo[] own, IReadOnlyList<ModuleInfo> sources)
 		{
 			var builder = new SurfaceBuilder(this, own);
-			var surface = builder.Build();
+			var surface = builder.Complete(sources);
 			return new UnitInput
 			{
 				Own = own,

@@ -37,12 +37,9 @@ namespace Keysharp.Compilation.Syntax
 			? Inv(Access("Keysharp.Builtins.Misc.MemberSet"), BindingOwner(target), target.Member == null ? Null : MemberLit(target.Member), BindingKind(target.Storage), value)
 			: Assign(MemberRead(target), value);
 
-		private ExpressionSyntax MemberReference(MemberBinding target)
-		{
-			var reference = Inv(Access("Keysharp.Builtins.Misc.MemberRef"), BindingOwner(target), target.Member == null ? Null : MemberLit(target.Member),
-				BindingKind(target.Storage));
-			return reference;   // which the variable's declared name already names
-		}
+		// The variable's declared name already names the reference.
+		private ExpressionSyntax MemberReference(MemberBinding target) => Inv(Access("Keysharp.Builtins.Misc.MemberRef"), BindingOwner(target),
+			target.Member == null ? Null : MemberLit(target.Member), BindingKind(target.Storage));
 
 		private void TrackBinding(MemberBinding target)
 		{

@@ -59,7 +59,6 @@ namespace Keysharp.Compilation.Syntax
 		// lowered class's own and inherited ones for the classes of its module that extend it.
 		private HashSet<string> _classMemberNames;
 		private readonly Dictionary<ClassDecl, HashSet<string>> _classChainNames = new(ReferenceEqualityComparer.Instance);
-		private string _structTypeName;     // C# type name of the struct being lowered (for typed-field DefineProp)
 		private string _currentThisFuncName;
 		private bool _loweringParamDefault;
 		private int _flowCounter;
@@ -325,7 +324,7 @@ namespace Keysharp.Compilation.Syntax
 			: target.Builtin != null ? BuiltinTarget(target.Builtin)
 			: target.Kind == ExportK.Module ? ModuleTarget(target.ImportedModule, null)
 			: target.Class is { } shape ? new(target.Module, OwnClassDeclaration(target), Type: shape.Type, Class: shape)
-			: target.Function is { } function ? new(target.Module, Function: function) : null;
+			: target.Function is { } function ? new(target.Module, Function: function, Name: target.Name) : null;
 		// The declaration a target of this module's own is, as through an import of itself.
 		private ClassDecl OwnClassDeclaration(MemberBinding target) => target.Module == _module && !target.Inline
 			? _userClassDeclByLower.GetValueOrDefault(target.Name) : null;
@@ -1122,7 +1121,7 @@ namespace Keysharp.Compilation.Syntax
 		private void DeclareFunctionField(FunctionScope scope)
 		{
 			if (_functionFields.Add(scope.Field))
-				_staticFieldSink.Add(ObjField(scope.Field, Null));
+				_staticFieldSink.Add(GeneratedField(scope.Field));
 		}
 
 		private enum NameKind : byte { ScopeVariable, ScopedImport, InlineAlias, BuiltinProperty, RenamedClass, ModuleField }
@@ -1566,15 +1565,6 @@ namespace Keysharp.Compilation.Syntax
 
 			return null;
 		}
-
-		/// <summary>
-		/// The one call that loads every `#Package` the program declared, or null when it declared none (or when all
-		/// of them were malformed and already reported).
-		/// <para>It takes NO arguments. The packages were resolved at compile time and the exact resolution is
-		/// embedded in this assembly, so passing the requested ids and versions here would only invite the runtime to
-		/// re-decide — which is how a floating version came to mean one thing on the build machine and another on the
-		/// machine that runs the script.</para>
-		/// </summary>
 
 		// Runs the enabled warning checks over a module body (the top-level scope) and all nested function/method/
 		// property/lambda scopes. Must run AFTER the user-func/class prescan (so names resolve) and BEFORE lowering.
@@ -2353,9 +2343,13 @@ namespace Keysharp.Compilation.Syntax
 			// The names the callee accepts, in parameter order -- the ordering matters, because a name resolving to
 			// a position the positional arguments already covered is the "supplied twice" case. A VARIADIC callee absorbs
 			// any name it does not declare and hands it on (see NamedArgBinder.Bind), so it leaves nothing to warn about.
-			var names = ParamNames(ResolveTarget(lower));
+			var target = ResolveTarget(lower);
+			var names = ParamNames(target);
 
 			if (names == null) return;
+			// Another module's are compared without case, as the surface has them, and spelled by the link step.
+			var shown = target is { Module: { } owner, Decl: null } && (target.Function != null || target.Class != null)
+				? names.Select((_, index) => MarkParameter(owner.Number, index, target.Class?.Name ?? target.Name ?? lower)).ToList() : names;
 
 			var at = ExprAnchor(c);   // carries the file too, so an #included call site reports its own path
 			// Positional arguments cover the leading parameters one for one -- but an OMITTED slot (`f(, x: 1)`)
@@ -2377,7 +2371,7 @@ namespace Keysharp.Compilation.Syntax
 				// error a script hits for one mistake must not read differently.
 				if (at1 < 0)
 					Warn(WarningKind.NamedArg, at,
-						 Keysharp.Internals.Invoke.NamedArgBinder.UnknownNameMessage(a.Name, ne.Name, names));
+						 Keysharp.Internals.Invoke.NamedArgBinder.UnknownNameMessage(a.Name, ne.Name, shown));
 				else if (at1 < positional && c.Args[at1].Value != null)
 					Warn(WarningKind.NamedArg, at,
 						 Keysharp.Internals.Invoke.NamedArgBinder.SuppliedTwiceMessage(a.Name, ne.Name));
@@ -3468,16 +3462,15 @@ namespace Keysharp.Compilation.Syntax
 			foreach (var nc in c.Nested) members.Add(LowerClass(nc));
 
 			var instFields = c.Fields.Where(f => !f.Static && f.Init != null);
-			if (instFields.Any() || c.InstanceInit.Count > 0)
+			if (HasInstanceInit(c))
 				members.Add(InitMethod(NameMangler.InstanceInit, baseType, c.InstanceBackCompat, instFields, null, c.InstanceInit, staticCtx: false));
 			var statFields = c.Fields.Where(f => f.Static && f.Init != null);
 			// A class's typed fields are registered on the prototype (DefineStructFieldOnPrototype with the field's class) in the
 			// static initializer, so the runtime knows the struct layout.
 			var typedFields = c.Fields.Where(f => f.TypeExpr != null);
-			_structTypeName = typeName;
 			// Lowered by InitMethod as the static __Init's prologue, once, inside its scope and static-method context.
 			var staticPre = typedFields.Any() ? StructFieldDefinitions(typedFields) : null;
-			if (statFields.Any() || typedFields.Any() || c.StaticInit.Count > 0)
+			if (HasStaticInit(c))
 				members.Add(InitMethod(NameMangler.StaticInit(), null, c.StaticBackCompat, statFields, staticPre, c.StaticInit, staticCtx: true));
 
 			// Emit this class's collected static-local backing fields as its own members, then restore the sink/path/frame.
@@ -3507,8 +3500,9 @@ namespace Keysharp.Compilation.Syntax
 		// Registers each typed struct field on the prototype, which the static initializer looks up once.
 		private IEnumerable<StatementSyntax> StructFieldDefinitions(IEnumerable<ClassField> fields)
 		{
+			// In full, as a class nested in a base would hide the simple name, and only that base's file says whether one is.
 			yield return LocalDecl(ObjType, StructPrototypeLocal, SyntaxFactory.ElementAccessExpression(Access("MainScript.Vars.Prototypes"))
-				.WithArgumentList(SyntaxFactory.BracketedArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(SyntaxFactory.TypeOfExpression(Ty(_structTypeName)))))));
+				.WithArgumentList(SyntaxFactory.BracketedArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(SyntaxFactory.TypeOfExpression(Ty(CurrentTypePath)))))));
 			foreach (var field in fields)
 				yield return StructFieldDefineProp(field);
 		}
@@ -4123,14 +4117,13 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var p in paramDefaults)
 					if (!p.ByRef && !p.Variadic && p.Default != null)
 					{
-						var defaultExpr = LowerParamDefault(p.Default);
-						if (defaultExpr is LiteralExpressionSyntax literal)
+						if (DefaultLiteral(p.Default) is { } literal)
 							_literalDefaults[p] = literal;
 						else
 						{
 							body.Add(Stamp(p.Default));
 							body.Add(ExprStmt(SyntaxFactory.AssignmentExpression(SyntaxKind.CoalesceAssignmentExpression,
-								LocalValue(scope.Find(p.Name)), defaultExpr)));
+								LocalValue(scope.Find(p.Name)), LowerParamDefault(p.Default))));
 						}
 					}
 
@@ -4538,7 +4531,7 @@ namespace Keysharp.Compilation.Syntax
 			_ = scope.Kinds.TryAdd(lower, kind);
 			var field = scope.Statics[lower] = funcName == null ? null : NameMangler.StaticLocalField(funcName, lower);
 			if (field == null) return;
-			_staticFieldSink.Add(ObjField(field, Null));
+			_staticFieldSink.Add(GeneratedField(field));
 		}
 
 		// ---- scaffold ----

@@ -30,7 +30,7 @@ namespace Keysharp.Compilation.Syntax
 				List<StreamStatement> statements;
 				using (var reader = new BinaryReader(new MemoryStream(streams[index], writable: false), Encoding.UTF8))
 				{
-					statements = Parser.ParseTokenStream(reader);
+					statements = Parser.ParseTokenStream(reader, view.Surface.Own[index].StatementModes);
 					if (reader.BaseStream.Position != reader.BaseStream.Length)
 						throw new InvalidDataException("A token stream has trailing bytes.");
 				}

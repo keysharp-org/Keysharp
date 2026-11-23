@@ -16,8 +16,6 @@ namespace Keysharp.Compilation.Syntax
 					.AddVariables(SyntaxFactory.VariableDeclarator(FrameLocal).WithInitializer(SyntaxFactory.EqualsValueClause(
 						Access("Keysharp.Runtime.CallStack.Top")))));
 		private readonly ObjectStackPool<List<Stmt>> _scratchLowerBody = new(() => [], item => item.Clear());
-		// The scope being lowered, null outside a module's lowering, where no location may be written.
-
 		private bool _stamped;
 
 		/// <summary>The location of <paramref name="node"/> as the code being lowered writes it: its scope's base plus the

@@ -13,8 +13,9 @@ using Keysharp.Internals.Interop;
 namespace Keysharp.Compilation.Syntax
 {
 	/// <summary>
-	/// What the program and code generation share: syntax helpers, the built-in catalogue and rules over one node. It is
-	/// all immutable or a pure function of its arguments, so it carries nothing from one module to another.
+	/// What the program and code generation share: syntax helpers, the built-in catalogue and rules over one node. Its
+	/// state is an instance's own (one lowers one module) or, in the [ThreadStatic] scope, the unit being lowered, so it
+	/// carries nothing from one unit to another.
 	/// </summary>
 	internal abstract partial class LoweringSyntax
 	{
@@ -82,8 +83,6 @@ namespace Keysharp.Compilation.Syntax
 			["&&"] = "BooleanAnd", ["||"] = "BooleanOr", ["and"] = "BooleanAnd", ["or"] = "BooleanOr",
 			["is"] = "Is",   // `??` / `??=` are lowered to C#'s short-circuiting null-coalescing operator, not a helper call.
 		};
-
-		// File names tried for a module reference, Keysharp-native first then AHK-compatible.
 
 		protected static IEnumerable<(string Name, string Alias)> NamedImports(string names)
 		{
@@ -1201,6 +1200,11 @@ namespace Keysharp.Compilation.Syntax
 			SyntaxFactory.FieldDeclaration(SyntaxFactory.VariableDeclaration(ObjType).AddVariables(
 				SyntaxFactory.VariableDeclarator(Tok(name)).WithInitializer(SyntaxFactory.EqualsValueClause(init))))
 			.AddModifiers(PublicTok, StaticTok);
+
+		// Internal, as no other assembly, which another file's C# is in, may rely on a generated name (D16). The runtime finds
+		// no script variable in it either.
+		protected static FieldDeclarationSyntax GeneratedField(string name) =>
+			ObjField(name, Null).WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok));
 
 		protected static PropertyDeclarationSyntax ObjArrowProp(string name, ExpressionSyntax expr) =>
 			SyntaxFactory.PropertyDeclaration(ObjType, Tok(name)).AddModifiers(PublicTok, StaticTok)

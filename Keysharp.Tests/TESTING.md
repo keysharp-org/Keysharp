@@ -6,10 +6,12 @@ Tests exercise the highest stable boundary that can deterministically prove the 
 
 AHK syntax, built-ins, classes, directives, and runtime behavior belong in `Code/*.ahk`. A small NUnit method should invoke the script through `TestScript(...)`. This path covers lexing, parsing, lowering, compilation, dynamic dispatch, and runtime behavior together.
 
-New test scripts must include both directives below so failures cannot open a modal dialog:
+New test scripts must include the directives below so failures cannot open a modal dialog. `#Warn All, StdOut` covers
+only its own module, and `#Warn StdOut` sets the mode of the whole program, imported files included:
 
 ```ahk
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 ```
 

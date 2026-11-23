@@ -50,13 +50,48 @@ namespace Keysharp.Compilation.Syntax
 		private protected static bool IsInlineDeclaration(SyntaxNode node) => node is TypeDeclarationSyntax
 			or MemberDeclarationSyntax { AttributeLists.Count: > 0 } or ParameterSyntax { AttributeLists.Count: > 0 };
 
+		/// <summary>
+		/// A parameter's default as the constant a C# caller that omits it compiles in, or null where the callee computes it.
+		/// It depends on the default's own syntax alone, so the declarations that C# in another file inherits can hold it.
+		/// </summary>
+		private protected static LiteralExpressionSyntax DefaultLiteral(Expr expression) => expression switch
+		{
+			LiteralExpr literal => (LiteralExpressionSyntax)(literal.Kind == LiteralKind.Number ? Num(literal.Raw) : Str(DecodeString(literal.Raw))),
+			NameExpr name => name.Name.ToLowerInvariant() switch
+			{
+				"true" => (LiteralExpressionSyntax)BoolLit(true),
+				"false" => (LiteralExpressionSyntax)BoolLit(false),
+				"unset" => (LiteralExpressionSyntax)Null,
+				_ => null,
+			},
+			UnaryExpr { Op: "-", Postfix: false } negated => DefaultLiteral(negated.Operand) switch
+			{
+				{ Token.Value: long value } => (LiteralExpressionSyntax)NumLit(unchecked(-value)),
+				{ Token.Value: double value } => (LiteralExpressionSyntax)NumLit(-value),
+				_ => null,
+			},
+			BinaryExpr binary when BinOps.ContainsKey(binary.Op) && DefaultLiteral(binary.Left) is { } left && DefaultLiteral(binary.Right) is { } right
+				=> TryFoldBinary(binary.Op, left, right) as LiteralExpressionSyntax,
+			_ => null,
+		};
+
+		private protected static bool HasInstanceInit(ClassDecl type) =>
+			type.Fields.Any(field => !field.Static && field.Init != null) || type.InstanceInit.Count > 0;
+
+		private protected static bool HasStaticInit(ClassDecl type) =>
+			type.Fields.Any(field => field.Static && field.Init != null || field.TypeExpr != null) || type.StaticInit.Count > 0;
+
 		private protected static string ModuleNameFunctionMessage(string name) =>
 			$"#CSharp: a public method cannot have its module's exact name ('{name}') — the generated module class "
 			+ "is named that, and C# forbids a member named like its enclosing type. Choose a different CLR name "
 			+ "and use UserDeclaredName if the script-visible name must stay the same.";
 
-		private protected static Semver.SemVersion ModeVersion(bool? backCompat) =>
-			backCompat == false ? CompatCandidates[^1] : CompatCandidates[0];
+		private protected static Semver.SemVersion ModeVersion(bool? backCompat) => backCompat switch
+		{
+			true => CompatCandidates[0],
+			false => CompatCandidates[^1],
+			null => throw new InvalidOperationException("A callable has no compatibility mode."),
+		};
 
 		private protected static bool IsBackCompat(Semver.SemVersion mode) => mode.CompareSortOrderTo(CompatCandidates[0]) == 0;
 

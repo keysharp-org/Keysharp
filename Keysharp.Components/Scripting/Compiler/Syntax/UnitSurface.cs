@@ -26,11 +26,18 @@ namespace Keysharp.Compilation.Syntax
 
 	/// <summary>
 	/// What lowering and a declaration stub use of a class: its type, whether it is a struct, the names its constructor is
-	/// checked against, its built-in root, whether it inherits operators, those of its nested classes the unit mentions and,
-	/// where its base chain passes through inline C#, that C#'s declarations without bodies.
+	/// checked against, its built-in root, whether it inherits operators and those of its nested classes the unit mentions.
+	/// What C# inherits from one is in <see cref="UnitSurface.Inherited"/>.
 	/// </summary>
 	internal sealed record SurfaceClass(string Name, string Type, bool IsStruct, ImmutableArray<string> Constructor, Type Root,
-		bool InheritsOperators, ImmutableArray<SurfaceClass> Nested, ImmutableArray<string> InlineDeclarations);
+		bool InheritsOperators, ImmutableArray<SurfaceClass> Nested);
+
+	/// <summary>
+	/// A type of another file that the unit inherits from or its C# reaches through inheritance, as bound: its declaration and
+	/// those of its members that a deriving class in another assembly can observe, each one line, with constants as values,
+	/// types in full and modules by their numbers in the surface.
+	/// </summary>
+	internal sealed record SurfaceDeclaration(string Type, ImmutableArray<string> Lines);
 
 	/// <summary>
 	/// What a name binds. <paramref name="Name"/> is the unit's own spelling of the name, and the declaration's only where the
@@ -65,8 +72,11 @@ namespace Keysharp.Compilation.Syntax
 		/// <summary>The name the module is declared by, or null for a file's initial module, which is named by its role.</summary>
 		public string DeclaredName { get; init; }
 		public bool BackCompat { get; init; }
-		/// <summary>The mode in effect where each statement of the token stream starts, which can come from outside it.</summary>
-		public ImmutableArray<bool> StatementModes { get; init; } = [];
+		/// <summary>
+		/// For each statement of the token stream, whether each #Include splice open where it starts is in v2.0 mode, which
+		/// can come from outside the stream (see Parser.OpenSplices).
+		/// </summary>
+		public ImmutableArray<ImmutableArray<bool>> StatementModes { get; init; } = [];
 		/// <summary>Whether #App may stand at the module's top level: only in the application's initial module.</summary>
 		public bool AppAllowed { get; init; }
 		public ImmutableArray<string> Variables { get; init; } = [];
@@ -84,6 +94,8 @@ namespace Keysharp.Compilation.Syntax
 		public ImmutableArray<ImmutableArray<string>> BlockSymbols { get; init; } = [];
 		/// <summary>The program's symbols that the module's C# names, with DEBUG and TRACE, each only where defined.</summary>
 		public ImmutableArray<string> Symbols { get; init; } = [];
+		/// <summary>The module's file name where it has inline C#, which [CallerFilePath] gives, or null.</summary>
+		public string FileName { get; init; }
 	}
 
 	/// <summary>
@@ -103,6 +115,13 @@ namespace Keysharp.Compilation.Syntax
 		public ImmutableArray<string> AhkNames { get; init; } = [];
 		/// <summary>The names the unit mentions, in its own spelling. Lowering looks up no other name.</summary>
 		public ImmutableArray<string> Vocabulary { get; init; } = [];
+		// Lowering reads none of the rest. It is what emission compiles the unit's C# against.
+		/// <summary>What the unit inherits from other files, as bound (see Lowerer.InheritanceReader).</summary>
+		public ImmutableArray<SurfaceDeclaration> Inherited { get; init; } = [];
+		/// <summary>The interface ids of the compiled units the unit inherits from, with their dependencies'.</summary>
+		public ImmutableArray<string> CompiledBases { get; init; } = [];
+		/// <summary>The package and framework references of the unit's inline C# by their content, or null without any.</summary>
+		public string References { get; init; }
 
 		public byte[] Encode()
 		{
@@ -116,6 +135,9 @@ namespace Keysharp.Compilation.Syntax
 				writer.Write(Ahk);
 				output.List(AhkNames, output.Text);
 				output.List(Vocabulary, output.Text);
+				output.List(Inherited, output.Declaration);
+				output.List(CompiledBases, output.Text);
+				output.Text(References);
 			}
 			return stream.ToArray();
 		}
@@ -132,6 +154,9 @@ namespace Keysharp.Compilation.Syntax
 				Ahk = reader.ReadInt32(),
 				AhkNames = input.List(input.Text),
 				Vocabulary = input.List(input.Text),
+				Inherited = input.List(input.Declaration),
+				CompiledBases = input.List(input.Text),
+				References = input.Text(),
 			};
 			return reader.BaseStream.Position == reader.BaseStream.Length ? surface
 				: throw new InvalidDataException("A unit surface has trailing bytes.");
@@ -156,6 +181,12 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			public void Flag(bool value) => writer.Write(value);
+
+			public void Declaration(SurfaceDeclaration declaration)
+			{
+				writer.Write(declaration.Type);
+				List(declaration.Lines, writer.Write);
+			}
 
 			public void Source(SurfaceSource source)
 			{
@@ -217,7 +248,6 @@ namespace Keysharp.Compilation.Syntax
 				Member(type.Root);
 				writer.Write(type.InheritsOperators);
 				List(type.Nested, Class);
-				List(type.InlineDeclarations, Text);
 			}
 
 			private void Target(SurfaceTarget target)
@@ -263,7 +293,7 @@ namespace Keysharp.Compilation.Syntax
 				writer.Write(module.Module);
 				Text(module.DeclaredName);
 				writer.Write(module.BackCompat);
-				List(module.StatementModes, Flag);
+				List(module.StatementModes, modes => List(modes, Flag));
 				writer.Write(module.AppAllowed);
 				List(module.Variables, Text);
 				List(module.ExportedVariables, Text);
@@ -286,6 +316,7 @@ namespace Keysharp.Compilation.Syntax
 				});
 				List(module.BlockSymbols, symbols => List(symbols, Text));
 				List(module.Symbols, Text);
+				Text(module.FileName);
 			}
 		}
 
@@ -301,6 +332,8 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			public string Text() => reader.ReadBoolean() ? reader.ReadString() : null;
+
+			public SurfaceDeclaration Declaration() => new(reader.ReadString(), List(reader.ReadString));
 
 			public SurfaceSource Source() => new(reader.ReadInt32(), (Type)Member());
 
@@ -323,7 +356,7 @@ namespace Keysharp.Compilation.Syntax
 			private SurfaceFunction Function() => !reader.ReadBoolean() ? null : new(List(Text), Text(), Text(), reader.ReadBoolean());
 
 			private SurfaceClass Class() => !reader.ReadBoolean() ? null
-				: new(Text(), Text(), reader.ReadBoolean(), List(Text), (Type)Member(), reader.ReadBoolean(), List(Class), List(Text));
+				: new(Text(), Text(), reader.ReadBoolean(), List(Text), (Type)Member(), reader.ReadBoolean(), List(Class));
 
 			private SurfaceTarget Target() => !reader.ReadBoolean() ? null
 				: new(Text(), Text(), (ModuleBindingKind)reader.ReadInt32(), (ExportK)reader.ReadByte(), Text(), Text(), reader.ReadInt32(),
@@ -339,7 +372,7 @@ namespace Keysharp.Compilation.Syntax
 				Module = reader.ReadInt32(),
 				DeclaredName = Text(),
 				BackCompat = reader.ReadBoolean(),
-				StatementModes = List(reader.ReadBoolean),
+				StatementModes = List(() => List(reader.ReadBoolean)),
 				AppAllowed = reader.ReadBoolean(),
 				Variables = List(Text),
 				ExportedVariables = List(Text),
@@ -350,6 +383,7 @@ namespace Keysharp.Compilation.Syntax
 				InlineFacts = List(() => new InlineMemberFacts(Text(), reader.ReadBoolean(), reader.ReadBoolean(), reader.ReadBoolean(), reader.ReadBoolean())),
 				BlockSymbols = List(() => List(Text)),
 				Symbols = List(Text),
+				FileName = Text(),
 			};
 		}
 	}

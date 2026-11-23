@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using Keysharp.Parsing.Syntax;
 using Keysharp.Runtime;
@@ -32,7 +33,7 @@ namespace Keysharp.Compilation.Syntax
 
 		// File slots keep generated names independent of the paths used to resolve imports. No unit declares this prefix,
 		// so a reference that bypassed a scope's aliases fails to compile instead of binding a unit's own class.
-		private string FileModuleClass(string file) => "__KSGroup_" + _fileModuleNumber++;
+		private string FileModuleClass() => "__KSGroup_" + _fileModuleNumber++;
 
 		private void AppendSourceOrder(ProgramNode program)
 		{
@@ -181,6 +182,8 @@ namespace Keysharp.Compilation.Syntax
 		private List<ModuleInfo> PartitionModules(ProgramNode program, ModuleGroup group)
 		{
 			var body = program.Body;
+			// The program-wide number of the file's own splice, which its tokens' numbers are added to.
+			var root = group.Root.MainInclusion;
 			var mods = new List<ModuleInfo> { group.Root };
 			var current = group.Root;
 			current.Compat = DefaultCompatibilityVersion;
@@ -217,14 +220,19 @@ namespace Keysharp.Compilation.Syntax
 				setting.Clear();
 			}
 			Stmt first = null;
-			Semver.SemVersion start = null;
+			ImmutableArray<bool> starts = [];
+			var place = 0;
 			foreach (var statement in body)
 			{
 				if (first == null || statement.Span != first.Span)
 				{
 					ApplySettings();
-					(first, start) = (statement, ModeOf(statement.Inclusion));
+					(first, place) = (statement, 0);
+					// A statement can go on from an #Include into the file including it, whose mode is another.
+					starts = [.. Parser.OpenSplices(program, program.Statements[statement.Span - 1]).Select(splice => IsBackCompat(ModeOf(root + splice)))];
 				}
+				else
+					place++;
 				if (ModuleOf(statement.Inclusion) is var opened && opened != current)
 					current = opened;
 				if (statement is DirectiveStmt directive && StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "Module"))
@@ -235,16 +243,19 @@ namespace Keysharp.Compilation.Syntax
 					current = next;
 					if (current.Group != group) _foreignReopens.Add((group, current.Group));
 					if (OwningFile(current) != group && current.OtherFiles.TryAdd(group, directive))
-						current.Stream.Add(new(null, 0, null, []));
+						current.Stream.Add(new(null, 0, [], [], []));
 					modules[directive.Inclusion] = current;
 					if (current.Compat == null) modes[directive.Inclusion] = current.Compat = group.Root.Compat;
 					continue;
 				}
 				current.Elements.Add(statement);
 				if (current.Stream.Count > 0 && current.Stream[^1] is var last && last.Program == program && last.Statement == statement.Span)
+				{
 					last.Elements.Add(statement);
+					last.Places.Add(place);
+				}
 				else
-					current.Stream.Add(new(program, statement.Span, start, [statement]));
+					current.Stream.Add(new(program, statement.Span, starts, [statement], [place]));
 				if (statement is ImportDirective import)
 				{
 					current.ModuleBindings.Add(import);
@@ -253,21 +264,24 @@ namespace Keysharp.Compilation.Syntax
 				else
 				{
 					var directives = current.BodyDirectives.Count;
-					AddModuleStatement(current, statement, start);
+					AddModuleStatement(current, statement);
 					CollectNestedImports(statement, current.ModuleBindings);
 					for (var i = directives; i < current.BodyDirectives.Count; i++)
 						if (current.BodyDirectives[i] is var found && (found.SetsModuleMode || StringComparer.OrdinalIgnoreCase.Equals(found.Name, "Warn")))
-							setting.Add((found, first.Inclusion, current));
+						{
+							// It applies where it is written, which can be the includer of the file the statement starts in.
+							var written = root + found.Splice;
+							setting.Add((found, written, ModuleOf(written)));
+						}
 				}
 			}
 			ApplySettings();
 			return mods;
 		}
 
-		private static void AddModuleStatement(ModuleInfo module, Stmt statement, Semver.SemVersion mode)
+		private static void AddModuleStatement(ModuleInfo module, Stmt statement)
 		{
 			module.Body.Add(statement);
-			module.BodyModes.Add(mode);
 			CollectModuleStatements(statement, module);
 		}
 
@@ -325,7 +339,7 @@ namespace Keysharp.Compilation.Syntax
 							if (!_moduleFiles.TryGetValue(file, out group))
 							{
 								group = new ModuleGroup { Path = file };
-								group.Root = new ModuleInfo { Name = path, ClassName = FileModuleClass(file), Group = group,
+								group.Root = new ModuleInfo { Name = path, ClassName = FileModuleClass(), Group = group,
 									Dir = System.IO.Path.GetDirectoryName(file) };
 								_moduleFiles.Add(file, group);
 								try

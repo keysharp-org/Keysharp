@@ -357,6 +357,10 @@ public class ParserTests : TestRunner
 		AssertCompileError("for, k, v in Map()\n{\n}\n", expected);
 	}
 
+	// A name, a blank and * starts a call statement, as in AutoHotkey, whose argument can't start with the *.
+	[Test, Category("Parser")]
+	public void SpacedStarIsACall() => AssertCompileError("F(p*) => 0\nF * 2\n", "unexpected '*'");
+
 	// A name, a blank and [ starts a call statement, as in AutoHotkey, so it assigns no element.
 	[Test, Category("Parser")]
 	public void SpacedBracketIsACall() => AssertCompileError("a := [1]\na [ 1] := 5\n", "unsupported assignment target");

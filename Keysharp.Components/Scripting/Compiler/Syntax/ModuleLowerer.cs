@@ -18,7 +18,6 @@ namespace Keysharp.Compilation.Syntax
 		private readonly LoweredModule _result = new();
 		// The module's statements, those at its top level that are #Imports left out, and their directives at any depth.
 		private readonly List<Stmt> _body = [];
-		private readonly List<bool> _bodyModes = [];
 		private readonly List<Stmt> _elementsInOrder = [];
 		private readonly HashSet<Stmt> _topLevel = new(ReferenceEqualityComparer.Instance);
 		private readonly List<DirectiveStmt> _bodyDirectives = [];
@@ -40,8 +39,6 @@ namespace Keysharp.Compilation.Syntax
 			_currentModuleClass = _module.CodeName;
 			_staticFieldSink = _fieldDecls;
 			_moduleCompat = _currentCompat = ModeVersion(_own.BackCompat);
-			if (statements.Count != _own.StatementModes.Length)
-				throw new InvalidOperationException("A module's statements don't match its surface.");
 
 			var elements = _elementsInOrder;
 			for (var i = 0; i < statements.Count; i++)
@@ -60,7 +57,6 @@ namespace Keysharp.Compilation.Syntax
 						continue;
 					}
 					_body.Add(statement);
-					_bodyModes.Add(_own.StatementModes[i]);
 					_topLevel.Add(statement);
 					CollectModuleStatements(statement);
 					CollectNestedImports(statement, _moduleBindingImports);
@@ -76,7 +72,6 @@ namespace Keysharp.Compilation.Syntax
 		internal LoweredModule Lower()
 		{
 			NumberSites();
-			ResolveModes(_body, _bodyModes);
 			var importMembers = DeclareModuleNames();
 			var (members, auto, declarations) = LowerProgramBody();
 			if (_result.Diagnostics.Count > 0) return _result;

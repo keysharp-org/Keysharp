@@ -307,6 +307,35 @@ namespace Keysharp.Compilation.Syntax
 			}
 		}
 
+		private readonly Dictionary<ModuleInfo, Dictionary<string, (MemberBinding Target, bool Supplies)>> _settled =
+			new(ReferenceEqualityComparer.Instance);
+
+		/// <summary>What a module binds a name to and whether its wildcard export supplies it, once binding is complete.</summary>
+		private (MemberBinding Target, bool Supplies) Settled(ModuleInfo module, string name)
+		{
+			if (!_bindingsComplete) throw new InvalidOperationException("Bindings are read before they are complete.");
+			if (!_settled.TryGetValue(module, out var names))
+				_settled.Add(module, names = new(StringComparer.OrdinalIgnoreCase));
+			if (!names.TryGetValue(name, out var found))
+				names.Add(name, found = (ResolveMemberBinding(new(module), name), WildcardSupplies(new(module), name)));
+			return found;
+		}
+
+		/// <summary>The parameter names, as declared, of the function or class constructor a binding names.</summary>
+		private string[] SpelledParameters(MemberBinding target) => target switch
+		{
+			{ SealedCallable: { } compiled } => compiled.NamedParameters?.Select(name => name ?? "").ToArray(),
+			{ SealedClass: { } compiled } => compiled.Constructor?.NamedParameters?.Select(name => name ?? "").ToArray(),
+			{ InlineDeclaration: MethodDeclarationSyntax method } => [.. InlineParameters(method)],
+			{ InlineDeclaration: TypeDeclarationSyntax type } => type.Members.OfType<MethodDeclarationSyntax>().FirstOrDefault(method => IsScriptVisible(method)
+				&& !InlineFacts(method).Hidden && !method.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword))
+				&& method.Identifier.ValueText == "__New") is { } constructor ? [.. InlineParameters(constructor)] : null,
+			{ Declaration: FunctionDecl function } => [.. function.Params.Select(parameter => parameter.Name)],
+			{ Declaration: ClassDecl type } => type.Methods.FirstOrDefault(method => !method.Static
+				&& StringComparer.OrdinalIgnoreCase.Equals(method.Name, "__New"))?.Params.Select(parameter => parameter.Name).ToArray(),
+			_ => null,
+		};
+
 		private void GatherInlineBindings(ModuleInfo module)
 		{
 			foreach (var (name, path, directive) in _inlineBlocks ?? [])

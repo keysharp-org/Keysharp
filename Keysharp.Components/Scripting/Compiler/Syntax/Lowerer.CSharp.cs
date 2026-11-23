@@ -185,7 +185,6 @@ namespace Keysharp.Compilation.Syntax
 
 		private IReadOnlyCollection<string> _inlineDefines = [];
 
-		// The final tree receives the script's platform symbols; block-local choices are already frozen.
 		/// <summary>The symbols the program's inline C# names, which a transpiled project, one assembly, defines for all of it.</summary>
 		public IReadOnlyCollection<string> InlineDefines => [.. InlineSources.SelectMany(source => source.Symbols).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 

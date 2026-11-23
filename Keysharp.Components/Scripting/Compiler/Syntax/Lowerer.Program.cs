@@ -129,7 +129,6 @@ namespace Keysharp.Compilation.Syntax
 			public bool CompatSet;   // a #Requires set Compat, so a later one does not
 			public readonly HashSet<string> GlobalDeclarations = new(StringComparer.OrdinalIgnoreCase);   // named by a global declaration at any depth
 			public List<Stmt> Body = new();
-			public readonly List<Semver.SemVersion> BodyModes = [];   // the mode in effect where each of them starts, see PartitionModules
 			public readonly List<StreamEntry> Stream = [];   // its token stream: each statement of it, and where other files' sections begin
 			public readonly List<Stmt> Elements = [];   // what those statements yield, in order, which numbers its sites
 			public readonly List<DirectiveStmt> BodyDirectives = new();

@@ -509,7 +509,7 @@ public partial class CompilerHelper
 		}
 	}
 
-	private static string ReferenceKey(IReadOnlyList<MetadataReference> references)
+	internal static string ReferenceKey(IReadOnlyList<MetadataReference> references)
 	{
 		using var key = new UnitKeyWriter();
 		key.Add(references.Count.ToString(CultureInfo.InvariantCulture));

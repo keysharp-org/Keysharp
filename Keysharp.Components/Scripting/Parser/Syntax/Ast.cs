@@ -349,9 +349,10 @@ namespace Keysharp.Parsing.Syntax
 		public readonly string Args;
 		public Expr Condition;
 		public bool? BackCompat;   // the mode of a #HotIf's function, see FunctionDecl.BackCompat
-		// Whether a #Requires changes the module's running mode after its top-level statement, which one in a function or
-		// in an #Include within the statement does not.
+		// Whether a #Requires changes the running mode after its top-level statement, which one in a function does not.
 		public bool SetsModuleMode;
+		// The #Include splice the directive is written in, which needn't be that of the statement holding it.
+		public int Splice;
 		public DirectiveStmt(string name, string args) { Name = name; Args = args; }
 	}
 
@@ -512,8 +513,8 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Block Body;        // block form
 		public readonly Expr ArrowBody;    // => expr form
 		public readonly bool Static;       // `static name(){…}` — a non-capturing (module-level) nested function
-		// Whether the function is in v2.0 mode, where a #Requires earlier in its top-level statement decides that. Null is
-		// the mode at the start of that statement.
+		// Whether the function is in v2.0 mode. The parse of a token stream sets it, as it is given the modes in effect
+		// where each statement starts. A parse of the files doesn't know those.
 		public bool? BackCompat;
 		public FunctionDecl(string name, List<Param> ps, Block body, Expr arrowBody, bool isStatic = false)
 		{ Name = name; Params = ps; Body = body; ArrowBody = arrowBody; Static = isStatic; }

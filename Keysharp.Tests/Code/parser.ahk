@@ -109,7 +109,8 @@ LeadOmit
 , leadZero := 5
 Assert(leadZero == 5 && leadOmitLog.Length == 1 && leadOmitLog[1] == "-|5", A_LineNumber)
 
-; A name or a member chain, a blank and one of - + ! ~ & [ starts a call statement, whatever follows the symbol.
+; A name or a member chain, a blank and one of - + ! ~ * & [ starts a call statement, whatever follows the symbol. No
+; argument starts with a *, which ParserTests.SpacedStarIsACall covers.
 symbolHits := ""
 SymbolHit(value) {
 	global symbolHits .= (IsObject(value) ? Type(value) : value) ","

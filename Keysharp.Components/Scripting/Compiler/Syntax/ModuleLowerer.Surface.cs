@@ -30,7 +30,7 @@ namespace Keysharp.Compilation.Syntax
 		// surface has its shape, or a built-in member (a Type for a class or a built-in module, typeof(Ahk) for the AHK
 		// module). Type is the C# type of a class. InlineDeclaration is a class of this module's own inline C#.
 		private sealed record NameTarget(ModuleRef Module = null, Stmt Decl = null, System.Reflection.MemberInfo Builtin = null, string Type = null,
-			TypeDeclarationSyntax InlineDeclaration = null, SurfaceFunction Function = null, SurfaceClass Class = null);
+			TypeDeclarationSyntax InlineDeclaration = null, SurfaceFunction Function = null, SurfaceClass Class = null, string Name = null);
 
 		// A member of a module, or the module object when Member is null. Constant is what a read-only error calls what it
 		// binds (Func, Class, Module or built-in variable), decided when it is bound, or null for a variable a write reaches.

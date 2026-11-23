@@ -49,10 +49,15 @@ namespace Keysharp.Compilation.Syntax
 
 		// What code generation can't know stays a mark in its messages, which the link step replaces: a node's place, a
 		// line within a #CSharp block and the spelling of a declaration in another file.
-		private protected const char SiteMark = '\u0001', SpellingMark = '\u0002', BlockLineMark = '\u0003', MarkEnd = '\u0004';
+		private protected const char SiteMark = '\u0001', SpellingMark = '\u0002', BlockLineMark = '\u0003', MarkEnd = '\u0004',
+			ParameterMark = '\u0005';
 
 		private protected static string MarkSite(UnitSite site) =>
 			$"{SiteMark}{site.Module.ToString(CultureInfo.InvariantCulture)},{site.Ordinal.ToString(CultureInfo.InvariantCulture)}{MarkEnd}";
+
+		// A parameter of what a module binds to a name, which the link step spells as its declaration does.
+		private protected static string MarkParameter(int module, int index, string name) =>
+			$"{ParameterMark}{module.ToString(CultureInfo.InvariantCulture)},{index.ToString(CultureInfo.InvariantCulture)},{name}{MarkEnd}";
 
 		private protected static string MarkSpelling(int module, string name) =>
 			$"{SpellingMark}{module.ToString(CultureInfo.InvariantCulture)},{name}{MarkEnd}";

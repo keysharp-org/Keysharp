@@ -23,10 +23,9 @@ namespace Keysharp.Parsing.Syntax
 		private readonly List<Stmt> _programDecls = new();
 		// #StructPack in effect: the open class's, or outside classes the open module's, which a change of module resets.
 		private long _structPack;
-		// The compatibility modes that #Requires set in the top-level statement being parsed, by the #Include splice they
-		// apply in. Elsewhere in it the mode at its start applies, which only the program knows.
+		// The compatibility mode running in each open #Include splice of the top-level statement being parsed: what a token
+		// stream's parse is given for the statement's start and what a #Requires in the statement set since.
 		private readonly Dictionary<int, bool> _modes = [];
-		private int _statementInclusion;
 		private bool _inFlowCond;     // true while parsing a control-flow header — `(cond){…}` is the body, not an anon block fn
 		// Preprocessor symbols for #if/#elif: the predefined set, plus whatever the caller supplied for this
 		// compilation (`--define:NAME`, or Ks.RunScript's Defines option), and #define adds more. Seeded per Parser
@@ -318,10 +317,11 @@ namespace Keysharp.Parsing.Syntax
 				var (start, inclusion) = (_pos, Current.Inclusion);
 				Open(ModuleOf(inclusion));
 				var structPack = _structPack;
+				_modes.Clear();
 				if (ParseTopLevel(body, statements.Count + 1) is DirectiveStmt directive
 					&& directive.Name.Equals("module", System.StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(directive.Args))
 					Open(modules[inclusion] = _declarationContext.Resolve(directive.Args));
-				statements.Add(new(start, _pos, structPack));
+				statements.Add(new(start, _pos, structPack, OutermostSplice(start, _pos)));
 				SkipNewlines();
 			}
 			return new ProgramNode(body) { Tokens = _t, Statements = statements };
@@ -332,8 +332,6 @@ namespace Keysharp.Parsing.Syntax
 		{
 			var p = _pos;
 			var (inclusion, added) = (Current.Inclusion, body.Count);
-			_modes.Clear();
-			_statementInclusion = inclusion;
 			var s = ParseStatement(programScope: true);
 			if (s != null) body.Add(s);
 			// Drain directives lifted out of an object literal in this statement at THIS position, so they stay in
@@ -482,14 +480,14 @@ namespace Keysharp.Parsing.Syntax
 			return At(TokenKind.LBrace) ? ParseBlock() : ParseStatement();
 		}
 
-		// An #Include starts in its includer's mode, and its end returns to that.
+		// An #Include starts in its includer's mode, and its end returns to that, also within a statement.
 		private bool? ModeAt(int inclusion)
 		{
 			if (_modes.Count == 0) return null;
 			while (true)
 			{
 				if (_modes.TryGetValue(inclusion, out var mode)) return mode;
-				if (inclusion == _statementInclusion || inclusion == 0) return null;
+				if (inclusion == 0) return null;
 				inclusion = _includeParents[inclusion - 1];
 			}
 		}
@@ -848,8 +846,9 @@ namespace Keysharp.Parsing.Syntax
 				if (name.Equals("requires", System.StringComparison.OrdinalIgnoreCase) && RequiresBackCompat(args) is { } compatible)
 				{
 					_modes[dirToken.Inclusion] = compatible;
-					dir.SetsModuleMode = !_inFunction && dirToken.Inclusion == _statementInclusion;
+					dir.SetsModuleMode = !_inFunction;
 				}
+				dir.Splice = dirToken.Inclusion;
 			}
 
 			dir.Line = dirLine;
@@ -1097,7 +1096,7 @@ namespace Keysharp.Parsing.Syntax
 			SkipNewlines();
 			if (IsFunctionDefinition()) return new HotkeyDef(triggers, null, (FunctionDecl)ParseFunctionDecl());
 			if (At(TokenKind.EOF) || At(TokenKind.HotkeyTrigger) || At(TokenKind.HotstringTrigger) || At(TokenKind.RemapSourceKey))
-				return new HotkeyDef(triggers, new Block(new List<Stmt>()), null);
+				return new HotkeyDef(triggers, new Block(new List<Stmt>()), null) { BackCompat = ModeAt(Current.Inclusion) };
 			return new HotkeyDef(triggers, ParseCallable(ParseBodyStatement, out var mode), null) { BackCompat = mode };
 		}
 
@@ -1120,7 +1119,7 @@ namespace Keysharp.Parsing.Syntax
 			SkipNewlines();
 			if (IsFunctionDefinition()) return new HotstringDef(triggers, null, null, (FunctionDecl)ParseFunctionDecl());
 			if (At(TokenKind.EOF) || At(TokenKind.HotkeyTrigger) || At(TokenKind.HotstringTrigger) || At(TokenKind.RemapSourceKey))
-				return new HotstringDef(triggers, "", null, null);
+				return new HotstringDef(triggers, "", null, null) { BackCompat = ModeAt(Current.Inclusion) };
 			return new HotstringDef(triggers, null, ParseCallable(ParseBodyStatement, out var mode), null) { BackCompat = mode };
 		}
 
