@@ -65,6 +65,7 @@ public static partial class CompiledUnitFormat
 			WriteList(header, graph.Instances, WriteInstance);
 			WriteSchedule(header, graph.Schedule);
 			WriteApplication(header, graph.Application);
+			WriteList(header, graph.Merged, WriteMerged);
 		});
 		WriteBlock(writer, names =>
 		{
@@ -78,6 +79,8 @@ public static partial class CompiledUnitFormat
 			writer.Write(unit.GapOffset);
 			writer.Write(unit.GapLength);
 		}
+		foreach (var merged in graph.Merged)
+			WriteBlob(writer, merged.CodeImage);
 		WriteMetadata(writer, graph);
 	}
 
@@ -133,6 +136,7 @@ public static partial class CompiledUnitFormat
 		UnitInstance[] headers;
 		GraphSchedule schedule;
 		ApplicationMetadata application;
+		MergedImage[] merged;
 		using (var header = BlockReader(ReadBytes(reader, MaximumMetadataBytes)))
 		{
 			hasInterfaces = header.ReadBoolean();
@@ -140,6 +144,7 @@ public static partial class CompiledUnitFormat
 			headers = ReadList(header, ReadInstance, MaximumUnits);
 			schedule = ReadSchedule(header);
 			application = ReadApplication(header);
+			merged = ReadList(header, ReadMerged, MaximumUnits);
 			EndBlock(header, "compiled-graph header");
 		}
 		if (descriptors is not { Length: > 0 and <= MaximumUnits } || headers is not { Length: > 0 and <= MaximumUnits })
@@ -179,6 +184,8 @@ public static partial class CompiledUnitFormat
 			var gapLength = reader.ReadInt32();
 			units[i] = new CompiledUnit { Descriptor = descriptors[i], CodeImage = image, GapOffset = gapOffset, GapLength = gapLength };
 		}
+		for (var i = 0; i < (merged?.Length ?? 0); i++)
+			merged[i] = (merged[i] ?? throw new InvalidDataException("Invalid compiled-graph merged image.")) with { CodeImage = ReadBytes(reader, MaximumImageBytes) };
 		var resources = ReadResources(reader);
 		var scopeCount = reader.ReadInt32();
 		if (scopeCount is < 0 or > MaximumUnits) throw new InvalidDataException("Invalid compiled-graph asset scopes.");
@@ -222,6 +229,7 @@ public static partial class CompiledUnitFormat
 			Units = units, Instances = instances, Schedule = schedule,
 			Application = application with { Resources = resources },
 			AssetScopes = scopes,
+			Merged = merged,
 		};
 	}
 
@@ -274,7 +282,37 @@ public static partial class CompiledUnitFormat
 		if (graph.AssetScopes == null || !graph.AssetScopes.All(IsResourceTable)
 			|| graph.Instances.Any(instance => instance.AssetScope < -1 || instance.AssetScope >= graph.AssetScopes.Count))
 			throw new InvalidDataException("Invalid compiled-graph asset scopes.");
+		ValidateMerged(graph, units);
 		return graph;
+	}
+
+	/// <summary>
+	/// Checks the merged images: each holds two or more instances that no other image holds and no carrier is, and binds
+	/// every instance outside it that their code binds, once.
+	/// </summary>
+	private static void ValidateMerged(CompiledUnitGraph graph, Dictionary<string, CompiledUnit> units)
+	{
+		if (graph.Merged == null)
+			throw new InvalidDataException("The compiled graph has no list of merged images.");
+		var merged = new HashSet<int>();
+		foreach (var image in graph.Merged)
+		{
+			if (image == null || !IsCodeId(image.CodeId) || image.CodeImage is not { Length: > 0 and <= MaximumImageBytes }
+				|| image.Instances is not { Length: > 1 } || image.Dependencies == null)
+				throw new InvalidDataException("Invalid compiled-graph merged image.");
+			var inside = new HashSet<int>();
+			foreach (var index in image.Instances)
+				if ((uint)index >= (uint)graph.Instances.Length || !inside.Add(index) || !merged.Add(index) || units[graph.Instances[index].CodeId].IsCarrier)
+					throw new InvalidDataException($"A merged image holds invalid or repeated instance {index}.");
+			var outside = new HashSet<int>();
+			foreach (var index in image.Dependencies)
+				if ((uint)index >= (uint)graph.Instances.Length || inside.Contains(index) || !outside.Add(index))
+					throw new InvalidDataException($"A merged image binds invalid or repeated instance {index}.");
+			foreach (var index in image.Instances)
+				foreach (var target in graph.Instances[index].Bindings)
+					if (!inside.Contains(target) && !outside.Contains(target))
+						throw new InvalidDataException($"Instance {index} binds instance {target}, which its merged image does not.");
+		}
 	}
 
 	/// <summary>

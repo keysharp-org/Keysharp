@@ -453,6 +453,100 @@ public class DaemonCompilationTests
 			Directory.Delete(directory, true);
 		}
 	}
+
+	// A run's merged image is kept for unchanged runs, with a daemon, after its restart and without one, and the same input
+	// merges to the same bytes in separate processes (D18, stage E2). A damaged entry is a miss, which a run replaces. The
+	// entries are in the user's store, so the script is content no run has had, and the test removes what was kept.
+	[Test, Category("Misc")]
+	public void MergedImageIsKeptForUnchangedRuns()
+	{
+		if (!CompileDaemonClient.IsPermitted)
+			Assert.Ignore("A process above medium integrity has no compile daemon.");
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp.exe")))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Directory.CreateTempSubdirectory("keysharp-merged-kept-").FullName;
+		var store = Path.Combine(Keysharp.Internals.Os.CacheFolder.Root, "compiled");
+		var kept = new HashSet<string>();
+		Process daemon = null;
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			Directory.CreateDirectory(Path.Combine(directory, "runtime"));
+			var launcher = Path.Combine(installation, "Keysharp.exe");
+			var nonce = Guid.NewGuid().ToString("N");
+			File.WriteAllText(Path.Combine(directory, "a.ahk"), $"A() => \"{nonce}\"\n");
+			File.WriteAllText(Path.Combine(directory, "b.ahk"), "B() => 2\n");
+			var main = Path.Combine(directory, "main.ahk");
+			File.WriteAllText(main, Directives + "#Import \"a.ahk\" {A}\n#Import \"b.ahk\" {B}\nFileAppend(A() B(), '*')\n");
+			var expected = nonce + "2";
+
+			// The status of the run's one merged image, and its key.
+			(string Status, string Key) Launch(string enabled)
+			{
+				var start = StartInfo(launcher, directory, enabled, enabled == "0", "--errorstdout", main);
+				start.Environment[Runner.UnitReuseReportVariable] = "1";
+				var (exitCode, output, error) = RunBytes(start);
+				Assert.That((exitCode, Encoding.UTF8.GetString(output).Trim()), Is.EqualTo((0, expected)), error);
+				var line = error.Split('\n').Single(text => text.StartsWith(Runner.UnitReuseReportPrefix, StringComparison.Ordinal));
+				var merged = UnitReuseReport.FromJson(line[Runner.UnitReuseReportPrefix.Length..]).Merged.Single();
+				Assert.That(merged.Instances, Has.Length.EqualTo(3));
+				_ = kept.Add(merged.CodeId);
+				return (merged.Status, merged.CodeId);
+			}
+			Process StartDaemon()
+			{
+				var started = Process.Start(StartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", directory, "1", false,
+					Path.Combine(installation, "Keysharp.dll"), "--daemon"));
+				_ = started.StandardOutput.ReadToEndAsync();
+				_ = started.StandardError.ReadToEndAsync();
+				var watch = Stopwatch.StartNew();
+				while (Run(launcher, directory, "1", false, "--daemon", "ping", main).ExitCode != 0 && !started.HasExited && watch.Elapsed < TimeSpan.FromSeconds(30))
+					Thread.Sleep(100);
+				Assert.That(started.HasExited, Is.False, "the daemon started");
+				return started;
+			}
+
+			var (status, key) = Launch("0");
+			Assert.That(status, Is.EqualTo("merge"));
+			var entry = Path.Combine(store, key);
+			var first = File.ReadAllBytes(entry);
+			File.Delete(entry);
+			Assert.That(Launch("0").Status, Is.EqualTo("merge"));
+			Assert.That(File.ReadAllBytes(entry), Is.EqualTo(first), "separate processes merge the same input to the same bytes");
+			Assert.That(Launch("0").Status, Is.EqualTo("kept"), "an unchanged run without a daemon");
+
+			var damaged = (byte[])first.Clone();
+			damaged[damaged.Length / 2] ^= 0xFF;
+			File.WriteAllBytes(entry, damaged);
+			Assert.That(Launch("0").Status, Is.EqualTo("merge"), "a damaged entry is a miss");
+			Assert.That(File.ReadAllBytes(entry), Is.EqualTo(first), "and is replaced");
+
+			daemon = StartDaemon();
+			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "a daemon finds the entry");
+			File.WriteAllText(Path.Combine(directory, "b.ahk"), "B() => 3\n");
+			expected = nonce + "3";
+			Assert.That(Launch("1").Status, Is.EqualTo("merge"), "an edit merges again");
+			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "an unchanged run with a daemon");
+			Stop(daemon);
+			daemon = StartDaemon();
+			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "after the daemon's restart");
+			Stop(daemon);
+			daemon = null;
+			Assert.That(Launch("0").Status, Is.EqualTo("kept"), "without the daemon");
+		}
+		finally
+		{
+			if (daemon != null)
+			{
+				Stop(daemon);
+				daemon.Dispose();
+			}
+			foreach (var key in kept)
+				File.Delete(Path.Combine(store, key));
+			Directory.Delete(directory, true);
+		}
+	}
 #endif
 
 #if !WINDOWS

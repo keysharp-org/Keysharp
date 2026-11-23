@@ -344,6 +344,22 @@ public static partial class CompiledUnitFormat
 		AssetScope = reader.ReadInt32(),
 	};
 
+	// A merged image's code follows the units' images.
+	private static void WriteMerged(BinaryWriter writer, MergedImage merged)
+	{
+		if (!Present(writer, merged)) return;
+		WriteText(writer, merged.CodeId);
+		WriteList(writer, merged.Instances, WriteInt);
+		WriteList(writer, merged.Dependencies, WriteInt);
+	}
+
+	private static MergedImage ReadMerged(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
+	{
+		CodeId = ReadText(reader),
+		Instances = ReadList(reader, ReadInt, MaximumUnits),
+		Dependencies = ReadList(reader, ReadInt, MaximumUnits),
+	};
+
 	private static void WriteReference(BinaryWriter writer, GraphModuleReference reference)
 	{
 		if (!Present(writer, reference)) return;

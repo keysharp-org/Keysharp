@@ -209,11 +209,12 @@ namespace Keysharp.Builtins
 			t = null;
 			ambiguous = false;
 
+			var scriptScope = preferredAssemblies?.Any() != true;
 			preferredAssemblies = ResolutionAssemblies(preferredAssemblies);
 			if (preferredAssemblies != null)
 			{
 				var pref = GetBySimpleName(simpleName)
-					.Where(x => preferredAssemblies.Contains(x.Assembly))
+					.Where(x => preferredAssemblies.Contains(x.Assembly) && InScope(x, scriptScope))
 					.Take(2)                      // detect ambiguity cheaply
 					.ToArray();
 
@@ -236,6 +237,11 @@ namespace Keysharp.Builtins
 
 		private static bool IsUnitAssembly(Assembly assembly) =>
 			UnitNames.IsUnitName(assembly.GetName().Name);
+
+		// A merged assembly holds the code of several instances (D18). The script's scope finds a type of one of them only where the
+		// running instance is that instance or binds it, as when each is an assembly of its own.
+		private static bool InScope(Type type, bool scriptScope) => !scriptScope || Script.TheScript is not { Units: { } units } script
+			|| units.InResolutionScope(script.CurrentModuleType ?? units.EntryModuleType, type);
 
 		private static Assembly[] ResolutionAssemblies(IEnumerable<Assembly> preferred)
 		{
@@ -283,7 +289,7 @@ namespace Keysharp.Builtins
 				for (var index = 0; index < preferred.Length; index++)
 				{
 					var candidate = preferred[index].GetType(name, throwOnError: false, ignoreCase: true);
-					if (candidate == null) continue;
+					if (candidate == null || !InScope(candidate, preferOwner)) continue;
 					if (preferOwner && index == 0) return candidate;
 					if (found != null && found != candidate) { ambiguous = true; return null; }
 					found = candidate;

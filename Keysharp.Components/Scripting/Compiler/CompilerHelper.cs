@@ -786,6 +786,7 @@ namespace Keysharp.Compilation
 				var images = reportUnitReuse ? new List<UnitImageReport>() : null;
 				if (BuildUnitGraph(compilation, exeDir, assemblyName, images, emitCode) is { } failure)
 					return (null, failure, compilation);
+				var merged = MergeUnits(compilation);
 				// PrettyPrinter.Print walks a whole syntax tree and is comparatively expensive, so the C# is printed only when a
 				// caller wants it (emitCode, e.g. --transpile). Debug test runs also validate PrettyPrinter against Roslyn's own
 				// normalizer, which walks each unit's tree twice more: seconds on a large script.
@@ -802,9 +803,13 @@ namespace Keysharp.Compilation
 				compilation.RequiredComponents = [.. compilation.RequiredComponents.Concat(units.SelectMany(unit => unit.Descriptor.RequiredComponents))
 					.Concat(includeComponents ?? []).Except(excludeComponents ?? [], StringComparer.OrdinalIgnoreCase).Distinct(StringComparer.OrdinalIgnoreCase)];
 				if (reportUnitReuse)
-					compilation.UnitReuseReport = UnitReuseReport.Create(compilation.CompiledGraph, compilation.UnitPlan.Sealed.Length, images);
+					compilation.UnitReuseReport = UnitReuseReport.Create(compilation.CompiledGraph, compilation.UnitPlan.Sealed.Length, images, merged);
 			}
 			catch (UnitEmitException failure)
+			{
+				return (null, failure.Message, compilation);
+			}
+			catch (UnitMergeException failure)
 			{
 				return (null, failure.Message, compilation);
 			}

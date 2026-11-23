@@ -28,6 +28,8 @@ namespace Keysharp.Compilation.Syntax
 		/// <summary>For each unit, the sealed instances whose images its classes are compiled against: bases in .cks files
 		/// and the instances their chains pass through.</summary>
 		public int[][] CompiledBases { get; init; } = [];
+		/// <summary>The positions in <see cref="Units"/> of the units a run loads merged, as the planner decides (D18), or none.</summary>
+		public int[] Merging { get; init; } = [];
 	}
 
 	/// <summary>
@@ -151,6 +153,7 @@ namespace Keysharp.Compilation.Syntax
 				execOrder, units, programUnit, groupFiles)
 			{
 				Sealed = sealedInstances,
+				Merging = MergingUnits(sourceGroups, units, programUnit),
 				CompiledBases = [.. units.Select(unit => unit.SelectMany(group => compiledBases[group]).Distinct().Order().ToArray())],
 				// AHK's and __Main's sections run in the auto-execute thread, where a setting is a script default. An import
 				// enters the module it names, and each of its sections runs in a thread of its own.
@@ -186,6 +189,58 @@ namespace Keysharp.Compilation.Syntax
 			bool Merges(int[] component) => component.Length == 1 && !groups[component[0]].HasInline;
 			var program = components.Where(Merges).SelectMany(component => component).Order().ToArray();
 			return ([program, .. components.Where(component => !Merges(component))], 0);
+		}
+
+		/// <summary>
+		/// The units a run, a validation or a run-time import loads merged into one assembly (D18): on Windows, every unit
+		/// without inline C#, when there are two or more. A file with inline C# keeps its assembly, as C# accessibility
+		/// depends on it. Elsewhere loading costs little whatever the layout, so merging could only add its own cost, and
+		/// compiled output is one unit already.
+		/// </summary>
+		private static int[] MergingUnits(SourceUnitGroup[] groups, int[][] units, int programUnit)
+		{
+			if (programUnit >= 0 || !(CompiledUnitLoader.MergingOverride ?? OperatingSystem.IsWindows())) return [];
+			int[] merging = [.. Enumerable.Range(0, units.Length).Where(unit => units[unit].All(group => !groups[group].HasInline))];
+			return merging.Length > 1 ? merging : [];
+		}
+
+		/// <summary>The most one assembly holds of a table's rows and of string literals, whose offsets an instruction holds in
+		/// 24 bits (D18).</summary>
+		internal const int AssemblyLimit = 0xFFFFFF;
+
+		/// <summary>
+		/// Groups the merging units, in their order, into the assemblies they load as: the next unit starts another assembly
+		/// before it would take the current one past a limit of one assembly, its string literals or a table's rows, each
+		/// counted as the units' sum. <paramref name="sizes"/> gives each unit's string literal heap and its rows by table.
+		/// A group of one is no merged assembly, and loads as its unit.
+		/// </summary>
+		internal static int[][] MergedAssemblies(int[] merging, Func<int, (int Strings, int[] Rows)> sizes)
+		{
+			var assemblies = new List<int[]>();
+			var current = new List<int>();
+			long strings = 0;
+			long[] rows = null;
+			foreach (var unit in merging)
+			{
+				var (unitStrings, unitRows) = sizes(unit);
+				rows ??= new long[unitRows.Length];
+				var fits = strings + unitStrings <= AssemblyLimit;
+				for (var table = 0; fits && table < unitRows.Length; table++)
+					fits = rows[table] + unitRows[table] <= AssemblyLimit;
+				if (!fits && current.Count != 0)
+				{
+					assemblies.Add([.. current]);
+					current.Clear();
+					strings = 0;
+					Array.Clear(rows);
+				}
+				current.Add(unit);
+				strings += unitStrings;
+				for (var table = 0; table < unitRows.Length; table++)
+					rows[table] += unitRows[table];
+			}
+			if (current.Count != 0) assemblies.Add([.. current]);
+			return [.. assemblies.Where(assembly => assembly.Length > 1)];
 		}
 
 		/// <summary>

@@ -143,6 +143,9 @@ public sealed record CompiledUnitGraph
 	/// application's resources they travel inside the graph, so a bundle needs none of its original artifacts.</summary>
 	[JsonIgnore]
 	public IReadOnlyList<IReadOnlyDictionary<string, byte[]>> AssetScopes { get; init; } = Array.Empty<IReadOnlyDictionary<string, byte[]>>();
+	/// <summary>The images that hold several instances' code, which load as one assembly each (D18). An instance is in at
+	/// most one; every other instance loads its unit's image.</summary>
+	public MergedImage[] Merged { get; init; } = Array.Empty<MergedImage>();
 
 	/// <summary>The instance holding the entry module.</summary>
 	[JsonIgnore]
@@ -152,6 +155,21 @@ public sealed record CompiledUnitGraph
 
 	public CompiledUnit GetUnit(string codeId) => Array.Find(Units, unit => unit.Descriptor.CodeId == codeId)
 		?? throw new InvalidDataException($"The compiled graph has no unit {codeId}.");
+}
+
+/// <summary>
+/// The code of several instances merged from their units' images into one canonical image of its own vocabulary (D18),
+/// which links as a unit does. Its dependency slots bind <see cref="Dependencies"/>, the instances outside it that its
+/// code binds, and then <see cref="Instances"/>, whose types keep a namespace each in its one assembly.
+/// </summary>
+public sealed record MergedImage
+{
+	public string CodeId { get; init; } = "";
+	public byte[] CodeImage { get; init; } = Array.Empty<byte>();
+	public int[] Instances { get; init; } = Array.Empty<int>();
+	public int[] Dependencies { get; init; } = Array.Empty<int>();
+	[JsonIgnore]
+	public ulong Vocabulary => UnitNames.Vocabulary(CodeId);
 }
 
 /// <summary>Locations and presentation data of one instance, independent of the reusable image.</summary>

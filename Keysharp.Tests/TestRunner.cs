@@ -11,6 +11,8 @@ public abstract class TestRunner
 	static TestRunner()
 	{
 		Environment.SetEnvironmentVariable("KEYSHARP_TEST_CALLS_PAST_COMPILATION", CallsPastCompilation.ToString(CultureInfo.InvariantCulture));
+		// Compiles the tests make keep their merged images in a store of their own, not the user's.
+		Keysharp.Internals.Scripting.CompiledStore.Folder = Path.Combine(Path.GetTempPath(), "keysharp-test-store");
 #if LINUX
 		var isWayland = string.Equals(Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"), "wayland", StringComparison.OrdinalIgnoreCase)
 			|| !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));

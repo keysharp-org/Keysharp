@@ -11,6 +11,10 @@ public static class CompiledUnitLoader
 {
 	private static readonly ConditionalWeakTable<Assembly, ScriptUnits> registrations = new();
 
+	/// <summary>Whether a run's units are merged before they load, which only tests set: null leaves it to the planner's
+	/// rule for the platform (D18). It is here because a run-time import compiles in the compiler component's own copy.</summary>
+	internal static bool? MergingOverride { get; set; }
+
 	/// <summary>
 	/// Validates a graph compiled for a run, which no assembly carries, loads every instance into a new context of the
 	/// program's own and registers their metadata. Returns the assembly of the instance holding the entry module. Nothing
@@ -61,14 +65,25 @@ public static class CompiledUnitLoader
 	}
 
 	// A name for each instance from the one it is named after, from `first` on, which no assembly of the process has had.
+	// The instances of a merged image share its assembly's name, and each keeps a namespace of its own.
 	private static void Name(CompiledUnitGraph graph, UnitLinker.Identity[] identities, int first)
 	{
+		string Logical(int index)
+		{
+			var source = graph.Instances[index].Source;
+			return source.GroupFiles.Length != 0 ? source.Files[source.GroupFiles[0]].Name : graph.Instances[index].CodeId;
+		}
+		foreach (var merged in graph.Merged)
+		{
+			if (merged.Instances[0] < first) continue;
+			var assembly = UnitNames.NewInstanceName(merged.CodeId);
+			foreach (var index in merged.Instances)
+				identities[index] = new(assembly, UnitNames.NewInstanceName(Logical(index)));
+		}
 		for (var index = first; index < identities.Length; index++)
 		{
 			if (identities[index].AssemblyName != null) continue;
-			var source = graph.Instances[index].Source;
-			var logical = source.GroupFiles.Length != 0 ? source.Files[source.GroupFiles[0]].Name : graph.Instances[index].CodeId;
-			var name = UnitNames.NewInstanceName(logical);
+			var name = UnitNames.NewInstanceName(Logical(index));
 			identities[index] = new(name, name);
 		}
 	}
@@ -119,8 +134,30 @@ public static class CompiledUnitLoader
 	{
 		var assemblies = new Assembly[graph.Instances.Length];
 		loaded.CopyTo(assemblies, 0);
+		// A merged image is linked as a unit whose slots bind the instances outside it and then those it holds.
+		foreach (var merged in graph.Merged)
+		{
+			var added = 0;
+			foreach (var index in merged.Instances)
+				if (index >= first) added++;
+			if (added == 0) continue;
+			if (added != merged.Instances.Length)
+				throw new InvalidDataException("A merged image holds instances that are loaded already.");
+			var slots = new UnitLinker.Identity[merged.Dependencies.Length + merged.Instances.Length];
+			for (var slot = 0; slot < merged.Dependencies.Length; slot++)
+				slots[slot] = identities[merged.Dependencies[slot]];
+			for (var held = 0; held < merged.Instances.Length; held++)
+				slots[merged.Dependencies.Length + held] = identities[merged.Instances[held]];
+			var name = identities[merged.Instances[0]].AssemblyName;
+			var linked = UnitLinker.Link(merged.CodeImage, merged.Vocabulary, new(name, name), slots);
+			using var stream = new MemoryStream(linked, writable: false);
+			var assembly = context.LoadFromStream(stream);
+			foreach (var index in merged.Instances)
+				assemblies[index] = assembly;
+		}
 		for (var index = first; index < assemblies.Length; index++)
 		{
+			if (assemblies[index] != null) continue;
 			if (units[index].IsCarrier)
 			{
 				assemblies[index] = carrier ?? throw new InvalidDataException("A run-time import cannot carry its own program.");
@@ -686,6 +723,29 @@ public sealed class ScriptUnits
 		var instance = InstanceOf(Current, module) ?? entry;
 		return instance != null ? [instance.Assembly, .. instance.Dependencies] : module != null ? [module.Assembly] : [];
 	}
+	/// <summary>
+	/// Whether <paramref name="type"/> is code of the instance holding <paramref name="module"/> or of one it binds, or of no
+	/// instance of a merged assembly. A merged assembly holds several instances, each known by its namespace, which every
+	/// type of it, the compiler's own included, is in (D18).
+	/// </summary>
+	internal bool InResolutionScope(Type module, Type type)
+	{
+		var state = Current;
+		var instance = InstanceOf(state, module) ?? entry;
+		if (instance == null) return true;
+		var shared = 0;
+		foreach (var candidate in state.Instances)
+			if (candidate.Assembly == type.Assembly) shared++;
+		if (shared < 2) return true;
+		var top = type;
+		while (top.DeclaringType is { } outer) top = outer;
+		if (instance.Assembly == type.Assembly && instance.Identity.Namespace == top.Namespace) return true;
+		foreach (var binding in instance.Bindings)
+			if (state.Instances[binding] is var bound && bound.Assembly == type.Assembly && bound.Identity.Namespace == top.Namespace)
+				return true;
+		return false;
+	}
+
 	internal string ScriptFullPath => IsCompiled == true && ArtifactOwner != null
 		&& ArtifactOwner == Assembly.GetEntryAssembly() ? Accessors.A_AhkPath
 		: isSourceExecution ? application.ScriptPath

@@ -11,10 +11,13 @@ public sealed record UnitReuseReport
 	public UnitInstanceReport[] Instances { get; init; } = Array.Empty<UnitInstanceReport>();
 	/// <summary>One record per instance, in instance order.</summary>
 	public UnitImageReport[] Images { get; init; } = Array.Empty<UnitImageReport>();
+	/// <summary>The images a run loads merged, in graph order.</summary>
+	public MergedImageReport[] Merged { get; init; } = Array.Empty<MergedImageReport>();
 
 	/// <summary>Creates the report of <paramref name="graph"/>, whose first <paramref name="pinnedInstances"/> instances
 	/// come from imported artifacts and whose others were compiled from source.</summary>
-	public static UnitReuseReport Create(CompiledUnitGraph graph, int pinnedInstances, IEnumerable<UnitImageReport> images)
+	public static UnitReuseReport Create(CompiledUnitGraph graph, int pinnedInstances, IEnumerable<UnitImageReport> images,
+		IEnumerable<MergedImageReport> merged = null)
 	{
 		ArgumentNullException.ThrowIfNull(graph);
 		return new UnitReuseReport
@@ -37,6 +40,7 @@ public sealed record UnitReuseReport
 				};
 			}).ToArray(),
 			Images = images?.ToArray() ?? Array.Empty<UnitImageReport>(),
+			Merged = merged?.ToArray() ?? Array.Empty<MergedImageReport>(),
 		};
 	}
 
@@ -87,4 +91,16 @@ public sealed record UnitImageReport
 		CodeId = unit.Descriptor.CodeId,
 		CodeImageSize = unit.CodeImage.LongLength,
 	};
+}
+
+/// <summary>One merged image: the instances it holds and whether this request merged it or found it kept.</summary>
+public sealed record MergedImageReport
+{
+	public string CodeId { get; init; } = "";
+	public int[] Instances { get; init; } = Array.Empty<int>();
+	public long CodeImageSize { get; init; }
+	/// <summary><c>merge</c> when this request merged the image, otherwise <c>kept</c>.</summary>
+	public string Status { get; init; } = "";
+	/// <summary>Time spent merging it; 0 when it was kept.</summary>
+	public double MergeMilliseconds { get; init; }
 }
