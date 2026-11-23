@@ -353,11 +353,11 @@ public class LoweringSurfaceTests : TestRunner
 	private static string WithCSharp(string members) => $"class K {{\n#CSharp\n{members}\n#EndCSharp\n}}\n";
 	private const string Inheritor = "#Import \"dep.ahk\" { * }\nclass Mine extends K {\n#CSharp\npublic static object staticV(object @this) => 1L;\n#EndCSharp\n}\n";
 
-	// A compiled base is held by its unit's interface.
-	[TestCase("protected const int C = 5;", "protected const int C = 7;", true)]
-	[TestCase("protected static int C() => 5;", "protected static int C() => 7;", false)]
+	// A compiled base is held by the hash of its image, which a file states no claim of: a body edit changes it too.
+	[TestCase("protected const int C = 5;", "protected const int C = 7;")]
+	[TestCase("protected static int C() => 5;", "protected static int C() => 7;")]
 	[Category("Module"), Category("Internal")]
-	public void CompiledBaseIsInTheSurfaceByItsInterface(string before, string after, bool changes)
+	public void CompiledBaseIsInTheSurfaceByItsImage(string before, string after)
 	{
 		string Surface(string members)
 		{
@@ -380,7 +380,9 @@ public class LoweringSurfaceTests : TestRunner
 			finally { Delete(root); }
 		}
 
-		Assert.That(Surface(after), changes ? Is.Not.EqualTo(Surface(before)) : Is.EqualTo(Surface(before)));
+		var first = Surface(before);
+		Assert.That(Surface(after), Is.Not.EqualTo(first));
+		Assert.That(Surface(before), Is.EqualTo(first), "the same image is the same base");
 	}
 
 	// What emission of inline C# reads besides: the file's name (D12) and the references by content.

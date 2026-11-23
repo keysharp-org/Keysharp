@@ -835,17 +835,18 @@ namespace Keysharp.Internals.Scripting
 
 				using var ms = new MemoryStream();
 				input.CopyTo(ms);
-				scriptAsm = Assembly.Load(ms.ToArray());
+				ms.Position = 0;
+				scriptAsm = new ProgramLoadContext().LoadFromStream(ms);
 			}
 			else
 #if WINDOWS
 				// The antimalware scan checks an image loaded from bytes on every start, about 12 ms, and a file only when it
 				// is written. The file stays mapped, so it cannot be overwritten while the script runs.
-				scriptAsm = Assembly.LoadFile(Path.GetFullPath(command.ScriptName));
+				scriptAsm = new ProgramLoadContext().LoadFromAssemblyPath(Path.GetFullPath(command.ScriptName));
 #else
 				// Elsewhere there is no scan to skip, and nothing locks a mapped file: a copy over the .cks rewrites it in
 				// place, which would change the code under the running script.
-				scriptAsm = Assembly.Load(File.ReadAllBytes(command.ScriptName));
+				scriptAsm = new ProgramLoadContext().LoadFromStream(new MemoryStream(File.ReadAllBytes(command.ScriptName), writable: false));
 #endif
 
 			return CompiledUnitLoader.LoadCompiled(scriptAsm);

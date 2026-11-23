@@ -78,7 +78,7 @@ public class CanonicalUnitTests : TestRunner
 		{
 			var result = Compile(entry);
 			var report = result.UnitReuseReport;
-			Assert.That(report.Instances, Has.Length.EqualTo(10), step);
+			Assert.That(report.Instances, Has.Length.EqualTo(11), step);
 			Assert.That(report.Instances.All(instance => instance.Lowered), Is.True, step);
 			Assert.That(report.Images.Select(image => (image.CodeId, image.Status, image.Origin)),
 				Is.EqualTo(report.Instances.Select(instance => (instance.CodeId, "emit", "emitted"))), step);
@@ -103,11 +103,9 @@ public class CanonicalUnitTests : TestRunner
 		var report = result.UnitReuseReport;
 		var units = Instances(report, root);
 		AssertEqualContent(report);
-		// Shared and Dep have one interface, so all four twins have one CodeId and the graph stores their image once.
+		// Shared and Dep have equal surfaces, so all four twins have one CodeId and the graph stores their image once.
 		var twin = units[SharedTwin1].CodeId;
 		Assert.That(units[IndepTwinA].CodeId, Is.EqualTo(twin));
-		Assert.That(report.Images.Where(image => image.CodeId == twin).Select(image => image.CodeImageHash).Distinct().Count(), Is.EqualTo(1),
-			"each emission of one CodeId gives the same image");
 		Assert.That(result.CompiledGraph.Units.Count(unit => unit.Descriptor.CodeId == twin), Is.EqualTo(1));
 		// Aliases share the one Shared instance; independent twins bind separate equal-content Dep instances.
 		Assert.That(units[SharedTwin1].Instance.Bindings, Is.EqualTo(units[SharedTwin2].Instance.Bindings));
@@ -166,98 +164,23 @@ public class CanonicalUnitTests : TestRunner
 			_ = WriteGraph(root, files);
 			// An unrelated import first, so request-local group numbers differ from entry to entry as well.
 			_ = WriteGraph(root, [("unrelated/Types.ahk", "Value() => 9\n")]);
-			string codeId = null;
-			byte[] image = null;
+			// Each member is a unit of its own, whose code is the same whichever member a run enters through.
+			var codeIds = new string[edges.Length];
 			for (var entry = 0; entry < edges.Length; entry++)
 			{
 				var main = WriteGraph(root, [($"main-{folder}{entry}.ahk", Directives + "#Import \"unrelated/Types.ahk\" as Unrelated\n"
 					+ $"#Import \"{folder}{entry}/Types.ahk\" as M\nFileAppend(M.Who() M.LeftWho() M.RightWho() Unrelated.Value(), \"*\")\n")]);
 				var result = Compile(main);
-				var cycle = result.UnitReuseReport.Instances.Single(instance => instance.Files.Count(file => file.EndsWith("Types.ahk", StringComparison.OrdinalIgnoreCase)) == edges.Length);
-				var bytes = result.CompiledGraph.GetUnit(cycle.CodeId).CodeImage;
-				codeId ??= cycle.CodeId;
-				image ??= bytes;
-				Assert.That(cycle.CodeId, Is.EqualTo(codeId), $"{folder}: entered through member {entry}");
-				Assert.That(bytes, Is.EqualTo(image), $"{folder}: entered through member {entry}");
+				var members = Instances(result.UnitReuseReport, root);
+				for (var member = 0; member < edges.Length; member++)
+				{
+					var codeId = members[$"{folder}{member}/types.ahk"].CodeId;
+					codeIds[member] ??= codeId;
+					Assert.That(codeId, Is.EqualTo(codeIds[member]), $"{folder}{member}: entered through member {entry}");
+				}
 				// The entry module and each member's own instance metadata stay the importer's.
 				Assert.That(Execute(result.CompiledGraph), Is.EqualTo($"{entry}{edges[entry].Item1}{edges[entry].Item2}9"), $"{folder}{entry}");
 			}
-		}
-	}
-
-	[Test]
-	public void CycleRolesAreCode()
-	{
-		// Exchanging one member's Left and Right is different code, whichever member is entered.
-		_ = WriteGraph(root, OrderedCycle("a", (1, 2), (2, 0), (0, 1)));
-		_ = WriteGraph(root, OrderedCycle("b", (2, 1), (2, 0), (0, 1)));
-		var a = Compile(WriteGraph(root, [("a.ahk", Directives + "#Import \"a0/Types.ahk\" as M\n")]));
-		var b = Compile(WriteGraph(root, [("b.ahk", Directives + "#Import \"b0/Types.ahk\" as M\n")]));
-		static string CycleId(IScriptCompilationResult result) => result.UnitReuseReport.Instances.Single(instance => instance.Files.Count() == 3).CodeId;
-		Assert.That(CycleId(a), Is.Not.EqualTo(CycleId(b)));
-	}
-
-	[Test]
-	public void CycleOrderingIsTheSameWithSourceAndCompiledDependencies()
-	{
-		const string literal = "__Main __KSFile_1 SourceBase + 999 __KSSealed_0";
-		string Member(string peer, int value, string dependency) => Directives + $"#Import \"{peer}.ahk\" as Peer\n"
-			+ $"#Import \"{dependency}\" as Dep\n#Import \"{dependency}:Shared\" as Custom\n"
-			+ $"Value() => {value}\nPeerValue() => Peer.Value()\nDependency() => Dep\nCustomDependency() => Custom\nLiteral() => \"{literal}\"\n";
-		string Main(string member) => Directives + $"#Import \"{member}.ahk\" as Cycle\n"
-			+ "FileAppend(Cycle.Value() \"|\" Cycle.PeerValue() \"|\" Cycle.Dependency().Value() \"|\" Cycle.CustomDependency().Value() \"|\" Cycle.Literal(), \"*\")\n";
-		static string CycleId(IScriptCompilationResult result) => result.CompiledGraph.Instances
-			.Single(instance => instance.Source.GroupFiles.Length == 2).CodeId;
-		var entry = WriteGraph(root,
-		[
-			("main.ahk", Main("A")),
-			("A.ahk", Member("B", 1, "Dep.ahk")),
-			("B.ahk", Member("A", 2, "Dep.ahk")),
-			("Dep.ahk", Directives + "Value() => 7\n#Module Shared\nValue() => 11\n"),
-		]);
-		var source = Compile(entry);
-		var codeId = CycleId(source);
-		var image = source.CompiledGraph.GetUnit(codeId).CodeImage;
-		Assert.That(Execute(source.CompiledGraph), Is.EqualTo("1|2|7|11|" + literal));
-		File.WriteAllBytes(Path.Combine(root, "Dep.cks"), CompileArtifact(Path.Combine(root, "Dep.ahk")));
-		File.Delete(Path.Combine(root, "Dep.ahk"));
-		File.WriteAllText(Path.Combine(root, "A.ahk"), Member("B", 1, "Dep.cks"));
-		File.WriteAllText(Path.Combine(root, "B.ahk"), Member("A", 2, "Dep.cks"));
-		foreach (var member in new[] { "A", "B" })
-		{
-			File.WriteAllText(entry, Main(member));
-			var compiled = Compile(entry);
-			Assert.That(CycleId(compiled), Is.EqualTo(codeId), member);
-			Assert.That(compiled.CompiledGraph.GetUnit(codeId).CodeImage, Is.EqualTo(image), member);
-			Assert.That(Execute(compiled.CompiledGraph), Is.EqualTo((member == "A" ? "1|2|7|11|" : "2|1|7|11|") + literal));
-		}
-	}
-
-	[Test]
-	public void DependencySharingIsValidatedBeforeStartup()
-	{
-		var graph = Compile(WriteGraph(root, Synthetic)).CompiledGraph;
-		Assert.That(Execute(graph), Does.StartWith("PASS"));
-		int At(string unit) => graph.Instances.Select((instance, position) => (instance, position))
-			.Single(entry => entry.instance.Source.GroupFiles.Any(file => entry.instance.Source.Files[file].Name.Replace('\\', '/').EndsWith(unit, StringComparison.OrdinalIgnoreCase))).position;
-		// The later independent twin now binds the other twin's equal-CodeId dependency; main's captured sharing is unchanged.
-		var twin = At(IndepTwinB);
-		var redirected = graph with
-		{
-			Instances = [.. graph.Instances.Select((instance, position) => position == twin ? instance with { Bindings = [At(IndepDepA)] } : instance)]
-		};
-		Assert.That(graph.Instances[At(IndepDepA)].CodeId, Is.EqualTo(graph.Instances[At(IndepDepB)].CodeId));
-		var original = Keysharp.Runtime.Script.TheScript;
-		var error = Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(redirected));
-		Assert.That(error.Message, Does.Contain("shares instance"));
-		Assert.That(Keysharp.Runtime.Script.TheScript, Is.SameAs(original), "rejected before any script exists");
-		// A map that names a slot outside the unit, or a dependency's own slot, is rejected with the unit.
-		var main = graph.GetUnit(graph.EntryInstance.CodeId);
-		var dependency = main.Descriptor.Dependencies.First(candidate => candidate.Slots.Length != 0);
-		foreach (var slots in new int[][] { [main.Descriptor.Dependencies.Length], [dependency.Slot], [] })
-		{
-			var bad = main with { Descriptor = main.Descriptor with { Dependencies = [.. main.Descriptor.Dependencies.Select(candidate => candidate == dependency ? candidate with { Slots = slots } : candidate)] } };
-			Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(graph with { Units = [.. graph.Units.Select(unit => unit == main ? bad : unit)] }), string.Join(",", slots));
 		}
 	}
 
@@ -351,19 +274,6 @@ public class CanonicalUnitTests : TestRunner
 			return output.ToString();
 		}
 		finally { Console.SetOut(previous); }
-	}
-
-	private byte[] CompileArtifact(string script)
-	{
-		var result = compiler.Compile(new ScriptCompileRequest
-		{
-			ScriptPath = script,
-			CompilationName = Path.GetFileNameWithoutExtension(script),
-			Output = ScriptCompilationOutput.Assembly,
-			OutputDirectory = Path.GetDirectoryName(script),
-		});
-		Assert.That(result.Success, Is.True, result.ErrorText);
-		return result.AssemblyBytes;
 	}
 
 	private static string WriteGraph(string directory, IEnumerable<(string File, string Text)> files)

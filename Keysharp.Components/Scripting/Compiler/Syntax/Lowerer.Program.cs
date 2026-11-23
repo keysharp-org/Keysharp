@@ -267,7 +267,7 @@ namespace Keysharp.Compilation.Syntax
 			// A file's initial module is named by its role: __Main for the application's file, the specifier for an import.
 			foreach (var module in mods.Where(module => module == module.Group.Root))
 				_moduleSourceNames.Add(new ModuleSourceName
-				{ TypeName = Keywords.MainNamespaceName + ".Program+" + module.CodeName.Replace('.', '+'), Name = module.DeclaredName });
+				{ TypeName = "Program+" + module.CodeName.Replace('.', '+'), Name = module.DeclaredName });
 
 			if (LowerUnits(mods) is not { } moduleClasses) return null;
 			CreateSourceUnitPlan();

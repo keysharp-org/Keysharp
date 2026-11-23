@@ -11,7 +11,7 @@ internal static class MacAppBundle
 		// Validating the manifest opens both of the icons it can name.
 		var artifact = CompiledArtifactReader.Read(new MemoryStream(image, writable: false), name + ".dll", int.MaxValue, int.MaxValue,
 			resource => resource is AppManifest.IconResourceName or AppManifest.TrayIconResourceName);
-		var graph = CompiledUnitFormat.ReadRuntime(new MemoryStream(artifact.Payload, writable: false));
+		var graph = CompiledUnitFormat.Read(new MemoryStream(artifact.Payload, writable: false), skipInterfaces: true);
 		var manifest = AppManifest.FromBinary(graph.Application.Manifest, resource => artifact.Resources.TryGetValue(resource, out var bytes)
 			? new MemoryStream(bytes, writable: false) : null, $"The #App manifest of {name}");
 		return (manifest, artifact.Resources.GetValueOrDefault(AppManifest.IconResourceName));

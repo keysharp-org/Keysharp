@@ -112,8 +112,7 @@ public sealed class CompilerComponent : IScriptCompiler
 			if (request.Import != null) CompiledUnitFormat.Write(stream, compilation.CompiledGraph);
 			else Keysharp.Runtime.CompiledUnitLoader.WriteRuntimeGraph(stream, compilation.CompiledGraph);
 		}
-		public byte[] AssemblyBytes => !success ? null : assemblyBytes ??= new CompilerHelper().BuildArtifact(compilation,
-			compilation.Manifest?.Name ?? request.CompilationName ?? "*", runtimeDirectory, request.Output != ScriptCompilationOutput.InMemory);
+		public byte[] AssemblyBytes => !success ? null : assemblyBytes ??= new CompilerHelper().BuildArtifact(compilation);
 		public string GeneratedCode => compilation?.GeneratedCode;
 		public string CompiledCode => Success && compilation.UnitTrees != null ? compiledCode ??= string.Join(Environment.NewLine,
 			compilation.UnitTrees.Select((tree, index) =>

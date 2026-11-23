@@ -202,7 +202,7 @@ public class DirectiveTests : TestRunner
 		var ch = new CompilerHelper();
 
 		// Tray suppression is explicit in the startup manifest and independent of a custom tray source.
-		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, true);
+		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, true, ScriptCompilationOutput.Assembly);
 		Assert.That(arrMani, Is.Not.Null, codeMani);
 		var asm = Assembly.Load(arrMani);
 		Assert.That(EmbeddedManifest(asm)?.NoTrayIcon, Is.True, "canonical directives alone must still produce the manifest");
@@ -213,7 +213,7 @@ public class DirectiveTests : TestRunner
 		var iconRelative = @"Gui\monkey.ico";
 		var (arrIcon, codeIcon, _) = ch.CompileCodeToByteArray(
 			$"#App {{ Icon: \"{iconRelative}\" }}\n#TrayIcon \"{iconRelative}\", 1\nx := 1\n",
-			"app-icon", null, true, includeDirOverride: path);
+			"app-icon", null, true, ScriptCompilationOutput.Assembly, includeDirOverride: path);
 		Assert.That(arrIcon, Is.Not.Null, codeIcon);
 		var iconAsm = Assembly.Load(arrIcon);
 		using var iconRes = iconAsm.GetManifestResourceStream("Keysharp.App.ico");
@@ -244,7 +244,7 @@ public class DirectiveTests : TestRunner
 		Assert.That(lastManifest.TrayIcon, Is.Null);
 
 		// A script with no manifest keys or canonical manifest directives embeds no manifest at all.
-		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, true);
+		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, true, ScriptCompilationOutput.Assembly);
 		Assert.That(arrNone, Is.Not.Null, codeNone);
 		Assert.IsNull(EmbeddedManifest(Assembly.Load(arrNone)), "a manifest-less script must not carry an empty manifest");
 	}
@@ -252,7 +252,7 @@ public class DirectiveTests : TestRunner
 	private static AppManifest EmbeddedManifest(Assembly artifact)
 	{
 		using var stream = artifact.GetManifestResourceStream(CompiledUnitFormat.ResourceName);
-		return AppManifest.FromBinary(CompiledUnitFormat.ReadRuntime(stream).Application.Manifest, artifact.GetManifestResourceStream, "The artifact's manifest");
+		return AppManifest.FromBinary(CompiledUnitFormat.Read(stream).Application.Manifest, artifact.GetManifestResourceStream, "The artifact's manifest");
 	}
 
 	[Test, Category("Directives")]
@@ -600,7 +600,7 @@ public class DirectiveTests : TestRunner
 			ScriptExecutionState.SourcePath = main;
 			ScriptExecutionState.CompileRequest = request;
 			ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
-			var program = ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program");
+			var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
 			// The startup phases alone, as an exit would remove the hotkeys to inspect.
 			InvokeCompiledScript(() =>
 			{
@@ -670,7 +670,7 @@ public class DirectiveTests : TestRunner
 		Assert.That(assemblyBytes, Is.Not.Null, diagnostics);
 		ScriptExecutionState.SourcePath = "*";
 		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
-		var program = ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program");
+		var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
 		Assert.That(program, Is.Not.Null);
 		// The application's script exists before its startup phases run, as a launch creates it.
 		InvokeCompiledScript(() =>
@@ -744,7 +744,7 @@ public class DirectiveTests : TestRunner
 		Assert.That(assemblyBytes, Is.Not.Null, diagnostics);
 		ScriptExecutionState.SourcePath = "*";
 		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
-		var program = ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program");
+		var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
 		Assert.That(program, Is.Not.Null);
 		object leftCriterion = null;
 		InvokeCompiledScript(() =>

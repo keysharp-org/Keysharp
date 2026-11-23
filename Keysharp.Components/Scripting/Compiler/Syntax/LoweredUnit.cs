@@ -71,8 +71,10 @@ namespace Keysharp.Compilation.Syntax
 		}
 	}
 
-	/// <summary>One unit of a program as lowering got it, the bytes a key is made from, and what it gave.</summary>
-	internal sealed record LoweringInput(string File, IReadOnlyList<byte[]> Streams, byte[] Surface, LoweredUnit Code);
+	/// <summary>One unit of a program as lowering got it, the bytes a key is made from, and what it gave. <paramref name="Root"/> is
+	/// the code name of the file's initial module and <paramref name="Tops"/> the code name of each top-level module class the
+	/// surface numbers, which stubs of other units are named from.</summary>
+	internal sealed record LoweringInput(string File, IReadOnlyList<byte[]> Streams, byte[] Surface, LoweredUnit Code, string Root, IReadOnlyList<string> Tops);
 
 	/// <summary>What lowering one unit gives: its modules, in the surface's order, and each top-level class's scope.</summary>
 	internal sealed record LoweredUnit(LoweredModule[] Modules, IReadOnlyDictionary<int, CodeScope> Scopes);

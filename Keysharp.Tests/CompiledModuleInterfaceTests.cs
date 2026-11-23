@@ -69,7 +69,7 @@ public class CompiledModuleInterfaceTests : TestRunner
 			var decodedGraph = CompiledUnitFormat.Unpack(payload.Payload);
 			Assert.That(CompiledUnitFormat.Pack(decodedGraph), Is.EqualTo(payload.Payload));
 			var decoded = decodedGraph.EntryUnit;
-			Assert.That(decoded.CodeImage, Is.EqualTo(unit.CodeImage));
+			Assert.That(decoded.IsCarrier, Is.True, "the program's own unit is the assembly carrying the graph");
 			Assert.That(decoded.Descriptor.ModuleTypeNames,
 				Is.EqualTo(decoded.Descriptor.Modules.Select(module => module.Address.TypeName)));
 
@@ -81,7 +81,7 @@ public class CompiledModuleInterfaceTests : TestRunner
 			Assert.That(library.TryFind("Missing", out _), Is.False);
 			Assert.That(File.Exists(markerPath), Is.False);
 
-			using var pe = new PEReader(new MemoryStream(decoded.CodeImage, writable: false));
+			using var pe = new PEReader(new MemoryStream(artifact, writable: false));
 			var metadata = pe.GetMetadataReader();
 			var imageName = metadata.GetString(metadata.GetAssemblyDefinition().Name);
 			Assert.That(AppDomain.CurrentDomain.GetAssemblies().Any(assembly => assembly.GetName().Name == imageName), Is.False);
@@ -95,7 +95,7 @@ public class CompiledModuleInterfaceTests : TestRunner
 				Throws.InstanceOf<InvalidDataException>());
 			Assert.That(() => CompiledUnitFormat.Unpack(CompiledUnitFormat.Pack(decodedGraph with { Units = [decoded with
 			{
-				Descriptor = decoded.Descriptor with { Dependencies = [new UnitDependency(-1, decoded.Descriptor.InterfaceId, decoded.Descriptor.NameId, [])] }
+				Descriptor = decoded.Descriptor with { SlotCount = -1 }
 			}] })), Throws.InstanceOf<InvalidDataException>());
 
 			var unsupportedSchema = (byte[])payload.Payload.Clone();
@@ -208,9 +208,10 @@ public class CompiledModuleInterfaceTests : TestRunner
 	{
 		var (image, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(path + Root, "module-interface-metadata", sourceIsFile: true, emitArtifact: false);
 		Assert.That(image, Is.Not.Null, diagnostics);
-		// The interfaces the image's own descriptor carries, under its unit-local names.
-		var modules = compilation.CompiledGraph.EntryUnit.Descriptor.Modules;
-		using var pe = new PEReader(ImmutableArray.Create(image));
+		// The interfaces the descriptor of the unit holding the inline C# carries, under its unit-local names.
+		var holder = UnitDeclaring(compilation.CompiledGraph, "NativeKind");
+		var modules = holder.Descriptor.Modules;
+		using var pe = new PEReader(ImmutableArray.Create(holder.CodeImage));
 		var metadata = new ImageMembers(pe.GetMetadataReader());
 		var other = modules.Single(module => module.TryFind("NativeKind", out var name) && name.Provenance == CompiledNameProvenance.Inline);
 		var nativeShape = other.Find("NativeKind").Class;
@@ -219,7 +220,7 @@ public class CompiledModuleInterfaceTests : TestRunner
 		Assert.That(nativeShape.Members.Single(member => member.Name == "Receiver").Call.Parameters, Is.EqualTo(new[] { new CompiledParameter("argument") }));
 		Assert.That(nativeShape.NestedClasses.Select(nested => (nested.Name, nested.IsInlineCSharp)), Is.EqualTo(new[] { ("Nested", true) }));
 		Assert.That(other.Find("NativeCall").Callable.Parameters, Is.EqualTo(new[] { new CompiledParameter("first"), new CompiledParameter("rest", IsVariadic: true) }));
-		CompiledModuleInterfaces.Validate(modules, [.. compilation.CompiledGraph.EntryUnit.Descriptor.Dependencies.Select(dependency => dependency.Slot)]);
+		CompiledModuleInterfaces.Validate(modules, [.. Enumerable.Range(0, holder.Descriptor.SlotCount)]);
 		var native = metadata.Type(other.Address.TypeName, nativeShape.TypePath);
 		Assert.That(metadata.BaseName(native), Is.EqualTo(typeof(Keysharp.Builtins.Any).FullName));
 		Assert.That(metadata.Parameters(native, "Tag"), Is.EqualTo(new[] { "this" }));
@@ -234,7 +235,9 @@ public class CompiledModuleInterfaceTests : TestRunner
 		Assert.That(metadata.BaseName(nested), Is.EqualTo(other.Address.TypeName + "+" + nativeShape.TypePath));
 		Assert.That(metadata.HasVariadicParameter(metadata.Type(other.Address.TypeName, ""), "NativeCall"), Is.True);
 
-		var library = Declaring(modules, "Mixed");
+		var mixedUnit = UnitDeclaring(compilation.CompiledGraph, "Mixed");
+		metadata = new ImageMembers(new PEReader(ImmutableArray.Create(mixedUnit.CodeImage)).GetMetadataReader());
+		var library = Declaring(mixedUnit.Descriptor.Modules, "Mixed");
 		var shape = library.Find("Mixed").Class;
 		Assert.That(shape.Members.Select(member => member.Name), Is.EqualTo(new[] { "Source", "Added", "staticget_Extra" }));
 		Assert.That(shape.NestedClasses.Select(nested => nested.Name), Is.EqualTo(new[] { "InlineNested" }));
@@ -256,40 +259,44 @@ public class CompiledModuleInterfaceTests : TestRunner
 			var described = Describe(root).Modules;
 			var (image, _, compilation) = new CompilerHelper().CompileCodeToByteArray(root, "module-interface", sourceIsFile: true, emitArtifact: false);
 			Assert.That(image, Is.Not.Null);
-			var modules = compilation.CompiledGraph.EntryUnit.Descriptor.Modules;
-			Assert.That(modules.Length, Is.EqualTo(described.Length), "inline C# keeps the library in the application's unit");
-			var text = JsonSerializer.Serialize(new InterfaceFixture(compilation.CompiledGraph.EntryUnit.Descriptor, modules), json);
+			var graph = compilation.CompiledGraph;
+			Assert.That(graph.Instances.Sum(instance => graph.GetUnit(instance.CodeId).Descriptor.Modules.Length), Is.EqualTo(described.Length));
+			var fixtures = graph.Units.Select(unit => JsonSerializer.Serialize(new InterfaceFixture(unit.Descriptor, unit.Descriptor.Modules), json)).ToArray();
 			foreach (var file in Directory.GetFiles(directory)) File.Delete(file);
 
-			var fixture = JsonSerializer.Deserialize<InterfaceFixture>(text, json);
-			CompiledModuleInterfaces.Validate(fixture.Modules, [.. fixture.Descriptor.Dependencies.Select(dependency => dependency.Slot)]);
-			Assert.That(fixture.Descriptor.CodeImageHash, Is.EqualTo(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image))));
-			Assert.That(JsonSerializer.Serialize(fixture.Modules, json), Is.EqualTo(JsonSerializer.Serialize(modules, json)));
-
-			// Every owner and implementation the interface names is in the image's metadata; no library type is loaded.
-			using var pe = new PEReader(ImmutableArray.Create(image));
-			var metadata = new ImageMembers(pe.GetMetadataReader());
+			// Every owner and implementation the interfaces name is in the metadata of the image that holds it, the unit's own or a
+			// slot's; no library type is loaded.
+			var images = graph.Units.ToDictionary(unit => unit.Descriptor.CodeId, unit => new ImageMembers(new PEReader(ImmutableArray.Create(unit.CodeImage)).GetMetadataReader()));
 			var checkedOwners = 0;
-
-			foreach (var module in fixture.Modules)
-				foreach (var binding in module.Names)
-				{
-					if (binding.Target.Script is { } owner)
+			foreach (var instance in graph.Instances)
+			{
+				var unit = graph.GetUnit(instance.CodeId);
+				var fixture = JsonSerializer.Deserialize<InterfaceFixture>(fixtures[System.Array.IndexOf(graph.Units, unit)], json);
+				CompiledModuleInterfaces.Validate(fixture.Modules, [.. Enumerable.Range(0, fixture.Descriptor.SlotCount)]);
+				Assert.That(JsonSerializer.Serialize(fixture.Modules, json), Is.EqualTo(JsonSerializer.Serialize(unit.Descriptor.Modules, json)));
+				var metadata = images[unit.Descriptor.CodeId];
+				foreach (var module in fixture.Modules)
+					foreach (var binding in module.Names)
 					{
-						var type = metadata.Type(fixture.Modules.Single(candidate => candidate.Address.ModuleSlot == owner.ModuleSlot).Address.TypeName, owner.TypePath);
-						Assert.That(owner.MemberName == null || metadata.Has(type, owner.MemberName), $"{module.Address.TypeName} {binding.Name}");
-						checkedOwners++;
+						if (binding.Target.Script is { } owner)
+						{
+							var holder = owner.UnitSlot < 0 ? unit : graph.GetUnit(graph.Instances[instance.Bindings[owner.UnitSlot]].CodeId);
+							var holderImage = images[holder.Descriptor.CodeId];
+							var type = holderImage.Type(holder.Descriptor.Modules.Single(candidate => candidate.Address.ModuleSlot == owner.ModuleSlot).Address.TypeName, owner.TypePath);
+							Assert.That(owner.MemberName == null || holderImage.Has(type, owner.MemberName), $"{module.Address.TypeName} {binding.Name}");
+							checkedOwners++;
+						}
+
+						if (binding.Callable is { } callable && binding.Target.Script is { } function && binding.Provenance == CompiledNameProvenance.Declared)
+							Assert.That(metadata.Has(metadata.Type(module.Address.TypeName, function.TypePath), callable.ImplementationMethodName), binding.Name);
+
+						if (binding.Class is { IsInlineCSharp: false } shape && binding.Target.Script is { UnitSlot: -1 })
+							CheckClass(metadata, module.Address.TypeName, shape);
 					}
-
-					if (binding.Callable is { } callable && binding.Target.Script is { } function && binding.Provenance == CompiledNameProvenance.Declared)
-						Assert.That(metadata.Has(metadata.Type(module.Address.TypeName, function.TypePath), callable.ImplementationMethodName), binding.Name);
-
-					if (binding.Class is { IsInlineCSharp: false } shape)
-						CheckClass(metadata, module.Address.TypeName, shape);
-				}
+			}
 
 			Assert.That(checkedOwners, Is.GreaterThan(20));
-			Assert.That(AppDomain.CurrentDomain.GetAssemblies().Any(assembly => assembly.GetName().Name == "Keysharp.Unit." + fixture.Descriptor.CodeId), Is.False);
+			Assert.That(AppDomain.CurrentDomain.GetAssemblies().Any(assembly => graph.Units.Any(unit => assembly.GetName().Name.Contains(unit.Descriptor.Vocabulary.ToString()))), Is.False);
 			Assert.That(File.Exists(Path.Combine(directory, SideEffectFile)), Is.False);
 		}
 		finally
@@ -343,8 +350,10 @@ public class CompiledModuleInterfaceTests : TestRunner
 		// The emitted unit's interfaces, whose inline C# shapes are recorded.
 		var (image, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(path + Root, "module-interface-malformed", sourceIsFile: true, emitArtifact: false);
 		Assert.That(image, Is.Not.Null, diagnostics);
-		var modules = compilation.CompiledGraph.EntryUnit.Descriptor.Modules;
-		CompiledModuleInterfaces.Validate(modules, []);
+		var holder = UnitDeclaring(compilation.CompiledGraph, "Sum");
+		var modules = holder.Descriptor.Modules;
+		int[] slots = [.. Enumerable.Range(0, holder.Descriptor.SlotCount)];
+		CompiledModuleInterfaces.Validate(modules, slots);
 		var library = Declaring(modules, "Sum");
 		var index = modules.IndexOf(library);
 		var sum = library.Find("Sum");
@@ -352,16 +361,15 @@ public class CompiledModuleInterfaceTests : TestRunner
 
 		Rejects(library with { Names = library.Names.Add(library.Names[0]) }, "duplicated or out of order");
 		Rejects(library with { Names = [.. library.Names.Reverse()] }, "duplicated or out of order");
-		Rejects(library with { Names = default }, "incomplete");
 		Rejects(library with { Address = library.Address with { UnitSlot = 0 } }, "invalid address");
-		Rejects(library with { Address = library.Address with { ModuleSlot = modules[index == 0 ? 1 : 0].Address.ModuleSlot } }, "not unique");
+		Assert.That(() => CompiledModuleInterfaces.Validate([.. modules, library], slots), Throws.InstanceOf<InvalidDataException>().With.Message.Contains("not unique"));
 		Rejects(Replace(sum, sum with { Kind = "Method" }), "unknown provenance, kind or storage");
 		Rejects(Replace(sum, sum with { Callable = null }), "lacks its callable shape");
 		Rejects(Replace(sum, sum with { Callable = sum.Callable with { Parameters = default } }), "incomplete callable");
 		Rejects(Replace(sum, sum with { Callable = sum.Callable with { Parameters = sum.Callable.Parameters.Add(new CompiledParameter("after")) } }), "after its variadic");
 		Rejects(Replace(sum, sum with { Callable = sum.Callable with { Parameters = [new("same"), new("SAME")] } }), "repeated parameter");
 		Rejects(Replace(sum, sum with { Target = new() { Script = sum.Target.Script with { ModuleSlot = 99 } } }), "does not exist");
-		Rejects(Replace(sum, sum with { Target = new() { Script = sum.Target.Script with { UnitSlot = 2 } } }), "does not exist");
+		Rejects(Replace(sum, sum with { Target = new() { Script = sum.Target.Script with { UnitSlot = slots.Length } } }), "does not exist");
 		Rejects(Replace(sum, sum with { Target = new() { Script = sum.Target.Script, External = new("Keysharp.Core", "X", "Y") } }), "exactly one owner");
 		Rejects(Replace(sum, sum with { Target = new() { External = new("", "X", "Y") } }), "incomplete CLR owner");
 		Rejects(Replace(sum, sum with { ReadOnlyKind = null, CanReference = true, Callable = sum.Callable with { ImplementationMethodName = "" } }), "incomplete callable");
@@ -380,11 +388,11 @@ public class CompiledModuleInterfaceTests : TestRunner
 			"inconsistent module value");
 
 		// A dependency's owner is valid only where the descriptor declares that slot.
-		var dependent = Replace(sum, sum with { Target = new() { Script = sum.Target.Script with { UnitSlot = 0, ModuleSlot = 3 } } });
-		Assert.That(() => CompiledModuleInterfaces.Validate([.. modules.SetItem(index, dependent)], [0]), Throws.Nothing);
+		var dependent = Replace(sum, sum with { Target = new() { Script = sum.Target.Script with { UnitSlot = slots.Length, ModuleSlot = 3 } } });
+		Assert.That(() => CompiledModuleInterfaces.Validate([.. modules.SetItem(index, dependent)], [.. slots, slots.Length]), Throws.Nothing);
 
 		void Rejects(CompiledModuleInterface changed, string message) =>
-			Assert.That(() => CompiledModuleInterfaces.Validate([.. modules.SetItem(index, changed)], []),
+			Assert.That(() => CompiledModuleInterfaces.Validate([.. modules.SetItem(index, changed)], slots),
 				Throws.InstanceOf<InvalidDataException>().With.Message.Contains(message));
 
 		CompiledModuleInterface Replace(CompiledModuleName original, CompiledModuleName replacement) =>
@@ -397,12 +405,13 @@ public class CompiledModuleInterfaceTests : TestRunner
 		var (image, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(path + Root, "module-interface-unresolved", sourceIsFile: true, emitArtifact: false);
 		Assert.That(image, Is.Not.Null, diagnostics);
 		var packed = CompiledUnitFormat.Pack(compilation.CompiledGraph);
-		Assert.That(CompiledUnitFormat.Unpack(packed).EntryUnit.Descriptor.Modules.SelectMany(module => module.Names)
+		Assert.That(CompiledUnitFormat.Unpack(packed).Units.SelectMany(unit => unit.Descriptor.Modules).SelectMany(module => module.Names)
+			.Where(name => name.Provenance == CompiledNameProvenance.Inline)
 			.Single(name => name.Name == "NativeCall").Callable.NamedParameters, Is.Null, "the recorded signature is variadic");
 
 		// Without the recorded signature the callable is unresolved, which a reader rejects rather than taking as an empty one.
 		var graph = compilation.CompiledGraph;
-		var unit = graph.EntryUnit;
+		var unit = UnitDeclaring(graph, "NativeCall");
 		var module = unit.Descriptor.Modules.Single(candidate => candidate.Names.Any(name => name.Name == "NativeCall"));
 		var original = module.Names.Single(name => name.Name == "NativeCall");
 		var unresolved = original with { Callable = original.Callable with { Parameters = default } };
@@ -449,7 +458,11 @@ public class CompiledModuleInterfaceTests : TestRunner
 	// The root assigns final addresses; here the module order supplies the slots and the current names the types.
 	private static Dictionary<string, CompiledModuleAddress> Addresses(Keysharp.Compilation.Syntax.Lowerer lowerer) => lowerer.UnitPlan.ModuleGroups.Keys
 		.Select((name, slot) => (name, slot)).ToDictionary(entry => entry.name,
-			entry => new CompiledModuleAddress(-1, entry.slot, Keywords.MainNamespaceName + ".Program+" + entry.name.Replace('.', '+')), StringComparer.Ordinal);
+			entry => new CompiledModuleAddress(-1, entry.slot, "Program+" + entry.name.Replace('.', '+')), StringComparer.Ordinal);
+
+	// The unit of a graph whose modules declare <paramref name="name"/>.
+	private static CompiledUnit UnitDeclaring(CompiledUnitGraph graph, string name) => graph.Units.Single(unit =>
+		unit.Descriptor.Modules.Any(module => module.TryFind(name, out var binding) && binding.Provenance is CompiledNameProvenance.Declared or CompiledNameProvenance.Inline));
 
 	// File modules' classes are named by slot, so a module is found by a name it declares.
 	private static CompiledModuleInterface Declaring(ImmutableArray<CompiledModuleInterface> modules, string name) =>
@@ -530,8 +543,9 @@ public class CompiledModuleInterfaceTests : TestRunner
 			var type = reader.GetTypeDefinition(handle);
 			var name = reader.GetString(type.Name);
 			var declaring = type.GetDeclaringType();
+			// A unit's types are named below its namespace, as its interfaces name them.
 			return !declaring.IsNil ? Name(declaring) + "+" + name
-				: type.Namespace.IsNil ? name : reader.GetString(type.Namespace) + "." + name;
+				: type.Namespace.IsNil || Keywords.IsProgramNamespace(reader.GetString(type.Namespace)) ? name : reader.GetString(type.Namespace) + "." + name;
 		}
 	}
 }

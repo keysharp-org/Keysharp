@@ -16,28 +16,27 @@ public class SourceUnitPlanTests : TestRunner
 			("CycleRight.ks", "#Import \"CycleLeft\"\nValue := 4\n"),
 			("Scoped.ks", "Value := 5\n"));
 		Assert.That(plan.Groups.Length, Is.EqualTo(6));
-		Assert.That(plan.Partition.Units.Length, Is.EqualTo(5));
-		Assert.That(GetUnitIndex(plan, "CycleLeft.ks"), Is.EqualTo(GetUnitIndex(plan, "CycleRight.ks")));
-		Assert.That(GetUnitIndex(plan, "A.ks"), Is.Not.EqualTo(GetUnitIndex(plan, "Leaf.ks")));
+		// A run's unit is a file, also inside a cycle.
+		Assert.That(plan.Units, Has.Length.EqualTo(6));
+		Assert.That(plan.ProgramUnit, Is.EqualTo(-1));
+		Assert.That(GetUnitIndex(plan, "CycleLeft.ks"), Is.Not.EqualTo(GetUnitIndex(plan, "CycleRight.ks")));
 		Assert.That(plan.Groups[GetGroupIndex(plan, "main.ks")].Dependencies, Does.Contain(GetGroupIndex(plan, "Scoped.ks")));
 		Assert.That(plan.Groups[GetGroupIndex(plan, "A.ks")].Dependencies, Does.Contain(GetGroupIndex(plan, "Leaf.ks")));
-		Assert.That(plan.Groups.All(group => !group.MustMergeWithMain), Is.True);
+		Assert.That(plan.Groups[GetGroupIndex(plan, "CycleRight.ks")].Dependencies, Does.Contain(GetGroupIndex(plan, "CycleLeft.ks")));
 	}
 
-	[TestCase("#Module __Main\nInjected := 1\n", "ReopensMainModule")]
-	[TestCase("#Import __Main\n", "ImportsMainModule")]
-	[TestCase("#CSharp\npublic static int NativeValue = 1;\n#EndCSharp\n", "InlineCSharp")]
-	public void SourceCoupling(string leaf, string reason)
+	[TestCase("#Module __Main\nInjected := 1\n")]
+	[TestCase("#Import __Main\n")]
+	[TestCase("#CSharp\npublic static int NativeValue = 1;\n#EndCSharp\n")]
+	public void FilesThatCoupleToMainStayUnitsOfTheirOwn(string leaf)
 	{
 		var plan = CreatePlan(
 			("main.ks", "#Import \"A\"\n#Import \"Independent\"\n"),
 			("A.ks", "#Import \"B\"\n"),
 			("B.ks", leaf),
 			("Independent.ks", "Value := 1\n"));
-		Assert.That(GetUnitIndex(plan, "A.ks"), Is.EqualTo(plan.Partition.RootUnit));
-		Assert.That(GetUnitIndex(plan, "B.ks"), Is.EqualTo(plan.Partition.RootUnit));
-		Assert.That(GetUnitIndex(plan, "Independent.ks"), Is.Not.EqualTo(plan.Partition.RootUnit));
-		Assert.That(plan.Groups[GetGroupIndex(plan, "B.ks")].MainMergeReasons, Does.Contain(reason));
+		Assert.That(plan.Units, Has.Length.EqualTo(4));
+		Assert.That(plan.Units.Select(unit => unit.Length), Is.All.EqualTo(1));
 	}
 
 	[TestCase("{ F as Renamed }", "Renamed")]
@@ -51,7 +50,7 @@ public class SourceUnitPlanTests : TestRunner
 		// The function's name binds Leaf's function, which main reaches through Proxy.
 		Assert.That(plan.Groups[GetGroupIndex(plan, "main.ks")].Dependencies, Does.Contain(GetGroupIndex(plan, "Proxy.ks")));
 		Assert.That(plan.Groups[GetGroupIndex(plan, "Proxy.ks")].Dependencies, Does.Contain(GetGroupIndex(plan, "Leaf.ks")));
-		Assert.That(plan.Partition.Units.Length, Is.EqualTo(3));
+		Assert.That(plan.Units, Has.Length.EqualTo(3));
 	}
 
 	[Test]
@@ -60,28 +59,94 @@ public class SourceUnitPlanTests : TestRunner
 		var storage = CreatePlan(
 			("main.ks", "#Import \"A\" { Introduced }\n"),
 			("A.ks", "Value := 1\n"));
-		Assert.That(storage.Groups[GetGroupIndex(storage, "A.ks")].MainMergeReasons, Does.Contain("ImporterCreatedStorage"));
-		Assert.That(storage.Partition.Units.Length, Is.EqualTo(1));
+		Assert.That(storage.Units, Has.Length.EqualTo(2));
 
 		var custom = CreatePlan(
 			("main.ks", "#Import \"A\"\n#Module AHK\nCustom() => 1\n"),
 			("A.ks", "Value := 1\n"));
-		Assert.That(custom.Partition.Units.Length, Is.EqualTo(1));
-		Assert.That(custom.Groups.All(group => group.MainMergeReasons.Contains("CustomAhk")), Is.True);
+		Assert.That(custom.Units, Has.Length.EqualTo(2));
+		Assert.That(custom.Groups[GetGroupIndex(custom, "A.ks")].Dependencies, Does.Contain(GetGroupIndex(custom, "main.ks")),
+			"every module falls back to the custom AHK module's names");
+	}
+
+	// D16, B2: files joined by inheritance through inline C# share a unit, in every grouping.
+	[TestCase(ScriptCompilationOutput.InMemory)]
+	[TestCase(ScriptCompilationOutput.Assembly)]
+	public void InheritanceThroughInlineCSharpJoinsFiles(ScriptCompilationOutput output)
+	{
+		const string csharpBase = "class K {\n#CSharp\nprotected const int C = 5;\n#EndCSharp\n}\n";
+		var plan = CreatePlan(output,
+			("main.ks", "#Import \"Lib\"\n#Import \"Derived\"\n#Import \"Chain\"\n#Import \"Plain\"\n#Import \"Root\"\n"),
+			// C# extending another file's class.
+			("Lib.ks", "#Import \"Base\" { K }\nclass Mine extends K {\n#CSharp\npublic static object staticV(object @this) => (long)C;\n#EndCSharp\n}\n"),
+			("Base.ks", csharpBase),
+			// A script class extending a class with C# in another file.
+			("Derived.ks", "#Import \"Other\" { K }\nclass D extends K {\n}\n"),
+			("Other.ks", csharpBase),
+			// A chain through a third file: the C# reaches every level.
+			("Chain.ks", "#Import \"Middle\" { M }\nclass Top extends M {\n#CSharp\npublic static object staticV(object @this) => 1L;\n#EndCSharp\n}\n"),
+			("Middle.ks", "#Import \"Far\" { P }\nclass M extends P {\n}\n"),
+			("Far.ks", "class P {\n}\n"),
+			// No C# anywhere along the chain.
+			("Plain.ks", "#Import \"PlainBase\" { Q }\nclass R extends Q {\n}\n"),
+			("PlainBase.ks", "class Q {\n}\n"),
+			// A script class extending a class declared in C#.
+			("Root.ks", "#Import \"CsRoot\" { CsBase }\nclass S extends CsBase {\n}\n"),
+			("CsRoot.ks", "#CSharp\npublic class CsBase : Keysharp.Builtins.KeysharpObject {\n}\n#EndCSharp\n"));
+		Assert.Multiple(() =>
+		{
+			Assert.That(GetUnitIndex(plan, "Lib.ks"), Is.EqualTo(GetUnitIndex(plan, "Base.ks")));
+			Assert.That(GetUnitIndex(plan, "Derived.ks"), Is.EqualTo(GetUnitIndex(plan, "Other.ks")));
+			Assert.That(GetUnitIndex(plan, "Chain.ks"), Is.EqualTo(GetUnitIndex(plan, "Middle.ks")));
+			Assert.That(GetUnitIndex(plan, "Chain.ks"), Is.EqualTo(GetUnitIndex(plan, "Far.ks")));
+			Assert.That(GetUnitIndex(plan, "Root.ks"), Is.EqualTo(GetUnitIndex(plan, "CsRoot.ks")));
+			Assert.That(GetUnitIndex(plan, "Lib.ks"), Is.Not.EqualTo(GetUnitIndex(plan, "Derived.ks")));
+			if (output == ScriptCompilationOutput.InMemory)
+				Assert.That(GetUnitIndex(plan, "Plain.ks"), Is.Not.EqualTo(GetUnitIndex(plan, "PlainBase.ks")));
+			else
+			{
+				// A program's files without inline C# outside such a join are its own unit.
+				Assert.That(plan.ProgramUnit, Is.EqualTo(0));
+				Assert.That(GetUnitIndex(plan, "Plain.ks"), Is.EqualTo(0));
+				Assert.That(GetUnitIndex(plan, "PlainBase.ks"), Is.EqualTo(0));
+				Assert.That(GetUnitIndex(plan, "main.ks"), Is.EqualTo(0));
+				Assert.That(GetUnitIndex(plan, "Far.ks"), Is.Not.EqualTo(0));
+			}
+		});
 	}
 
 	[Test]
-	public void MainInlineCSharp()
+	public void ProgramOutputsGroupByInlineCSharp()
 	{
-		var plan = CreatePlan(
-			("main.ks", "#Import \"A\"\n#CSharp\npublic static int NativeValue = 1;\n#EndCSharp\n"),
-			("A.ks", "Value := 1\n"));
-		Assert.That(plan.Partition.Units.Length, Is.EqualTo(2));
-		Assert.That(plan.Groups[GetGroupIndex(plan, "main.ks")].MainMergeReasons, Does.Contain("InlineCSharp"));
-		Assert.That(plan.Groups[GetGroupIndex(plan, "A.ks")].MustMergeWithMain, Is.False);
+		var files = new[]
+		{
+			("main.ks", "#Import \"A\"\n#Import \"B\"\n#Import \"Inline\"\n"),
+			("A.ks", "#Import \"B\"\nValue := 1\n"),
+			("B.ks", "#Import \"A\"\nValue := 2\n"),
+			("Inline.ks", "#CSharp\npublic static int NativeValue = 1;\n#EndCSharp\n"),
+		};
+		var program = CreatePlan(ScriptCompilationOutput.Assembly, files);
+		Assert.That(program.Units, Has.Length.EqualTo(2));
+		Assert.That(program.Units[0].Select(group => Path.GetFileName(program.Groups[group].Path)), Is.EquivalentTo(new[] { "main.ks", "A.ks", "B.ks" }));
+		Assert.That(program.Units[1].Select(group => Path.GetFileName(program.Groups[group].Path)), Is.EqualTo(new[] { "Inline.ks" }));
+		var project = CreatePlan(ScriptCompilationOutput.CSharpProject, files);
+		Assert.That(project.Units, Has.Length.EqualTo(1));
+		Assert.That(project.Units[0], Has.Length.EqualTo(4));
 	}
 
-	private SourceUnitPlan CreatePlan(params (string File, string Source)[] files)
+	[Test]
+	public void ProgramOfInlineFilesOnlyHasAnEmptyUnit()
+	{
+		var plan = CreatePlan(ScriptCompilationOutput.Assembly,
+			("main.ks", "#Import \"A\"\n#CSharp\npublic static int NativeValue = 1;\n#EndCSharp\n"),
+			("A.ks", "#CSharp\npublic static int Other = 1;\n#EndCSharp\n"));
+		Assert.That(plan.Units, Has.Length.EqualTo(3));
+		Assert.That(plan.Units[0], Is.Empty);
+	}
+
+	private SourceUnitPlan CreatePlan(params (string File, string Source)[] files) => CreatePlan(ScriptCompilationOutput.InMemory, files);
+
+	private SourceUnitPlan CreatePlan(ScriptCompilationOutput output, params (string File, string Source)[] files)
 	{
 		var directory = Path.Combine(Path.GetTempPath(), "ks-unit-plan-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(directory);
@@ -89,7 +154,7 @@ public class SourceUnitPlanTests : TestRunner
 		{
 			foreach (var (file, source) in files)
 				File.WriteAllText(Path.Combine(directory, file), "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n" + source);
-			var result = new CompilerHelper().CreateCompilationUnitFromFile(Path.Combine(directory, "main.ks"), sourceIsFile: true);
+			var result = new CompilerHelper().CreateCompilationUnitFromFile(Path.Combine(directory, "main.ks"), output: output, sourceIsFile: true);
 			Assert.That(result.Errors.HasErrors, Is.False, string.Join(Environment.NewLine, result.Errors.Cast<CompilerError>().Select(error => error.ErrorText)));
 			Assert.That(result.UnitPlan, Is.Not.Null);
 			return result.UnitPlan;
@@ -98,5 +163,5 @@ public class SourceUnitPlanTests : TestRunner
 	}
 
 	private static int GetGroupIndex(SourceUnitPlan plan, string file) => plan.Groups.Single(group => Path.GetFileName(group.Path) == file).Index;
-	private static int GetUnitIndex(SourceUnitPlan plan, string file) => plan.Partition.GroupUnits[GetGroupIndex(plan, file)];
+	private static int GetUnitIndex(SourceUnitPlan plan, string file) => System.Array.FindIndex(plan.Units, unit => unit.Contains(GetGroupIndex(plan, file)));
 }

@@ -98,6 +98,20 @@ public class DaemonCompilationTests
 			var sealedRun = Run(launcher, directory, "1", false, "--errorstdout", sealedHost);
 			Assert.That(sealedRun.Output.Trim(), Is.EqualTo("sealed-ok"), sealedRun.Error);
 
+			// S0/selfbind compiled by the daemon: copies of one template, each file bound as its own unit.
+			const string step = "#Import \"next\\Step.ahk\" {Get as GetNext}\nGet(n) {\n  return n > 4 ? \"...\" : \"LETTER>\" GetNext(n + 1)\n}\n";
+			_ = Directory.CreateDirectory(Path.Combine(directory, "a", "next", "next"));
+			File.WriteAllText(Path.Combine(directory, "a", "Step.ahk"), step.Replace("LETTER", "D"));
+			File.WriteAllText(Path.Combine(directory, "a", "next", "Step.ahk"), step.Replace("LETTER", "E"));
+			File.WriteAllText(Path.Combine(directory, "a", "next", "next", "Step.ahk"), "Get(n) {\n  return \"F\"\n}\n");
+			File.WriteAllText(Path.Combine(directory, "chain.ahk"), Directives + "#Import \"a/Step.ahk\" {Get}\nFileAppend(\"chain=\" Get(0), '*')\n");
+			File.WriteAllText(Path.Combine(directory, "chain-import.ahk"), Directives + "FileAppend(\"chain=\" Module.Import(\"a/Step.ahk\").Get(0), '*')\n");
+			foreach (var chain in new[] { "chain.ahk", "chain-import.ahk" })
+			{
+				var chainRun = Run(launcher, directory, "1", false, "--errorstdout", Path.Combine(directory, chain));
+				Assert.That(chainRun.Output.Trim(), Is.EqualTo("chain=D>E>F"), chain + ": " + chainRun.Error);
+			}
+
 			void CheckParent(string enabled, bool expectLocal)
 			{
 				var result = Run(launcher, directory, enabled, expectLocal, "--errorstdout", "--assembly", assembly);
@@ -240,7 +254,8 @@ public class DaemonCompilationTests
 			void CompiledEverything(string error)
 			{
 				var report = Reuse(error);
-				Assert.That(report.Instances.Any(instance => !instance.IsEntryInstance), Is.True, error);
+				// A program's files without inline C# are its one unit (D18).
+				Assert.That(report.Instances, Is.Not.Empty, error);
 				Assert.That(report.Instances.All(instance => instance.Lowered), Is.True, error);
 				Assert.That(report.Images.Select(image => (image.CodeId, image.Status, image.Origin)),
 					Is.EqualTo(report.Instances.Select(instance => (instance.CodeId, "emit", "emitted"))), error);

@@ -392,7 +392,6 @@ namespace Keysharp.Runtime
 
 		public Type ProgramType;
 		public ScriptUnits Units { get; }
-		public string ProgramNamespace = Keywords.MainNamespaceName;
 		internal HotstringManager HotstringManager => hotstringManager ?? (hotstringManager = new (this));
 		public Threads Threads => threads.Value;
 		public Variables Vars { get; private set; }
@@ -657,7 +656,6 @@ namespace Keysharp.Runtime
 			ManagedMainThreadID = Environment.CurrentManagedThreadId;
 
 			ProgramType = programType;
-			ProgramNamespace = ProgramType.Namespace;
 			// The application startup handoff rides inside the compiled graph, so it is available here — before the
 			// hook thread, tray chrome, main window or any dialog exists — in every execution mode (interpreted,
 			// .cks, exe). Null for a non-script Script (compile context, tests, embedding hosts).
@@ -1881,7 +1879,7 @@ namespace Keysharp.Runtime
 		internal Type GetNativeType(Any obj)
 		{
 			for (; obj != null; obj = obj._base)
-				if (!string.Equals(obj.type.Namespace, ProgramNamespace, StringComparison.OrdinalIgnoreCase))
+				if (!Keywords.IsProgramNamespace(obj.type.Namespace))
 					return NativeKind(obj.type);
 
 			return typeof(Any);

@@ -119,6 +119,16 @@ namespace Keysharp.Internals.Os
 
 		internal string Write() => JsonSerializer.Serialize(this);
 
+		/// <summary>The manifest a compiled program carries, which names each asset only by where it is deployed beside the
+		/// program: no path of the machine that built it (D12).</summary>
+		internal string WriteDeployed()
+		{
+			var copy = Read(Write());
+			foreach (var asset in copy.Packages.SelectMany(package => package.Managed.Concat(package.Resources).Concat(package.Native)))
+				asset.Source = null;
+			return copy.Write();
+		}
+
 		internal static PackageManifest FromAssembly(Assembly asm)
 		{
 			if (asm == null)

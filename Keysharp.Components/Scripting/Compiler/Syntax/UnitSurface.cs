@@ -108,7 +108,7 @@ namespace Keysharp.Compilation.Syntax
 		/// <summary>The names the unit mentions, in its own spelling. Lowering looks up no other name.</summary>
 		public ImmutableArray<string> Vocabulary { get; init; } = [];
 		// Lowering reads none of the rest, which is what emission compiles against.
-		/// <summary>The interface ids of the compiled units the unit's classes inherit from, with their dependencies'.</summary>
+		/// <summary>The image hashes of the compiled units the unit's classes inherit from, with their dependencies'.</summary>
 		public ImmutableArray<string> CompiledBases { get; init; } = [];
 		/// <summary>The package and framework references of the unit's inline C# by their content, or null without any.</summary>
 		public string References { get; init; }

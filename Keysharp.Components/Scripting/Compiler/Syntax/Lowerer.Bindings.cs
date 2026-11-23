@@ -293,7 +293,6 @@ namespace Keysharp.Compilation.Syntax
 					return BuiltinBindingTarget(ahk);
 				if (own != null) return own;
 				if (!create || !_bindingsSealed || _bindingsComplete) return null;
-				TrackSourceCreatedStorage(module.Group);
 				var field = new MemberBinding(ModuleOwner(module), NameMangler.Global(name), ModuleBindingKind.Field, ExportK.Variable, name, Module: module);
 				module.OwnBindings[name] = field;
 				module.ExportNames.Add(name);

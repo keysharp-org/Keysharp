@@ -268,7 +268,8 @@ public class ScriptingComponentTests : TestRunner
 
 			foreach (var code in new[] { result.GeneratedCode, result.CompiledCode })
 			{
-				Assert.That(code, Does.Contain("extern alias KSDep0;").And.Contain("KSDep0::"));
+				// A unit names another unit's module class through the namespace of the slot it binds.
+				Assert.That(code, Does.Match(@"using __KSM0 = (global::)?N\d{20}00001\.Program\.__KSFile_0;"));
 				foreach (var unit in System.Text.RegularExpressions.Regex.Split(code, header).Where(unit => !string.IsNullOrWhiteSpace(unit)))
 				{
 					var errors = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(unit).GetDiagnostics()
@@ -727,7 +728,7 @@ public class ScriptingComponentTests : TestRunner
 	private static SourceDllLoad EntryDllLoad(CompiledUnitGraph graph, Type program)
 	{
 		var units = CompiledUnitLoader.ForProgram(program);
-		return units.GetDllLoad(units.GetSiteBase(program) + graph.EntryInstance.Source.DllLoads.Single().Site);
+		return units.GetDllLoad(units.GetSiteBase(program) + graph.EntryInstance.Source.DllLoads.Single().Site).Load;
 	}
 
 	[Test]
@@ -754,11 +755,11 @@ public class ScriptingComponentTests : TestRunner
 			var nextPath = Path.Combine(Path.GetTempPath(), "unit-next-missing.dll");
 			var first = Compile(firstPath).CompiledGraph;
 			var firstAssembly = CompiledUnitLoader.Load(first, isCompiled: false);
-			var firstProgram = firstAssembly.GetType(first.EntryUnit.Descriptor.ProgramTypeName);
+			var firstProgram = CompiledUnitLoader.EntryProgram(firstAssembly);
 			var firstSnapshot = EntryDllLoad(first, firstProgram);
 			var next = Compile(nextPath).CompiledGraph;
 			var nextAssembly = CompiledUnitLoader.Load(next, isCompiled: false);
-			var nextProgram = nextAssembly.GetType(next.EntryUnit.Descriptor.ProgramTypeName);
+			var nextProgram = CompiledUnitLoader.EntryProgram(nextAssembly);
 			var nextSnapshot = EntryDllLoad(next, nextProgram);
 			Assert.That(next.EntryUnit.CodeImage, Is.EqualTo(first.EntryUnit.CodeImage));
 			Assert.That(next.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.EntryUnit.Descriptor.CodeId));
@@ -789,7 +790,7 @@ public class ScriptingComponentTests : TestRunner
 			Assert.That(result.Success, Is.True, result.ErrorText);
 			var graph = result.CompiledGraph;
 			var direct = CompiledUnitLoader.Load(graph, isCompiled: false);
-			var directProgram = direct.GetType(graph.EntryUnit.Descriptor.ProgramTypeName);
+			var directProgram = CompiledUnitLoader.EntryProgram(direct);
 			Assert.That(EntryDllLoad(graph, directProgram).Path, Is.EqualTo("alpha"));
 			InvokeCompiledScript(() =>
 			{
@@ -799,12 +800,19 @@ public class ScriptingComponentTests : TestRunner
 				Assert.That(A_ScriptFullPath, Is.EqualTo("*"));
 			});
 
-			File.WriteAllBytes(artifactPath, result.AssemblyBytes);
+			var compiled = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#DllLoad \"*i %A_ScriptName%\"\nx := 1\n",
+				CompilationName = "alpha",
+				Output = ScriptCompilationOutput.Assembly,
+			});
+			Assert.That(compiled.Success, Is.True, compiled.ErrorText);
+			File.WriteAllBytes(artifactPath, compiled.AssemblyBytes);
 			var artifact = Assembly.Load(File.ReadAllBytes(artifactPath));
 			ScriptExecutionState.SourcePath = artifactPath;
-			var persisted = CompiledUnitLoader.Load(graph, artifact, isCompiled: false);
-			var persistedProgram = persisted.GetType(graph.EntryUnit.Descriptor.ProgramTypeName);
-			Assert.That(EntryDllLoad(graph, persistedProgram).Path, Is.EqualTo("beta.cks"));
+			var persisted = CompiledUnitLoader.LoadCompiled(artifact, isCompiled: false);
+			var persistedProgram = CompiledUnitLoader.EntryProgram(persisted);
+			Assert.That(EntryDllLoad(compiled.CompiledGraph, persistedProgram).Path, Is.EqualTo("beta.cks"));
 			InvokeCompiledScript(() =>
 			{
 				_ = new Script(persistedProgram);
@@ -845,12 +853,13 @@ public class ScriptingComponentTests : TestRunner
 				return result;
 			}
 
-			// An embedded file is the application's, so changing it changes the artifact but not the unit's code.
+			// An embedded file is the application's, which its program's own unit carries (D18), so changing it changes that
+			// unit and its assembly; the graph's source metadata stays out of the code.
 			var first = Compile("first payload");
 			var next = Compile("other payload");
-			Assert.That(next.CompiledGraph.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.CompiledGraph.EntryUnit.Descriptor.CodeId));
-			Assert.That(next.CompiledGraph.EntryUnit.CodeImage, Is.EqualTo(first.CompiledGraph.EntryUnit.CodeImage));
+			Assert.That(next.CompiledGraph.EntryUnit.Descriptor.CodeId, Is.Not.EqualTo(first.CompiledGraph.EntryUnit.Descriptor.CodeId));
 			Assert.That(next.AssemblyBytes, Is.Not.EqualTo(first.AssemblyBytes));
+			Assert.That(Compile("first payload").AssemblyBytes, Is.EqualTo(first.AssemblyBytes), "the same input gives the same bytes");
 			string Asset(IScriptCompilationResult result)
 			{
 				var artifact = Assembly.Load(result.AssemblyBytes);
@@ -949,7 +958,8 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(executable, "previous");
 			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile:exe", script]);
 			Assert.That(ExitCode, Is.Not.Zero);
-			Assert.That(StdOut + StdErr, Does.Contain("are both deployed to Semver.dll"));
+			// A program named like an assembly it references is refused before anything is deployed (D24).
+			Assert.That(StdOut + StdErr, Does.Contain("#App Name 'Semver' is the name of an assembly the program references"));
 			Assert.That(File.ReadAllText(executable), Is.EqualTo("previous"));
 			Assert.That(Directory.GetDirectories(root), Is.Empty, "the build folder must be removed");
 

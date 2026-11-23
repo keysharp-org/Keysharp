@@ -24,6 +24,8 @@ namespace Keysharp.Compilation.Syntax
 			// The files the artifact's own code installs, which the artifact embedded, and its pinned package manifest.
 			public IReadOnlyDictionary<string, byte[]> Files;
 			public Keysharp.Internals.Os.PackageManifest Packages;
+			// The running program a run-time import is compiled into, whose own unit keeps the name its file has.
+			public bool IsRunning;
 		}
 
 		/// <summary>An imported artifact's package manifest, which joins the application's packages, and where it was read.</summary>
@@ -43,11 +45,14 @@ namespace Keysharp.Compilation.Syntax
 			public SourceMetadata Source;
 			public UnitInstance Instance => Artifact.Graph.Instances[Index];
 			public CompiledUnit Unit => Artifact.Graph.GetUnit(Instance.CodeId);
+			private string imageHash;
+			/// <summary>What the image's content is, by which a class compiled against it keys that base: no claim of the file's.</summary>
+			public string ImageHash => imageHash ??= Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Unit.CodeImage));
 			public IReadOnlyDictionary<string, byte[]> Assets => Instance.AssetScope < 0 ? Artifact.Files : Artifact.Graph.AssetScopes[Instance.AssetScope];
 		}
 
 		private const string CompiledArtifactExtension = ".cks";
-		private const string ProgramTypePrefix = Keywords.MainNamespaceName + ".Program+";
+		private const string ProgramTypePrefix = "Program+";
 
 		private readonly Dictionary<string, SealedArtifact> _sealedArtifacts = new(SourcePathComparer);
 		private readonly List<ModuleInfo> _sealedModules = [];
@@ -82,6 +87,12 @@ namespace Keysharp.Compilation.Syntax
 						name.StartsWith(AppManifest.FileResourcePrefix, StringComparison.Ordinal) || name == Keysharp.Internals.Os.PackageManifest.ResourceName)
 					?? throw new System.IO.InvalidDataException("the file is not a compiled Keysharp artifact.");
 				var graph = CompiledUnitFormat.Unpack(payload.Payload);
+				// A transpiled project's output carries no module names to bind against.
+				if (graph.Units.Any(unit => unit.Descriptor.Modules.Any(module => module.Names.IsDefault)))
+					throw new System.IO.InvalidDataException("the file is not a compiled Keysharp artifact.");
+				// The program's own unit is the file, which the importer carries without what its resources hold.
+				graph = graph with { Units = [.. graph.Units.Select(unit => unit.IsCarrier ? unit with
+					{ CodeImage = payload.Unit.CodeImage, GapOffset = payload.Unit.GapOffset, GapLength = payload.Unit.GapLength } : unit)] };
 				artifact.Graph = graph;
 				artifact.Files = payload.Resources.Where(resource => resource.Key != Keysharp.Internals.Os.PackageManifest.ResourceName)
 					.ToDictionary(StringComparer.Ordinal);
@@ -334,7 +345,7 @@ namespace Keysharp.Compilation.Syntax
 		/// </summary>
 		private void LoadHost(CompiledUnitGraph graph, GraphModuleReference ahk)
 		{
-			var artifact = new SealedArtifact { Path = MainScriptPath ?? "*", Graph = graph, Files = graph.Application.Resources };
+			var artifact = new SealedArtifact { Path = MainScriptPath ?? "*", Graph = graph, Files = graph.Application.Resources, IsRunning = true };
 			if (graph.Application.Resources.TryGetValue(Keysharp.Internals.Os.PackageManifest.ResourceName, out var packages))
 				artifact.Packages = Keysharp.Internals.Os.PackageManifest.Read(System.Text.Encoding.UTF8.GetString(packages))
 					?? throw new System.IO.InvalidDataException("The running script's package manifest is invalid.");

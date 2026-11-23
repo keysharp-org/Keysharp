@@ -192,7 +192,7 @@ public class AppManifestTests : TestRunner
 				Resources = resources.ToDictionary(resource => resource.Name, resource => resource.Bytes, StringComparer.Ordinal),
 			},
 		};
-		return CompiledUnitLoader.Load(graph, isCompiled: false).GetType(graph.EntryUnit.Descriptor.ProgramTypeName, throwOnError: true);
+		return CompiledUnitLoader.EntryProgram(CompiledUnitLoader.Load(graph, isCompiled: false));
 	}
 
 	private static byte[] MinimalIcon() =>

@@ -989,13 +989,19 @@ namespace Keysharp.Compilation.Syntax
 			foreach (var child in ScopeChildren(node)) CollectAssigned(child, acc, seen);
 		}
 
-		/// <summary>A top-level module class in its own declaration of the program's namespace, with each alias it names
-		/// module classes through bound to <paramref name="targets"/> in alias order. No other using directive is needed:
-		/// generated code qualifies framework names in full from global:: (see Access).</summary>
-		internal static NamespaceDeclarationSyntax ScopeNamespace(ClassDeclarationSyntax type, IEnumerable<NameSyntax> targets) =>
-			SyntaxFactory.NamespaceDeclaration(SyntaxFactory.QualifiedName(Id("Keysharp"), Id("CompiledMain")))
-				.WithUsings(SyntaxFactory.List(targets.Select((target, index) => SyntaxFactory.UsingDirective(SyntaxFactory.NameEquals(ScopeAlias(index)), target))))
+		/// <summary>A top-level module class in its own declaration of its unit's namespace <paramref name="unitNamespace"/>, with
+		/// its holder bound to <see cref="HolderAlias"/> and each alias it names module classes through bound to
+		/// <paramref name="targets"/> in alias order. No other using directive is needed: generated code qualifies framework
+		/// names in full from global:: (see Access).</summary>
+		internal static NamespaceDeclarationSyntax ScopeNamespace(string unitNamespace, ClassDeclarationSyntax type, IEnumerable<NameSyntax> targets) =>
+			SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(unitNamespace))
+				.WithUsings(SyntaxFactory.List([HolderUsing(unitNamespace),
+					.. targets.Select((target, index) => SyntaxFactory.UsingDirective(SyntaxFactory.NameEquals(ScopeAlias(index)), target))]))
 				.AddMembers(SyntaxFactory.ClassDeclaration("Program").AddModifiers(PartialTok).AddMembers(type));
+
+		/// <summary>The using directive that binds <see cref="HolderAlias"/> to the holder of <paramref name="unitNamespace"/>.</summary>
+		internal static UsingDirectiveSyntax HolderUsing(string unitNamespace) => SyntaxFactory.UsingDirective(SyntaxFactory.NameEquals(HolderAlias),
+			SyntaxFactory.ParseName("global::" + unitNamespace + ".Program"));
 
 		/// <summary>The operator manifest field a unit's holder declares over the declarations of its module classes
 		/// <paramref name="scopes"/>.</summary>
@@ -1004,7 +1010,7 @@ namespace Keysharp.Compilation.Syntax
 				SyntaxFactory.VariableDeclaration(Ty("Keysharp.Runtime.OperatorManifest")).AddVariables(
 					SyntaxFactory.VariableDeclarator(NameMangler.OperatorManifestField).WithInitializer(
 						SyntaxFactory.EqualsValueClause(Inv(Access("Keysharp.Runtime.OperatorManifest.Join"),
-							[.. scopes.Select(scope => Access($"Keysharp.CompiledMain.Program.{scope}.{NameMangler.ScopeOperatorsClass}.{NameMangler.ScopeOperatorsField}"))])))))
+							[.. scopes.Select(scope => Access($"Program.{scope}.{NameMangler.ScopeOperatorsClass}.{NameMangler.ScopeOperatorsField}"))])))))
 				.AddModifiers(PrivateTok, StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword));
 
 		// An explicit type initializer drops beforefieldinit, which would let the runtime initialize the fields as early as
@@ -1070,11 +1076,16 @@ namespace Keysharp.Compilation.Syntax
 			return n;
 		}
 
-		// The one place a module class is named: a scope's code names one through its alias, so it holds no program-wide name.
+		// The one place a module class is named: a scope's code names one through its alias, and its unit's holder through
+		// HolderAlias, so it holds no program-wide name and no namespace.
 		protected static string Rooted(string dotted) =>
-			dotted.StartsWith("Program.", StringComparison.Ordinal) ? ModuleAlias(dotted) ?? Keywords.MainNamespaceName + "." + dotted
-			: dotted.StartsWith("MainScript.", StringComparison.Ordinal) ? Keywords.MainNamespaceName + ".Program." + dotted
+			dotted.StartsWith("Program.", StringComparison.Ordinal) ? ModuleAlias(dotted) ?? HolderAlias + dotted["Program".Length..]
+			: dotted.StartsWith("MainScript.", StringComparison.Ordinal) ? HolderAlias + "." + dotted
 			: dotted;
+
+		/// <summary>What a unit's code calls its holder, the type <c>Program</c> of the unit's namespace, which each scope's
+		/// namespace declaration binds.</summary>
+		internal const string HolderAlias = "__KSP";
 
 		protected static readonly IdentifierNameSyntax GlobalAlias = SyntaxFactory.IdentifierName(SyntaxFactory.Token(SyntaxKind.GlobalKeyword));
 

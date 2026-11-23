@@ -72,7 +72,7 @@ public class CompiledArtifactReaderTests
 	public void DuplicateResources()
 	{
 		// Compilers refuse duplicate names, so emit a same-length sibling and rename it in the string heap.
-		const string sibling = "Keysharp.CompiledUniX";
+		const string sibling = "Keysharp.CompiledPrograX";
 		var image = Emit("ArtifactReaderDuplicate", [(Name, payload), (sibling, Bytes(8, 20))]);
 		var at = SingleIndex(image, Encoding.UTF8.GetBytes(sibling + "\0"));
 		Encoding.UTF8.GetBytes(Name).CopyTo(image, at);
@@ -555,8 +555,12 @@ public class CompiledArtifactReaderWrapperTests : TestRunner
 		Assert.That(result.Success, Is.True, result.ErrorText);
 		var resources = result.CompiledGraph.Application.Resources;
 		var bytes = result.AssemblyBytes;
+		// The program's own unit is the file that carries the graph, under the program's name, so the graph holds no image of it.
+		bool IsProgram(CompiledUnit unit) => UnitLinker.WriteName(unit.CodeImage, identity).AsSpan().SequenceEqual(bytes);
+		Assert.That(result.CompiledGraph.Units.Count(IsProgram), Is.EqualTo(1));
 		var expected = CompiledUnitFormat.Pack(result.CompiledGraph with
 		{
+			Units = [.. result.CompiledGraph.Units.Select(unit => IsProgram(unit) ? new CompiledUnit { Descriptor = unit.Descriptor } : unit)],
 			Application = result.CompiledGraph.Application with { Resources = new Dictionary<string, byte[]>(StringComparer.Ordinal) },
 		});
 		Assert.That(result.CompiledGraph.Application.Resources, Is.SameAs(resources));
@@ -571,7 +575,7 @@ public class CompiledArtifactReaderWrapperTests : TestRunner
 		{
 			var read = CompiledArtifactReader.Read(path, int.MaxValue, int.MaxValue);
 			Assert.That(read.Payload, Is.EqualTo(expected).AsCollection);
-			foreach (var unit in CompiledUnitFormat.Unpack(read.Payload).Units)
+			foreach (var unit in CompiledUnitFormat.Unpack(read.Payload).Units.Where(unit => !unit.IsCarrier))
 				Assert.That(unit.CodeImage, Is.EqualTo(result.CompiledGraph.GetUnit(unit.Descriptor.CodeId).CodeImage));
 			Assert.That(read.FileHash, Is.EqualTo(Convert.ToHexString(SHA256.HashData(bytes))));
 			CompiledArtifactReaderTests.AssertNeverLoaded(identity, []);

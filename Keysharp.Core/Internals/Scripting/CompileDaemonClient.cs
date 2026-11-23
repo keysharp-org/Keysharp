@@ -85,7 +85,7 @@ internal static class CompileDaemonClient
 					// An import's graph is canonical: it describes the application to the next import.
 					var imported = request.Import != null ? CompiledUnitFormat.Read(client) : null;
 					var graph = imported == null && request.Output == ScriptCompilationOutput.InMemory
-						? CompiledUnitLoader.Snapshot.Read(client, fromDaemon: true) : null;
+						? CompiledUnitLoader.Snapshot.Read(client) : null;
 					var artifact = request.Output == ScriptCompilationOutput.InMemory ? null : CompileDaemonProtocol.ReadArtifact(reader);
 					var warnings = reader.ReadString();
 					var reuse = reader.ReadString();

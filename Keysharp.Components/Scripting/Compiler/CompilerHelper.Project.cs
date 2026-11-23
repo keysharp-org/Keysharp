@@ -97,7 +97,13 @@ public partial class CompilerHelper
 			""").WithAttributeLists(ApplicationAttributeLists(compilation));
 		files.AddText("Keysharp/Bootstrap.cs", CodeHeader + bootstrap.NormalizeWhitespace("\t", Environment.NewLine).ToFullString() + Environment.NewLine);
 		using var metadata = new MemoryStream();
-		CompiledUnitFormat.WriteProgram(metadata, graph);
+		// The project's assembly is the program's one unit, which carries no other.
+		CompiledUnitFormat.Write(metadata, graph with
+		{
+			Units = [.. graph.Units.Select(unit => new CompiledUnit { Descriptor = unit.Descriptor })],
+			Application = graph.Application with { Resources = new Dictionary<string, byte[]>(StringComparer.Ordinal) },
+			AssetScopes = [],
+		}, interfaces: false);
 		files.Add(ProjectMetadataPath, metadata.ToArray());
 	}
 
@@ -212,7 +218,7 @@ public partial class CompilerHelper
 			Deploy(Escape(path), target);
 
 		var embedded = new XElement("ItemGroup",
-			new XElement("EmbeddedResource", new XAttribute("Include", ProjectMetadataPath), new XAttribute("LogicalName", CompiledUnitFormat.ProgramResourceName)),
+			new XElement("EmbeddedResource", new XAttribute("Include", ProjectMetadataPath), new XAttribute("LogicalName", CompiledUnitFormat.ResourceName)),
 			resources.Select(resource => new XElement("EmbeddedResource", new XAttribute("Include", Escape(resource.Path)),
 				new XAttribute("LogicalName", Escape(resource.Name)), new XAttribute("WithCulture", "false"))));
 

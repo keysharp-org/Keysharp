@@ -2,7 +2,8 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Keysharp.Compilation
 {
-	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit, IReadOnlyList<string> Symbols);
+	/// <summary>A module's inline C#, with the symbols it defines and the name of its file, which [CallerFilePath] gives (D12).</summary>
+	internal sealed record InlineCSharpSource(string Module, CompilationUnitSyntax Unit, IReadOnlyList<string> Symbols, string FileName);
 
 	/// <summary>What a project export needs beside a lowered unit's tree: its inline C# as it is compiled with the unit and
 	/// the source file of each tree, and each scope's unit-local class name and source file in the order of the tree's
@@ -48,6 +49,10 @@ namespace Keysharp.Compilation
 		/// <summary>The top-level module class each warning of <see cref="SourceMetadata"/> was found in, or null.</summary>
 		internal IReadOnlyList<string> WarningScopes { get; set; }
 		internal Syntax.SourceUnitPlan UnitPlan { get; set; }
+		/// <summary>Each file's inputs to lowering, which stubs of other units are made from.</summary>
+		internal IReadOnlyList<Syntax.LoweringInput> LoweringInputs { get; set; }
+		/// <summary>The assembly of a .cks, .dll or executable: its program's own unit, with the others inside it.</summary>
+		internal byte[] ProgramImage { get; set; }
 		/// <summary>The unit reuse report, when the request asked for one and compilation succeeded.</summary>
 		internal UnitReuseReport UnitReuseReport { get; set; }
 		internal IReadOnlyList<Microsoft.CodeAnalysis.MetadataReference> ReferenceSnapshot { get; set; }

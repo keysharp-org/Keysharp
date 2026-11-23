@@ -78,7 +78,8 @@ namespace Keysharp.Compilation.Syntax
 					_scopeAliases.Add(name, [.. scope.Aliases.Select(alias => unit.Input.Tops[alias].CodeName)]);
 				}
 			_loweredInline = inline;
-			LoweringInputs = [.. linked.Select(unit => new LoweringInput(unit.Input.Own[0].Group.Path ?? _scriptPath, unit.Input.Streams, unit.Input.Surface, unit.Code))];
+			LoweringInputs = [.. linked.Select(unit => new LoweringInput(unit.Input.Own[0].Group.Path ?? _scriptPath, unit.Input.Streams, unit.Input.Surface, unit.Code,
+				unit.Input.Own[0].Group.Root.CodeName, [.. unit.Input.Tops.Select(top => top.CodeName)]))];
 			return classes;
 		}
 
@@ -186,12 +187,9 @@ namespace Keysharp.Compilation.Syntax
 				_requiredProviders.UnionWith(code.Providers);
 				_moduleProviders[name] = code.Providers;
 			}
+			// The folder a load searches is the one of the file it is written in, which the runtime has from the site (D12).
 			foreach (var load in code.DllLoads)
-			{
-				var lineFile = FrontNode(unit, load.Site).File ?? _scriptPath;
-				var directory = lineFile == null ? null : System.IO.Path.GetDirectoryName(lineFile);
-				_sourceDllLoads.Add(new SourceDllLoad { Path = load.Path, IgnoreMissing = load.IgnoreMissing, Directory = directory, Site = SiteNumber(unit, load.Site) });
-			}
+				_sourceDllLoads.Add(new SourceDllLoad { Path = load.Path, IgnoreMissing = load.IgnoreMissing, Site = SiteNumber(unit, load.Site) });
 			foreach (var entry in code.Operators)
 				_operatorClasses.Add(((ClassDecl)FrontNode(unit, entry.Class), name, entry.Declaration, entry.Declares));
 		}
@@ -211,7 +209,7 @@ namespace Keysharp.Compilation.Syntax
 					&& type.Parent is ClassDeclarationSyntax { Identifier.ValueText: "Program", Parent: NamespaceDeclarationSyntax }).ToArray();
 				tree = tree.ReplaceNodes(named, (original, rewritten) => rewritten.WithIdentifier(
 					SyntaxFactory.Identifier(names[original.Identifier.ValueText]).WithTriviaFrom(original.Identifier)));
-				sources.Add(new InlineCSharpSource(codeName, tree, code.Inline.Symbols));
+				sources.Add(new InlineCSharpSource(codeName, tree, code.Inline.Symbols, ModuleFileName(module)));
 			}
 			InlineSources = sources;
 		}

@@ -128,7 +128,8 @@ public class ParserTests : TestRunner
 		Assert.That(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error), Is.Empty);
 		var hiding = diagnostics.Where(d => d.Id == "CS0108").ToArray();
 		Assert.That(hiding, Has.Length.EqualTo(1));
-		Assert.That(hiding[0].Location.SourceTree?.FilePath, Does.Contain(".inline."));
+		// Inline C# is compiled at its module's file name, which source text has none of (D12).
+		Assert.That(hiding[0].Location.SourceTree?.FilePath, Is.EqualTo("*"));
 	}
 
 	// Every diagnostic Roslyn reports while compiling the script's units, which must compile.
@@ -729,8 +730,8 @@ public class ParserTests : TestRunner
 		var bytes = output == ScriptCompilationOutput.InMemory ? graph.EntryUnit.CodeImage : result.AssemblyBytes;
 		var artifact = output == ScriptCompilationOutput.InMemory ? null : Assembly.Load(bytes);
 		ScriptExecutionState.SourcePath = main;
-		var assembly = CompiledUnitLoader.Load(graph, artifact,
-			isCompiled: output == ScriptCompilationOutput.Executable);
+		var assembly = artifact == null ? CompiledUnitLoader.Load(graph, isCompiled: output == ScriptCompilationOutput.Executable)
+			: CompiledUnitLoader.LoadCompiled(artifact, isCompiled: output == ScriptCompilationOutput.Executable);
 		return (bytes, assembly, graph.EntryInstance.Source.Files.Select(file => file.Name).ToArray(), graph);
 	}
 
@@ -759,7 +760,7 @@ public class ParserTests : TestRunner
 			foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
 				Assert.That(bytes.AsSpan().IndexOf(encoding.GetBytes(root)), Is.EqualTo(-1), encoding.EncodingName);
 
-			var program = compiled.GetType(MainNamespaceName + ".Program");
+			var program = CompiledUnitLoader.EntryProgram(compiled);
 			s.Dispose();
 			s = null;
 			_ = new Script(program);
@@ -822,8 +823,8 @@ public class ParserTests : TestRunner
 			File.WriteAllBytes(artifact, result.AssemblyBytes);
 			var artifactAssembly = Assembly.Load(result.AssemblyBytes);
 			ScriptExecutionState.SourcePath = artifact;
-			var assembly = CompiledUnitLoader.Load(result.CompiledGraph, artifactAssembly, isCompiled: false);
-			var program = assembly.GetType(MainNamespaceName + ".Program");
+			var assembly = CompiledUnitLoader.LoadCompiled(artifactAssembly, isCompiled: false);
+			var program = CompiledUnitLoader.EntryProgram(assembly);
 			s.Dispose();
 			s = null;
 			_ = new Script(program);

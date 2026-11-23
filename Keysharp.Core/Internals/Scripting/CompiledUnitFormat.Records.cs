@@ -123,13 +123,10 @@ public static partial class CompiledUnitFormat
 		writer.Write(descriptor.FormatVersion);
 		WriteText(writer, descriptor.CreatorVersion);
 		WriteText(writer, descriptor.CodeId);
-		WriteText(writer, descriptor.CodeImageHash);
-		WriteText(writer, descriptor.InterfaceId);
-		WriteText(writer, descriptor.NameId);
 		WriteText(writer, descriptor.ProgramTypeName);
 		WriteImmutable(writer, descriptor.Modules, WriteModule);
 		writer.Write(descriptor.SourceSiteCount);
-		WriteList(writer, descriptor.Dependencies, WriteDependency);
+		writer.Write(descriptor.SlotCount);
 		WriteList(writer, descriptor.Capabilities, WriteText);
 		writer.Write(descriptor.IsPersistent);
 		writer.Write(descriptor.HasOperators);
@@ -142,13 +139,10 @@ public static partial class CompiledUnitFormat
 		FormatVersion = reader.ReadInt32(),
 		CreatorVersion = ReadText(reader),
 		CodeId = ReadText(reader),
-		CodeImageHash = ReadText(reader),
-		InterfaceId = ReadText(reader),
-		NameId = ReadText(reader),
 		ProgramTypeName = ReadText(reader),
 		Modules = ReadImmutable(reader, ReadModule),
 		SourceSiteCount = reader.ReadInt32(),
-		Dependencies = ReadList(reader, ReadDependency),
+		SlotCount = reader.ReadInt32(),
 		Capabilities = ReadList(reader, ReadText),
 		IsPersistent = reader.ReadBoolean(),
 		HasOperators = reader.ReadBoolean(),
@@ -206,18 +200,6 @@ public static partial class CompiledUnitFormat
 
 	private static CompiledModuleAddress ReadAddress(BinaryReader reader) =>
 		!reader.ReadBoolean() ? null : new(reader.ReadInt32(), reader.ReadInt32(), ReadText(reader));
-
-	private static void WriteDependency(BinaryWriter writer, UnitDependency dependency)
-	{
-		if (!Present(writer, dependency)) return;
-		writer.Write(dependency.Slot);
-		WriteText(writer, dependency.InterfaceId);
-		WriteText(writer, dependency.NameId);
-		WriteList(writer, dependency.Slots, WriteInt);
-	}
-
-	private static UnitDependency ReadDependency(BinaryReader reader) =>
-		!reader.ReadBoolean() ? null : new(reader.ReadInt32(), ReadText(reader), ReadText(reader), ReadList(reader, ReadInt));
 
 	private static void WriteName(BinaryWriter writer, CompiledModuleName name)
 	{
@@ -533,7 +515,6 @@ public static partial class CompiledUnitFormat
 		if (!Present(writer, load)) return;
 		WriteText(writer, load.Path);
 		writer.Write(load.IgnoreMissing);
-		WriteText(writer, load.Directory);
 		writer.Write(load.Site);
 	}
 
@@ -541,7 +522,6 @@ public static partial class CompiledUnitFormat
 	{
 		Path = ReadText(reader),
 		IgnoreMissing = reader.ReadBoolean(),
-		Directory = ReadText(reader),
 		Site = reader.ReadInt32(),
 	};
 }

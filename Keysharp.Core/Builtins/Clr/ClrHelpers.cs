@@ -235,7 +235,7 @@ namespace Keysharp.Builtins
 		}
 
 		private static bool IsUnitAssembly(Assembly assembly) =>
-			CompiledUnitIdentity.IsUnitName(assembly.GetName().Name);
+			UnitNames.IsUnitName(assembly.GetName().Name);
 
 		private static Assembly[] ResolutionAssemblies(IEnumerable<Assembly> preferred)
 		{
@@ -296,7 +296,7 @@ namespace Keysharp.Builtins
 				var matches = preferred.Where(assembly => string.Equals(assembly.FullName, name.FullName, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
 				if (matches.Length == 1 || matches.Length > 1 && preferOwner && matches[0] == preferred[0]) return matches[0];
 				if (matches.Length > 1) { ambiguous = true; return null; }
-				if (CompiledUnitIdentity.IsUnitName(name.Name))
+				if (UnitNames.IsUnitName(name.Name))
 				{
 					if (preferred.Length == 0) return null;
 					return AssemblyLoadContext.GetLoadContext(preferred[0]).LoadFromAssemblyName(name);
@@ -397,8 +397,12 @@ namespace Keysharp.Builtins
 						PendingAssemblies.Enqueue(assembly);
 					_indexed = true;
 				}
+				// A compiled unit is read only once its program is loaded and registered: before that its references may not bind.
+				List<Assembly> waiting = null;
 				while (PendingAssemblies.TryDequeue(out var assembly))
-					if (IndexedAssemblies.Add(assembly)) IndexAssemblySafe(assembly);
+					if (IsUnitAssembly(assembly) && !CompiledUnitLoader.IsRegistered(assembly)) (waiting ??= []).Add(assembly);
+					else if (IndexedAssemblies.Add(assembly)) IndexAssemblySafe(assembly);
+				foreach (var assembly in waiting ?? []) PendingAssemblies.Enqueue(assembly);
 			}
 		}
 

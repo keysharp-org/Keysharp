@@ -69,7 +69,6 @@ public sealed record UnitInstanceReport
 public sealed record UnitImageReport
 {
 	public string CodeId { get; init; } = "";
-	public string CodeImageHash { get; init; } = "";
 	public long CodeImageSize { get; init; }
 	/// <summary><c>emit</c> when this request compiled the image, otherwise <c>hit</c>.</summary>
 	public string Status { get; init; } = "";
@@ -86,7 +85,6 @@ public sealed record UnitImageReport
 	private static UnitImageReport Of(CompiledUnit unit) => new()
 	{
 		CodeId = unit.Descriptor.CodeId,
-		CodeImageHash = unit.Descriptor.CodeImageHash,
 		CodeImageSize = unit.CodeImage.LongLength,
 	};
 }

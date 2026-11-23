@@ -4,12 +4,32 @@ namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// One canonical compiled unit: an immutable code image and the descriptor that binds it. Equal content has one
-/// record wherever it is used; the instances of a <see cref="CompiledUnitGraph"/> carry per-execution data.
+/// record wherever it is used; the instances of a <see cref="CompiledUnitGraph"/> carry per-execution data. The unit
+/// whose code is the assembly carrying the graph, a program's own, has no image of its own here.
 /// </summary>
 public sealed record CompiledUnit
 {
 	public byte[] CodeImage { get; init; } = Array.Empty<byte>();
 	public UnitDescriptor Descriptor { get; init; } = new();
+	/// <summary>Whether the unit's code is the assembly that carries its graph.</summary>
+	[JsonIgnore]
+	public bool IsCarrier => CodeImage.Length == 0;
+	/// <summary>
+	/// Where bytes were cut out of <see cref="CodeImage"/>, which loading reads back as zeros: an imported program's own file
+	/// is carried without the data of its managed resources (D24), which hold what that program carries itself.
+	/// </summary>
+	public int GapOffset { get; init; }
+	public int GapLength { get; init; }
+
+	/// <summary>The image to link and load: <see cref="CodeImage"/> with its gap filled with zeros.</summary>
+	public byte[] LoadImage()
+	{
+		if (GapLength == 0) return CodeImage;
+		var image = new byte[CodeImage.Length + GapLength];
+		CodeImage.AsSpan(0, GapOffset).CopyTo(image);
+		CodeImage.AsSpan(GapOffset).CopyTo(image.AsSpan(GapOffset + GapLength));
+		return image;
+	}
 }
 
 /// <summary>
@@ -19,30 +39,23 @@ public sealed record CompiledUnit
 public sealed record UnitDescriptor
 {
 	/// <summary>The unit format this build writes and reads.</summary>
-	public const int CurrentFormatVersion = 2;
+	public const int CurrentFormatVersion = 3;
 	public int FormatVersion { get; init; } = CurrentFormatVersion;
 	public string CreatorVersion { get; init; } = "";
+	/// <summary>The hash of what the unit was emitted from, which names no path. Its first bytes are the vocabulary of the
+	/// unit's placeholder names (<see cref="UnitNames"/>).</summary>
 	public string CodeId { get; init; } = "";
-	public string CodeImageHash { get; init; } = "";
-	/// <summary>
-	/// What code compiled against the unit can observe: its module interfaces and the public metadata of its image. An
-	/// importer's CodeId includes this rather than the unit's CodeId, so an edit that leaves it unchanged rebuilds only
-	/// the unit itself.
-	/// </summary>
-	public string InterfaceId { get; init; } = "";
-	/// <summary>The id the unit's assembly is named by, which its importers reference: the hash of its module interfaces,
-	/// so an edit that keeps them keeps the name its importers were compiled against.</summary>
-	public string NameId { get; init; } = "";
-	/// <summary>The type holding the unit's modules and its shared script and site base.</summary>
-	public string ProgramTypeName { get; init; } = "Keysharp.CompiledMain.Program";
+	/// <summary>The type holding the unit's modules and its shared script and site base, below the instance's namespace.</summary>
+	public string ProgramTypeName { get; init; } = "Program";
+	/// <summary>The unit's modules. Each address's type name is below the instance's namespace, which loading gives.</summary>
 	public ImmutableArray<CompiledModuleInterface> Modules { get; init; } = [];
 	[JsonIgnore]
 	public string[] ModuleTypeNames => Modules.Select(module => module.Address.TypeName).ToArray();
 	/// <summary>The sites the code addresses, site zero included. An instance's metadata covers them and may add the
 	/// locations only its warnings name.</summary>
 	public int SourceSiteCount { get; init; }
-	/// <summary>Dependency slots 0..n-1, in slot order, each with the ids its instance's unit must have.</summary>
-	public UnitDependency[] Dependencies { get; init; } = Array.Empty<UnitDependency>();
+	/// <summary>The number of dependency slots, which an instance binds in order.</summary>
+	public int SlotCount { get; init; }
 	/// <summary>The capability requirements its modules declare, checked once <c>#Startup</c> has run.</summary>
 	public string[] Capabilities { get; init; } = Array.Empty<string>();
 	/// <summary>Its code makes the script persistent: a hotkey, a hotstring or <c>#Persistent</c>.</summary>
@@ -54,14 +67,9 @@ public sealed record UnitDescriptor
 	public string[] RequiredComponents { get; init; } = Array.Empty<string>();
 	/// <summary>The package providers its code loads packages through at run time.</summary>
 	public string[] RequiredProviders { get; init; } = Array.Empty<string>();
+	[JsonIgnore]
+	public ulong Vocabulary => UnitNames.Vocabulary(CodeId);
 }
-
-/// <summary>
-/// A dependency slot: the InterfaceId its instance's unit must have and the NameId the code references it by and, for
-/// each of that unit's own slots in order, the slot of this unit bound to the same instance. The code was compiled and
-/// hashed against that sharing, so a graph must bind it exactly; equal ids alone do not tell separate instances apart.
-/// </summary>
-public sealed record UnitDependency(int Slot, string InterfaceId, string NameId, int[] Slots);
 
 /// <summary>A module of a graph: the instance holding it and its slot in that instance's unit.</summary>
 public sealed record GraphModuleReference(int InstanceIndex, int ModuleSlot);
@@ -85,7 +93,7 @@ public sealed record GraphSchedule
 /// <summary>
 /// The application a graph was compiled as: its identity, its launch data and how its startup reports errors. None
 /// of it is part of a unit. <see cref="Resources"/> holds the application's icons, files and package manifest; a
-/// single-file artifact carries them in its bootstrap assembly instead.
+/// compiled program carries them in its own assembly instead.
 /// </summary>
 public sealed record ApplicationMetadata
 {
@@ -111,7 +119,8 @@ public sealed record ApplicationMetadata
 
 /// <summary>
 /// One independent use of a canonical unit. <see cref="Bindings"/> gives, for each dependency slot in slot order, the index
-/// of the instance it binds, which always precedes this one. Instances with equal CodeIds keep separate state.
+/// of the instance it binds, which may come before or after it, as a cycle of imports binds both ways. Instances with
+/// equal CodeIds keep separate state.
 /// </summary>
 public sealed record UnitInstance
 {
@@ -126,8 +135,8 @@ public sealed record UnitInstance
 }
 
 /// <summary>
-/// A flat dependency graph: canonical units, one per CodeId, their instances in dependency order, and the schedule
-/// and application metadata of the application it was compiled for.
+/// A program's graph: canonical units, one per CodeId, their instances, and the schedule and application metadata of
+/// the application it was compiled for.
 /// </summary>
 public sealed record CompiledUnitGraph
 {
@@ -212,6 +221,5 @@ public sealed record SourceDllLoad
 {
 	public string Path { get; init; } = "";
 	public bool IgnoreMissing { get; init; }
-	public string Directory { get; init; }
 	public int Site { get; init; }
 }

@@ -285,7 +285,7 @@ namespace Keysharp.Builtins
 		internal Type DeclaringType => mi?.DeclaringType;
 		public bool IsClosure => Inst != null && mi != null && mi.DeclaringType?.DeclaringType == Inst.GetType();
 		public bool IsMethod => mi != null && (!mi.IsStatic || mph.receiverInCounts);
-		public virtual bool IsBuiltIn => mi != null && mi.DeclaringType.Namespace != TheScript.ProgramType.Namespace;
+		public virtual bool IsBuiltIn => mi != null && !Keywords.IsProgramNamespace(mi.DeclaringType.Namespace);
 		internal virtual bool IsValid => mph != null && (mi != null || Inst is Any && mph.memberInfo == null);
 
 		/// <summary>

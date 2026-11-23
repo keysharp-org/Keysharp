@@ -23,19 +23,23 @@ public class CompiledUnitGraphTests : TestRunner
 		var graph = Compile(Path.Combine(path, "unit-graph.ahk")).CompiledGraph;
 		Assert.DoesNotThrow(() => CompiledUnitFormat.Validate(graph));
 		var instances = Instances(graph);
-		Assert.That(instances.Keys, Is.EquivalentTo(new[] { "unit-graph.ahk", "unit_graph_a.ahk", "unit_graph_b.ahk", "unit_graph_c.ahk+unit_graph_d.ahk",
-			"unit_graph_log.ahk", "unit_graph_unused.ahk", "Types.ahk+Types.ahk" }));
+		// A run's unit is a file, also in a cycle.
+		Assert.That(instances.Keys, Is.EquivalentTo(new[] { "unit-graph.ahk", "unit_graph_a.ahk", "unit_graph_b.ahk", "unit_graph_c.ahk", "unit_graph_d.ahk",
+			"unit_graph_log.ahk", "unit_graph_unused.ahk", "unit_graph_left/Types.ahk", "unit_graph_right/Types.ahk" }));
 		Assert.That(graph.EntryInstance, Is.SameAs(instances["unit-graph.ahk"]));
-		// The application's file imports every other file, the unused scoped import included, so its unit binds them all.
-		Assert.That(graph.EntryInstance.Bindings, Is.EquivalentTo(Enumerable.Range(0, graph.Instances.Length - 1)));
 		Assert.That(graph.Units.Length, Is.EqualTo(graph.Instances.Length));
+		// Each member of a cycle binds the other.
+		var c = System.Array.IndexOf(graph.Instances, instances["unit_graph_c.ahk"]);
+		var d = System.Array.IndexOf(graph.Instances, instances["unit_graph_d.ahk"]);
+		Assert.That(instances["unit_graph_c.ahk"].Bindings, Does.Contain(d));
+		Assert.That(instances["unit_graph_d.ahk"].Bindings, Does.Contain(c));
 
-		// A library's own modules use unit-local names and slots, never program-wide numbers.
+		// A library's own modules use unit-local names and slots, never program-wide numbers or namespaces.
 		foreach (var (name, instance) in instances.Where(entry => entry.Key != "unit-graph.ahk"))
 		{
 			var descriptor = graph.GetUnit(instance.CodeId).Descriptor;
 			Assert.That(descriptor.ModuleTypeNames, Is.EqualTo(Enumerable.Range(0, instance.Source.GroupFiles.Length)
-				.Select(index => $"Keysharp.CompiledMain.Program+__KSFile_{index}")), name);
+				.Select(index => $"Program+__KSFile_{index}")), name);
 			Assert.That(descriptor.Modules.Select(module => module.Address.ModuleSlot), Is.EqualTo(Enumerable.Range(0, descriptor.Modules.Length)), name);
 		}
 
@@ -89,7 +93,7 @@ public class CompiledUnitGraphTests : TestRunner
 			// Reaching the import cycle through its other member keeps its layout.
 			File.WriteAllText(Path.Combine(second, "main.ahk"), "#ErrorStdOut\n#Import \"unit_graph_d\" as D\n#Import \"unit_graph_right/Types.ahk\" as T\nx := D.FromC()\n");
 			var otherEntry = Units(Compile(Path.Combine(second, "main.ahk")).CompiledGraph);
-			foreach (var cycle in new[] { "unit_graph_c.ahk+unit_graph_d.ahk", "Types.ahk+Types.ahk", "unit_graph_log.ahk" })
+			foreach (var cycle in new[] { "unit_graph_c.ahk", "unit_graph_d.ahk", "unit_graph_left/Types.ahk", "unit_graph_right/Types.ahk", "unit_graph_log.ahk" })
 			{
 				Assert.That(otherEntry[cycle].Descriptor.CodeId, Is.EqualTo(baseline[cycle].Descriptor.CodeId), cycle);
 				Assert.That(otherEntry[cycle].CodeImage, Is.EqualTo(baseline[cycle].CodeImage), cycle);
@@ -99,8 +103,7 @@ public class CompiledUnitGraphTests : TestRunner
 			File.WriteAllText(b, File.ReadAllText(b).Replace("Kind() => \"base\"", "Kind() => \"BASE\""));
 			var changed = Units(Compile(main).CompiledGraph);
 			Assert.That(changed["unit_graph_b.ahk"].Descriptor.CodeId, Is.Not.EqualTo(formatted["unit_graph_b.ahk"].Descriptor.CodeId));
-			Assert.That(changed["unit_graph_b.ahk"].Descriptor.InterfaceId, Is.EqualTo(formatted["unit_graph_b.ahk"].Descriptor.InterfaceId));
-			foreach (var name in new[] { "unit_graph_a.ahk", "main.ahk", "unit_graph_c.ahk+unit_graph_d.ahk", "unit_graph_log.ahk", "Types.ahk+Types.ahk" })
+			foreach (var name in new[] { "unit_graph_a.ahk", "main.ahk", "unit_graph_c.ahk", "unit_graph_d.ahk", "unit_graph_log.ahk", "unit_graph_left/Types.ahk", "unit_graph_right/Types.ahk" })
 				Assert.That(changed[name].Descriptor.CodeId, Is.EqualTo(formatted[name].Descriptor.CodeId), name);
 
 			// A new export changes its interface, and with it that unit's importers, and nothing else.
@@ -108,7 +111,7 @@ public class CompiledUnitGraphTests : TestRunner
 			var exported = Units(Compile(main).CompiledGraph);
 			foreach (var name in new[] { "unit_graph_b.ahk", "unit_graph_a.ahk" })
 				Assert.That(exported[name].Descriptor.CodeId, Is.Not.EqualTo(changed[name].Descriptor.CodeId), name);
-			foreach (var name in new[] { "unit_graph_c.ahk+unit_graph_d.ahk", "unit_graph_log.ahk", "Types.ahk+Types.ahk" })
+			foreach (var name in new[] { "unit_graph_c.ahk", "unit_graph_d.ahk", "unit_graph_log.ahk", "unit_graph_left/Types.ahk", "unit_graph_right/Types.ahk" })
 				Assert.That(exported[name].Descriptor.CodeId, Is.EqualTo(changed[name].Descriptor.CodeId), name);
 		}
 		finally { Directory.Delete(root, true); }
@@ -168,20 +171,20 @@ public class CompiledUnitGraphTests : TestRunner
 			Assert.That(Execute(standalone), Is.EqualTo("startup-lib,auto-lib,"));
 			Assert.That(Execute(imported), Is.EqualTo("startup-lib,auto-lib,host:4273import"));
 
-			// A cycle has one unit whichever member is the application or reached first.
+			// Each member of a cycle is a unit whose code is the same whichever member is the application or reached first.
 			File.WriteAllText(host, Directives + "#Import \"CycA\" as CycA\nx := CycA.Pair()\n");
-			var viaA = Units(Compile(host).CompiledGraph)["CycA.ahk+CycB.ahk"];
+			var viaA = Units(Compile(host).CompiledGraph);
 			File.WriteAllText(host, Directives + "#Import \"CycB\" as CycB\nx := CycB.Echo()\n");
-			var viaB = Units(Compile(host).CompiledGraph)["CycA.ahk+CycB.ahk"];
+			var viaB = Units(Compile(host).CompiledGraph);
 			foreach (var (role, graph) in new[] { ("entered at A", Compile(Path.Combine(root, "CycA.ahk")).CompiledGraph), ("entered at B", Compile(Path.Combine(root, "CycB.ahk")).CompiledGraph) })
 			{
-				var cycle = Units(graph)["CycA.ahk+CycB.ahk"];
-				Assert.That(graph.Instances, Has.Length.EqualTo(1), role);
-				foreach (var other in new[] { viaA, viaB })
-				{
-					Assert.That(cycle.Descriptor.CodeId, Is.EqualTo(other.Descriptor.CodeId), role);
-					Assert.That(cycle.CodeImage, Is.EqualTo(other.CodeImage), role);
-				}
+				Assert.That(graph.Instances, Has.Length.EqualTo(2), role);
+				foreach (var member in new[] { "CycA.ahk", "CycB.ahk" })
+					foreach (var other in new[] { viaA, viaB })
+					{
+						Assert.That(Units(graph)[member].Descriptor.CodeId, Is.EqualTo(other[member].Descriptor.CodeId), $"{member} {role}");
+						Assert.That(Units(graph)[member].CodeImage, Is.EqualTo(other[member].CodeImage), $"{member} {role}");
+					}
 			}
 			var enteredAtB = Compile(Path.Combine(root, "CycB.ahk")).CompiledGraph;
 			var entry = enteredAtB.GetUnit(enteredAtB.EntryInstance.CodeId).Descriptor.Modules.Single(module => module.Address.ModuleSlot == enteredAtB.Schedule.Entry.ModuleSlot);
@@ -254,7 +257,7 @@ public class CompiledUnitGraphTests : TestRunner
 	// Runs an artifact through its bootstrap, as the launcher does.
 	private string Launch(string artifact, params string[] args)
 	{
-		var owner = System.Reflection.Assembly.Load(File.ReadAllBytes(artifact));
+		var owner = new ProgramLoadContext().LoadFromStream(new MemoryStream(File.ReadAllBytes(artifact)));
 		var previous = (ScriptExecutionState.SourcePath, Console.Out);
 		using var output = new StringWriter();
 		try
@@ -264,9 +267,9 @@ public class CompiledUnitGraphTests : TestRunner
 			InvokeCompiledScript(() =>
 			{
 #if WINDOWS
-				var status = StaTask.RunSync(() => CompiledUnitLoader.Run(owner, args, false));
+				var status = StaTask.RunSync(() => CompiledUnitLoader.Execute(CompiledUnitLoader.LoadCompiled(owner, false), args));
 #else
-				var status = CompiledUnitLoader.Run(owner, args, false);
+				var status = CompiledUnitLoader.Execute(CompiledUnitLoader.LoadCompiled(owner, false), args);
 #endif
 				Assert.That(status, Is.EqualTo(0), output.ToString());
 			});
@@ -339,7 +342,8 @@ public class CompiledUnitGraphTests : TestRunner
 			Assert.That(counters[0].CodeId, Is.EqualTo(counters[1].CodeId));
 			Assert.That(counters[0].Bindings, Is.Not.EqualTo(counters[1].Bindings));
 			Assert.That(independentGraph.GetUnit(counters[0].CodeId).CodeImage, Is.EqualTo(sharedGraph.GetUnit(counters[0].CodeId).CodeImage));
-			Assert.That(independentGraph.EntryInstance.CodeId, Is.Not.EqualTo(sharedGraph.EntryInstance.CodeId), "the root records the sharing");
+			// Which instances share is link data: the root's code is the same, its bindings are not.
+			Assert.That(independentGraph.EntryInstance.CodeId, Is.EqualTo(sharedGraph.EntryInstance.CodeId));
 
 			Assert.That(Execute(sharedGraph), Is.EqualTo("1231|12|01"));
 			Assert.That(Execute(independentGraph), Is.EqualTo("1231|11|01"));
@@ -361,12 +365,11 @@ public class CompiledUnitGraphTests : TestRunner
 			var payload = CompiledArtifactReader.Read(stream, "unit graph", artifact.AssemblyBytes.Length, artifact.AssemblyBytes.Length);
 			var packed = CompiledUnitFormat.Unpack(payload.Payload);
 			Assert.That(packed.Instances.Select(instance => instance.CodeId), Is.EqualTo(artifact.CompiledGraph.Instances.Select(instance => instance.CodeId)));
-			foreach (var unit in packed.Units)
+			// The program's own unit is the assembly carrying the graph; any other keeps its image.
+			foreach (var unit in packed.Units.Where(unit => !unit.IsCarrier))
 				Assert.That(unit.CodeImage, Is.EqualTo(artifact.CompiledGraph.GetUnit(unit.Descriptor.CodeId).CodeImage));
-			// Library code is the same whether it is run from source or packaged; only source metadata differs.
-			var libraries = Units(memory.CompiledGraph).Where(entry => entry.Key != "unit-graph.ahk");
-			foreach (var (name, unit) in libraries)
-				Assert.That(Units(packed)[name].CodeImage, Is.EqualTo(unit.CodeImage), name);
+			Assert.That(packed.Units.Single(unit => unit.IsCarrier).Descriptor.CodeId, Is.EqualTo(artifact.CompiledGraph.EntryUnit.Descriptor.CodeId));
+			Assert.That(memory.CompiledGraph.Instances, Has.Length.GreaterThan(packed.Instances.Length), "a run's units are its files");
 			Assert.That(packed.Instances.SelectMany(instance => instance.Source.Files).All(file => file.Text == null), Is.True);
 		}
 		finally { Directory.Delete(root, true); }
@@ -389,9 +392,6 @@ public class CompiledUnitGraphTests : TestRunner
 
 		Rejects(graph with { Instances = graph.Instances[1..] }, "bind");
 		Rejects(graph with { Units = [.. graph.Units.Where(unit => unit.Descriptor.CodeId != library.CodeId)] }, "names missing unit");
-		var swapped = (int[])root.Bindings.Clone();
-		(swapped[0], swapped[^1]) = (swapped[^1], swapped[0]);
-		Rejects(graph with { Instances = [.. graph.Instances[..^1], root with { Bindings = swapped }] }, "needs interface");
 		Rejects(graph with { Instances = [.. graph.Instances[..^1], root with { Bindings = [.. root.Bindings[..^1], graph.Instances.Length - 1] }] }, "binds invalid");
 		Rejects(graph with { Instances = [library with { Source = library.Source with { Sites = library.Source.Sites[..^1] } }, .. graph.Instances[1..]] }, "layout");
 		Rejects(graph with { Instances = [library with { Source = library.Source with { CodeId = other.CodeId } }, .. graph.Instances[1..]] }, "another compiled unit");
@@ -399,9 +399,6 @@ public class CompiledUnitGraphTests : TestRunner
 		var creator = Version.Parse(unit.Descriptor.CreatorVersion);
 		Rejects(graph with { Units = [.. graph.Units.Select(candidate => candidate == unit
 			? unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major + 1}.0.0.0" } } : candidate)] }, "incompatible Keysharp version");
-		var tampered = (byte[])unit.CodeImage.Clone();
-		tampered[^1] ^= 1;
-		Rejects(graph with { Units = [.. graph.Units.Select(candidate => candidate == unit ? unit with { CodeImage = tampered } : candidate)] }, "does not match");
 
 		// The schedule names an entry and phase methods that exist, before any script or module runs.
 		var schedule = graph.Schedule;
@@ -466,8 +463,10 @@ public class CompiledUnitGraphTests : TestRunner
 			var pinned = CompiledUnitFormat.Unpack(ArtifactPayload(Path.ChangeExtension(b, ".cks")));
 			Assert.That(host.CompiledGraph.Instances.Take(pinned.Instances.Length).Select(instance => instance.CodeId),
 				Is.EqualTo(pinned.Instances.Select(instance => instance.CodeId)), "the artifact's graph joins unchanged, dependencies first");
-			foreach (var unit in pinned.Units)
+			// The artifact's own unit is its file, carried without the data of its resources (D24).
+			foreach (var unit in pinned.Units.Where(unit => !unit.IsCarrier))
 				Assert.That(host.CompiledGraph.GetUnit(unit.Descriptor.CodeId).CodeImage, Is.EqualTo(unit.CodeImage));
+			Assert.That(host.CompiledGraph.GetUnit(pinned.EntryUnit.Descriptor.CodeId).GapLength, Is.GreaterThan(0));
 
 			var output = Execute(host.CompiledGraph);
 			Assert.That(output, Does.Contain("startup-c,startup-u,startup-b,startup-a,auto-c,auto-u,auto-b,auto-a,"), "each phase completes across the graph");
@@ -478,7 +477,7 @@ public class CompiledUnitGraphTests : TestRunner
 			var packaged = Compile(main, ScriptCompilationOutput.Assembly, root);
 			using var stream = new MemoryStream(packaged.AssemblyBytes, writable: false);
 			var bundle = CompiledUnitFormat.Unpack(CompiledArtifactReader.Read(stream, "A", packaged.AssemblyBytes.Length, packaged.AssemblyBytes.Length).Payload);
-			foreach (var unit in pinned.Units)
+			foreach (var unit in pinned.Units.Where(unit => !unit.IsCarrier))
 				Assert.That(bundle.GetUnit(unit.Descriptor.CodeId).CodeImage, Is.EqualTo(unit.CodeImage));
 			Assert.That(bundle.Schedule.AutoExecute, Has.Length.EqualTo(5), "C, U, B, Inner and A");
 
@@ -524,8 +523,10 @@ public class CompiledUnitGraphTests : TestRunner
 					});
 					Assert.That(result.Success, Is.True, result.ErrorText);
 					var report = result.UnitReuseReport;
-					Assert.That(report.Images.Select(image => image.Origin), Is.EqualTo(origins), $"{output}: {imports}");
-					Assert.That(report.Instances.Select(instance => instance.Lowered), Is.EqualTo(origins.Select(origin => origin == "emitted")), imports);
+					// A program's files without inline C# are its one unit (D18).
+					string[] expectedOrigins = output == ScriptCompilationOutput.InMemory ? origins : [.. origins.Where(origin => origin != "emitted"), "emitted"];
+					Assert.That(report.Images.Select(image => image.Origin), Is.EqualTo(expectedOrigins), $"{output}: {imports}");
+					Assert.That(report.Instances.Select(instance => instance.Lowered), Is.EqualTo(expectedOrigins.Select(origin => origin == "emitted")), imports);
 					if (output == ScriptCompilationOutput.InMemory)
 						Assert.That(Execute(result.CompiledGraph), Is.EqualTo(expected), imports);
 				}
@@ -990,8 +991,14 @@ public class CompiledUnitGraphTests : TestRunner
 	}
 
 	/// <summary>Instances by the file names of their source groups.</summary>
-	private static Dictionary<string, UnitInstance> Instances(CompiledUnitGraph graph) => graph.Instances.ToDictionary(instance =>
-		string.Join("+", instance.Source.GroupFiles.Select(file => Path.GetFileName(instance.Source.Files[file].Name)).Order(StringComparer.Ordinal)));
+	// A unit by its files' names, with their folder where two units have files of one name.
+	private static Dictionary<string, UnitInstance> Instances(CompiledUnitGraph graph)
+	{
+		string[] Files(UnitInstance instance) => [.. instance.Source.GroupFiles.Select(file => instance.Source.Files[file].Name.Replace('\\', '/'))];
+		var names = graph.Instances.SelectMany(Files).GroupBy(Path.GetFileName).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+		string Key(string file) => names.Contains(Path.GetFileName(file)) ? Path.GetFileName(Path.GetDirectoryName(file)) + "/" + Path.GetFileName(file) : Path.GetFileName(file);
+		return graph.Instances.ToDictionary(instance => string.Join("+", Files(instance).Select(Key).Order(StringComparer.Ordinal)));
+	}
 
 	private static Dictionary<string, CompiledUnit> Units(CompiledUnitGraph graph) =>
 		Instances(graph).ToDictionary(entry => entry.Key, entry => graph.GetUnit(entry.Value.CodeId));
@@ -1059,7 +1066,7 @@ public class CompiledUnitGraphTests : TestRunner
 			header.Write(false);
 			header.Write(false);
 		});
-		Assert.That(() => CompiledUnitFormat.Decode(stream, runtime: false),
+		Assert.That(() => CompiledUnitFormat.Decode(stream),
 			Throws.InstanceOf<InvalidDataException>().With.Message.Contains("length"));
 	}
 
@@ -1075,7 +1082,7 @@ public class CompiledUnitGraphTests : TestRunner
 			header.Write(2);
 			header.Write(new byte[] { 0xC3, 0x28 });
 		});
-		Assert.That(() => CompiledUnitFormat.Decode(stream, runtime: false),
+		Assert.That(() => CompiledUnitFormat.Decode(stream),
 			Throws.InstanceOf<InvalidDataException>().With.Message.Contains("UTF-8"));
 	}
 
@@ -1091,7 +1098,7 @@ public class CompiledUnitGraphTests : TestRunner
 			Instances = [new()],
 		};
 		using var stream = new MemoryStream(CompiledUnitFormat.Pack(graph));
-		Assert.That(() => CompiledUnitFormat.Decode(stream, runtime: false),
+		Assert.That(() => CompiledUnitFormat.Decode(stream),
 			Throws.InstanceOf<InvalidDataException>().With.Message.Contains("nested too deeply"));
 	}
 
@@ -1105,7 +1112,7 @@ public class CompiledUnitGraphTests : TestRunner
 			Application = new() { Manifest = missing ? null : [] },
 		};
 		using var stream = new MemoryStream(CompiledUnitFormat.Pack(graph));
-		var decoded = CompiledUnitFormat.Decode(stream, runtime: false);
+		var decoded = CompiledUnitFormat.Decode(stream);
 		var module = decoded.Units[0].Descriptor.Modules[0];
 		Assert.That(module.Name, Is.EqualTo(graph.Units[0].Descriptor.Modules[0].Name));
 		Assert.That(module.Names.IsDefault, Is.EqualTo(missing));
@@ -1123,7 +1130,7 @@ public class CompiledUnitGraphTests : TestRunner
 		var stream = new MemoryStream();
 		using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
 		{
-			writer.Write(0x3155534b);
+			writer.Write(0x3355534b);
 			writer.Write(CompiledUnitFormat.Version);
 			writer.Write((int)header.Length);
 			writer.Write(header.ToArray());
@@ -1139,7 +1146,7 @@ public class CompiledUnitGraphTests : TestRunner
 		var next = 0;
 		var graph = (CompiledUnitGraph)Fill(typeof(CompiledUnitGraph), 0);
 		using var stream = new MemoryStream(CompiledUnitFormat.Pack(graph));
-		AssertSame(graph, CompiledUnitFormat.Decode(stream, runtime: false), "graph");
+		AssertSame(graph, CompiledUnitFormat.Decode(stream), "graph");
 		Assert.That(stream.Position, Is.EqualTo(stream.Length));
 
 		// Depth counts enclosing class shapes, the one recursive record.

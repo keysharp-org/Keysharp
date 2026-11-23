@@ -99,7 +99,7 @@ namespace Keysharp.Compilation.Syntax
 				References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
 			};
 
-			// A class compiled into a .cks is compiled against as it is in its image, which its unit's interface id stands for.
+			// A class compiled into a .cks is compiled against as it is in its image, which the image's hash stands for.
 			private ImmutableArray<string> CompiledBases()
 			{
 				var compiled = new List<SealedInstance>();
@@ -128,7 +128,7 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var module in own)
 					foreach (var type in module.Body.OfType<ClassDecl>())
 						Visit(type);
-				return [.. compiled.Select(instance => instance.Unit.Descriptor.InterfaceId)];
+				return [.. compiled.Select(instance => instance.ImageHash)];
 			}
 
 			public List<ModuleInfo> Modules => modules;

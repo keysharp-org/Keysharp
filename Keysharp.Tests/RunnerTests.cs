@@ -57,7 +57,7 @@ public class RunnerTests : TestRunner
 
 		void CaptureContext(object sender, AssemblyLoadEventArgs args)
 		{
-			if (args.LoadedAssembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}") != null)
+			if (args.LoadedAssembly.GetTypes().Any(type => type.Name == Keywords.MainClassName && Keywords.IsProgramNamespace(type.Namespace)))
 				compilationContext = Script.TheScript;
 		}
 
@@ -166,7 +166,7 @@ public class RunnerTests : TestRunner
 		});
 		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
 		var unit = compilation.CompiledGraph.EntryUnit;
-		var program = Assembly.Load(unit.CodeImage).GetType(unit.Descriptor.ProgramTypeName, throwOnError: true);
+		var program = Assembly.Load(unit.CodeImage).GetType(UnitNames.NamespacePlaceholder(unit.Descriptor.Vocabulary, 0) + "." + unit.Descriptor.ProgramTypeName, throwOnError: true);
 		var previousOutput = Console.Out;
 		using var output = new StringWriter();
 

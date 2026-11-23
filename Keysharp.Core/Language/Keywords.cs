@@ -77,6 +77,22 @@ namespace Keysharp.Language
 
 		public const string MainNamespaceName = "Keysharp.CompiledMain";
 		public const string MainClassName = "Program";
+
+		/// <summary>
+		/// Whether types of <paramref name="ns"/> are compiled script code: each unit's code is in a namespace of its own
+		/// (see UnitNames), and a program written in C# outside Keysharp uses its program type's, usually
+		/// <see cref="MainNamespaceName"/>.
+		/// </summary>
+		public static bool IsProgramNamespace(string ns)
+		{
+			if (ns == null) return false;
+			if (ns.Length != Keysharp.Internals.Scripting.UnitNames.Width)
+				return ns == MainNamespaceName || ns == Keysharp.Runtime.Script.TheScript?.ProgramType?.Namespace;
+			if (ns[0] is not ('N' or 'K')) return false;
+			foreach (var c in ns.AsSpan(1))
+				if (c is < '0' or > '9') return false;
+			return true;
+		}
 		public const string MainModuleName = "__Main";
 		public const string UserDeclaredClassesContainerName = "UserDeclaredClasses";
 		public const string AutoExecSectionName = "AutoExecSection";

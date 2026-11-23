@@ -532,7 +532,7 @@ public class PackageDirectiveTests : TestRunner
 			var script = Path.Combine(dir, "o.ks");
 			File.WriteAllText(script, "#NoTrayIcon\n#Package *i Keysharp.NoSuchPackage.ForTests 9.9.9\nx := 1\n");
 			var ch = new CompilerHelper();
-			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "o");
+			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "o", output: ScriptCompilationOutput.Assembly);
 			Assert.That(arr, Is.Not.Null, "an unavailable *i package must not fail the build:\n" + code);
 			Assert.That(compilation.Packages, Is.Not.Null, "a script that declares any package must carry a manifest, even an empty one");
 			Assert.IsEmpty(compilation.Packages.Packages, "nothing resolved, so the manifest is empty rather than absent");
@@ -618,7 +618,7 @@ public class PackageDirectiveTests : TestRunner
 			var script = Path.Combine(dir, "m.ks");
 			File.WriteAllText(script, "#NoTrayIcon\n#Package Serilog.Sinks.Console 6.0.0\nx := 1\n");
 			var ch = new CompilerHelper();
-			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "m");
+			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "m", output: ScriptCompilationOutput.Assembly);
 			Assert.That(arr, Is.Not.Null, "compile failed:\n" + code);
 
 			var direct = compilation.Packages.Packages.Where(p => p.Direct).ToList();

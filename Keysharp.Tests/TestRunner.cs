@@ -199,7 +199,13 @@ public abstract class TestRunner
 
 		if (exeout)
 		{
-			File.WriteAllBytes("./" + name + ".exe", compilation.AssemblyBytes);
+			// A program's assembly is a program output's, its own unit with the others inside it.
+			var program = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				SourceText = request.SourceText, ScriptPath = request.ScriptPath, CompilationName = name, IncludeDirectory = request.IncludeDirectory,
+				Output = ScriptCompilationOutput.Assembly,
+			});
+			File.WriteAllBytes("./" + name + ".exe", program.AssemblyBytes);
 			File.WriteAllText("./" + name + ".runtimeconfig.json", CompilerHelper.GenerateRuntimeConfig());//Probably not needed for test exe outputs.
 		}
 

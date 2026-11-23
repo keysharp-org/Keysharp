@@ -12,34 +12,71 @@ public static class CompiledUnitLoader
 	private static readonly ConditionalWeakTable<Assembly, ScriptUnits> registrations = new();
 
 	/// <summary>
-	/// Validates a compiled graph, loads each instance into its own noncollectible context, which shares Core and every
-	/// other assembly with the host, and registers their metadata. Returns the assembly of the instance holding the
-	/// entry module. Nothing in the graph is initialized or run here.
+	/// Validates a graph compiled for a run, which no assembly carries, loads every instance into a new context of the
+	/// program's own and registers their metadata. Returns the assembly of the instance holding the entry module. Nothing
+	/// in the graph is initialized or run here.
 	/// </summary>
-	public static Assembly Load(CompiledUnitGraph graph, Assembly artifactOwner = null, bool? isCompiled = null)
+	public static Assembly Load(CompiledUnitGraph graph, bool? isCompiled = null)
 	{
 		CompiledUnitFormat.Validate(graph);
-		return LoadCore(graph, artifactOwner, isCompiled, canonical: true);
+		return LoadProgram(graph, null, isCompiled, keepGraph: true);
 	}
 
-	private static Assembly LoadCore(CompiledUnitGraph graph, Assembly artifactOwner, bool? isCompiled, bool canonical)
+	/// <summary>
+	/// Loads a program. <paramref name="carrier"/> is the assembly carrying the graph, whose context the program shares:
+	/// its slots bind instances under the names it was written with. Every other instance gets a name of its own.
+	/// </summary>
+	private static Assembly LoadProgram(CompiledUnitGraph graph, Assembly carrier, bool? isCompiled, bool keepGraph)
 	{
 		var units = UnitsOf(graph);
-		var assemblies = LoadInstances(graph, units, []);
+		var context = carrier == null ? new ProgramLoadContext() : ContextOf(carrier);
+		var identities = new UnitLinker.Identity[graph.Instances.Length];
+		var carried = System.Array.FindIndex(units, unit => unit.IsCarrier);
+		if (carried >= 0)
+		{
+			if (carrier == null)
+				throw new InvalidDataException("The compiled graph describes its carrying assembly, which is missing.");
+			var vocabulary = units[carried].Descriptor.Vocabulary;
+			// A transpiled project's code keeps the namespace its users edit, which no unit links.
+			var ns = UnitNames.NamespacePlaceholder(vocabulary, 0);
+			if (carrier.GetType(ns + "." + units[carried].Descriptor.ProgramTypeName) == null) ns = Keywords.MainNamespaceName;
+			identities[carried] = new(carrier.GetName().Name, ns);
+			var bindings = graph.Instances[carried].Bindings;
+			for (var slot = 0; slot < bindings.Length; slot++)
+				identities[bindings[slot]] = new(UnitNames.AssemblyPlaceholder(vocabulary, slot + 1), UnitNames.NamespacePlaceholder(vocabulary, slot + 1));
+			UnitNames.Reserve(identities.Where(identity => identity.AssemblyName != null).SelectMany(identity => new[] { identity.AssemblyName, identity.Namespace }));
+		}
 		var phase = LaunchDiagnostics.Start();
-		var fromSource = artifactOwner == null && graph.Application.IsSourceRun;
-		var registry = new ScriptUnits(graph, units, assemblies, artifactOwner,
-			isCompiled ?? (fromSource ? false : Accessors.IsCompiledHost(artifactOwner)), fromSource, canonical);
+		Name(graph, identities, 0);
+		var assemblies = LoadInstances(graph, units, context, identities, 0, carried >= 0 ? carrier : null, []);
+		LaunchDiagnostics.End("client-assemblies", phase);
+		phase = LaunchDiagnostics.Start();
+		var fromSource = carrier == null && graph.Application.IsSourceRun;
+		var registry = new ScriptUnits(graph, units, assemblies, identities, context, carrier,
+			isCompiled ?? (fromSource ? false : Accessors.IsCompiledHost(carrier)), fromSource, keepGraph);
 		LaunchDiagnostics.End("client-registry", phase);
-		foreach (var assembly in assemblies)
-			registrations.Add(assembly, registry);
+		foreach (var assembly in assemblies.Distinct())
+			registrations.AddOrUpdate(assembly, registry);
 		return registry.EntryAssembly;
+	}
+
+	// A name for each instance from the one it is named after, from `first` on, which no assembly of the process has had.
+	private static void Name(CompiledUnitGraph graph, UnitLinker.Identity[] identities, int first)
+	{
+		for (var index = first; index < identities.Length; index++)
+		{
+			if (identities[index].AssemblyName != null) continue;
+			var source = graph.Instances[index].Source;
+			var logical = source.GroupFiles.Length != 0 ? source.Files[source.GroupFiles[0]].Name : graph.Instances[index].CodeId;
+			var name = UnitNames.NewInstanceName(logical);
+			identities[index] = new(name, name);
+		}
 	}
 
 	/// <summary>
 	/// Loads what an import's graph adds to the running graph of <paramref name="registry"/>, or returns null with the
 	/// reason in <paramref name="error"/>. The graph starts with the instances the registry has loaded, at their places,
-	/// which its new instances bind to; nothing in them is initialized or run here.
+	/// which its new instances bind to under the names they were loaded with. Nothing in them is initialized or run here.
 	/// </summary>
 	internal static ScriptUnits.Added LoadImport(ScriptUnits registry, CompiledUnitGraph graph, out string error)
 	{
@@ -58,83 +95,63 @@ public static class CompiledUnitLoader
 		try
 		{
 			var units = UnitsOf(graph);
-			return registry.Add(graph, units, LoadInstances(graph, units, registry.Assemblies), loaded.Length, out error);
+			var identities = new UnitLinker.Identity[graph.Instances.Length];
+			for (var index = 0; index < loaded.Length; index++)
+				identities[index] = loaded[index].Identity;
+			Name(graph, identities, loaded.Length);
+			var assemblies = LoadInstances(graph, units, registry.Context, identities, loaded.Length, null, registry.Assemblies);
+			return registry.Add(graph, units, assemblies, identities, loaded.Length, out error);
 		}
 		catch (Exception e) when (e is InvalidDataException or TypeLoadException or BadImageFormatException or InvalidOperationException
-			or IndexOutOfRangeException)
+			or IndexOutOfRangeException or FileLoadException)
 		{
 			error = "Module.Import: the compiled module is unusable: " + e.Message;
 			return null;
 		}
 	}
 
-	internal static void RegisterImport(ScriptUnits registry, IEnumerable<Assembly> assemblies)
-	{
-		foreach (var assembly in assemblies)
-			registrations.Add(assembly, registry);
-	}
-
 	private static CompiledUnit[] UnitsOf(CompiledUnitGraph graph) => [.. graph.Instances.Select(instance => graph.GetUnit(instance.CodeId))];
 
-	// Loads the instances after those of `loaded`, which keep their assemblies, each into a context of its own.
-	private static Assembly[] LoadInstances(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] loaded)
+	// Links and loads the instances from `first` on into the program's context; the carrier is loaded already. Every one is
+	// loaded before any type of them is resolved, so the references between them bind by name in any order.
+	private static Assembly[] LoadInstances(CompiledUnitGraph graph, CompiledUnit[] units, AssemblyLoadContext context,
+		UnitLinker.Identity[] identities, int first, Assembly carrier, Assembly[] loaded)
 	{
-		var phase = LaunchDiagnostics.Start();
-		var instances = graph.Instances;
-		var contexts = new UnitAssemblyLoadContext[instances.Length];
-		var assemblies = new Assembly[instances.Length];
+		var assemblies = new Assembly[graph.Instances.Length];
 		loaded.CopyTo(assemblies, 0);
-		for (var index = loaded.Length; index < contexts.Length; index++)
+		for (var index = first; index < assemblies.Length; index++)
 		{
-			contexts[index] = new UnitAssemblyLoadContext($"Keysharp unit {instances[index].CodeId} instance {index}", ResolveShared);
-			contexts[index].ResolvingUnmanagedDll += ResolveNative;
-		}
-		for (var index = loaded.Length; index < contexts.Length; index++)
-		{
-			for (var slot = 0; slot < instances[index].Bindings.Length; slot++)
+			if (units[index].IsCarrier)
 			{
-				var target = instances[index].Bindings[slot];
-				var requested = CompiledUnitIdentity.DependencyName(units[target].Descriptor.NameId, slot);
-				contexts[index].Bind(requested, () => assemblies[target]
-					?? throw new InvalidDataException($"Compiled-unit dependency instance {target} has not been loaded."));
+				assemblies[index] = carrier ?? throw new InvalidDataException("A run-time import cannot carry its own program.");
+				continue;
 			}
-			contexts[index].Connect();
+			var slots = new UnitLinker.Identity[graph.Instances[index].Bindings.Length];
+			for (var slot = 0; slot < slots.Length; slot++)
+				slots[slot] = identities[graph.Instances[index].Bindings[slot]];
+			var linked = UnitLinker.Link(units[index].LoadImage(), units[index].Descriptor.Vocabulary, identities[index], slots);
+			using var stream = new MemoryStream(linked, writable: false);
+			assemblies[index] = context.LoadFromStream(stream);
 		}
-		LaunchDiagnostics.End("client-contexts", phase);
-		phase = LaunchDiagnostics.Start();
-		for (var index = loaded.Length; index < instances.Length; index++)
-			assemblies[index] = contexts[index].LoadImage(units[index].CodeImage);
-		LaunchDiagnostics.End("client-assemblies", phase);
 		return assemblies;
 	}
 
-	private static readonly (string Name, Assembly Assembly)[] sharedAnchors =
-		[Anchor(typeof(Script).Assembly), Anchor(typeof(object).Assembly)];
-
-	private static (string Name, Assembly Assembly) Anchor(Assembly assembly) => (assembly.GetName().Name, assembly);
-
-	private static Assembly ResolveShared(AssemblyName name)
+	/// <summary>The context a program shares with the assembly carrying it, which finds the host's assemblies as a unit's does.</summary>
+	private static AssemblyLoadContext ContextOf(Assembly carrier)
 	{
-		foreach (var (anchorName, assembly) in sharedAnchors)
-			if (string.Equals(name.Name, anchorName, StringComparison.OrdinalIgnoreCase)) return assembly;
-		var host = AssemblyLoadContext.GetLoadContext(typeof(Script).Assembly) ?? AssemblyLoadContext.Default;
-		try { return host.LoadFromAssemblyName(name); }
-		catch (FileNotFoundException) when (host != AssemblyLoadContext.Default)
+		var context = AssemblyLoadContext.GetLoadContext(carrier) ?? AssemblyLoadContext.Default;
+		if (context is not ProgramLoadContext && context != AssemblyLoadContext.Default && context != AssemblyLoadContext.GetLoadContext(typeof(Script).Assembly))
 		{
-			return AssemblyLoadContext.Default.LoadFromAssemblyName(name);
+			context.Resolving += (_, name) => ProgramLoadContext.ResolveShared(name);
+			context.ResolvingUnmanagedDll += ProgramLoadContext.ResolveNative;
 		}
+		return context;
 	}
-
-	private static nint ResolveNative(Assembly assembly, string name) =>
-#if LINUX
-		Keysharp.Internals.Os.NativeDependencyLoader.ResolveNativeFallback(name, assembly) is not 0 and var shipped ? shipped :
-#endif
-		Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(name);
 
 	internal static void WriteRuntimeGraph(Stream stream, CompiledUnitGraph graph)
 	{
 		var phase = LaunchDiagnostics.Start();
-		CompiledUnitFormat.WriteRuntime(stream, graph);
+		CompiledUnitFormat.Write(stream, graph, interfaces: false);
 		LaunchDiagnostics.End("reply-write", phase);
 	}
 
@@ -143,17 +160,17 @@ public static class CompiledUnitLoader
 	{
 		private readonly CompiledUnitGraph graph;
 		private Snapshot(CompiledUnitGraph graph) => this.graph = graph;
-		internal static Snapshot Read(Stream stream, bool fromDaemon = false)
+		internal static Snapshot Read(Stream stream)
 		{
 			var phase = LaunchDiagnostics.Start();
-			var snapshot = new Snapshot(CompiledUnitFormat.ReadRuntime(stream, fromDaemon));
+			var snapshot = new Snapshot(CompiledUnitFormat.Read(stream));
 			LaunchDiagnostics.End("receive-decode-validate", phase);
 			return snapshot;
 		}
 		internal static Snapshot FromGraph(CompiledUnitGraph graph) => graph == null ? null : new(graph);
 		internal string ScriptPath => graph.Application.ScriptPath;
 		internal long CodeBytes => graph.Units.Sum(unit => (long)unit.CodeImage.Length);
-		internal Assembly Load(Assembly owner = null, bool? isCompiled = null) => LoadCore(graph, owner, isCompiled, canonical: false);
+		internal Assembly Load(bool? isCompiled = null) => LoadProgram(graph, null, isCompiled, keepGraph: false);
 		internal void Write(Stream stream) => WriteRuntimeGraph(stream, graph);
 	}
 
@@ -164,69 +181,41 @@ public static class CompiledUnitLoader
 	public static int Execute(Assembly entry, string[] args) => registrations.TryGetValue(entry, out var units)
 		? units.Run(args) : throw new InvalidOperationException("The assembly has no compiled-unit registration.");
 
-	/// <summary>Loads and runs what a compiled assembly carries.</summary>
-	public static int Run(Assembly compiled, string[] args) => Run(compiled, args, null);
-
-	public static int Run(Assembly compiled, string[] args, bool? isCompiled) => Execute(LoadCompiled(compiled, isCompiled), args);
-
 	/// <summary>
-	/// Runs a program built from an exported C# project: <paramref name="program"/> is the assembly the project built,
-	/// already loaded, and carries the metadata its code was lowered with. It is registered as the graph's one instance
-	/// and then started as a compiled artifact is. Its startup type must not be the program type, whose fields read this
+	/// Runs a compiled program: <paramref name="program"/> is its assembly, already loaded, which carries the metadata its
+	/// code was lowered with and the units it binds. A .cks, .dll and executable that Keysharp wrote and a program built from
+	/// a transpiled C# project all start here. Its startup type must not be the program type, whose fields read this
 	/// registration when they initialize.
 	/// </summary>
-	public static int RunProgram(Assembly program, string[] args) => Run(program, args);
+	public static int RunProgram(Assembly program, string[] args) => Execute(LoadCompiled(program), args);
 
 	/// <summary>
 	/// Runs a program compiled outside Keysharp without metadata, such as Keysharp.OutputTest, from the graph
-	/// <see cref="DescribeProgram"/> gives it. As with an exported project, the caller is not the program type.
+	/// <see cref="DescribeProgram"/> gives it. As with a transpiled project, the caller is not the program type.
 	/// </summary>
 	public static int RunProgram(Type program, string[] args)
 	{
 		var graph = DescribeProgram(program);
 		if (graph.Schedule.Entry == null)
 			throw new InvalidOperationException($"{program.FullName} has no module to run.");
-		var entry = ScriptExecutionState.Assembly = RegisterProgram(program.Assembly, graph, isCompiled: null);
-		return Execute(entry, args);
+		var registry = AsOneInstance(program, graph, isCompiled: null);
+		registrations.AddOrUpdate(program.Assembly, registry);
+		ScriptExecutionState.Assembly = program.Assembly;
+		return Execute(program.Assembly, args);
 	}
 
-	/// <summary>
-	/// Loads what a compiled assembly carries: the graph in a <c>.cks</c>, <c>.dll</c> or executable that Keysharp wrote,
-	/// or the metadata of a program built from an exported C# project, whose code is the assembly itself.
-	/// </summary>
+	/// <summary>Loads what a compiled program's assembly carries and returns the assembly of its entry module.</summary>
 	internal static Assembly LoadCompiled(Assembly compiled, bool? isCompiled = null)
 	{
-		Assembly entry;
-		if (compiled.GetManifestResourceStream(CompiledUnitFormat.ResourceName) is { } artifact)
-		{
-			using (artifact)
-				entry = Snapshot.Read(artifact).Load(compiled, isCompiled);
-		}
-		else if (compiled.GetManifestResourceStream(CompiledUnitFormat.ProgramResourceName) is { } program)
-		{
-			using (program)
-				entry = RegisterProgram(compiled, CompiledUnitFormat.ReadProgram(program), isCompiled);
-		}
-		else
-			throw new InvalidDataException("The compiled script has no supported compiled-unit record. Recompile it with this version of Keysharp.");
-		return ScriptExecutionState.Assembly = entry;
+		using var stream = compiled.GetManifestResourceStream(CompiledUnitFormat.ResourceName)
+			?? throw new InvalidDataException("The compiled script has no supported compiled-unit record. Recompile it with this version of Keysharp.");
+		var graph = CompiledUnitFormat.Read(stream, skipInterfaces: true);
+		return ScriptExecutionState.Assembly = LoadProgram(graph, compiled, isCompiled, keepGraph: false);
 	}
 
-	private static Assembly RegisterProgram(Assembly program, CompiledUnitGraph graph, bool? isCompiled)
-	{
-		registrations.Add(program, AsOneInstance(program, graph, isCompiled ?? Accessors.IsCompiledHost(program)));
-		// The launcher loads a program from its file or bytes into a context of its own, which resolves as a unit's does.
-		var context = AssemblyLoadContext.GetLoadContext(program);
-		if (context != AssemblyLoadContext.Default && context != AssemblyLoadContext.GetLoadContext(typeof(Script).Assembly))
-		{
-			context.Resolving += (_, name) => ResolveShared(name);
-			context.ResolvingUnmanagedDll += ResolveNative;
-		}
-		return program;
-	}
-
-	private static ScriptUnits AsOneInstance(Assembly program, CompiledUnitGraph graph, bool? isCompiled) =>
-		new(graph, UnitsOf(graph), [program], program, isCompiled, isSourceExecution: false, canonical: false);
+	private static ScriptUnits AsOneInstance(Type program, CompiledUnitGraph graph, bool? isCompiled) =>
+		new(graph, UnitsOf(graph), [program.Assembly], [new(program.Assembly.GetName().Name, program.Namespace)],
+			AssemblyLoadContext.GetLoadContext(program.Assembly), program.Assembly, isCompiled, isSourceExecution: false, keepGraph: false);
 
 	/// <summary>
 	/// The graph of code compiled outside Keysharp without metadata, a hand-written program or the C# host of a script:
@@ -266,10 +255,11 @@ public static class CompiledUnitLoader
 			};
 		}
 
+		var prefix = string.IsNullOrEmpty(program.Namespace) ? 0 : program.Namespace.Length + 1;
 		var descriptor = new UnitDescriptor
 		{
-			ProgramTypeName = program.FullName,
-			Modules = [.. modules.Select((type, slot) => new CompiledModuleInterface { Address = new(-1, slot, type.FullName) })],
+			ProgramTypeName = program.FullName[prefix..],
+			Modules = [.. modules.Select((type, slot) => new CompiledModuleInterface { Address = new(-1, slot, type.FullName[prefix..]) })],
 		};
 		return new()
 		{
@@ -285,26 +275,87 @@ public static class CompiledUnitLoader
 	/// host its description. A host is not registered, as one assembly can create scripts for several of its types.
 	/// </summary>
 	internal static ScriptUnits ForScript(Type program) =>
-		ForProgram(program) ?? AsOneInstance(program.Assembly, DescribeProgram(program), isCompiled: null);
+		ForProgram(program) ?? AsOneInstance(program, DescribeProgram(program), isCompiled: null);
 
 	/// <summary>The units the assembly of <paramref name="program"/> is registered with, or null.</summary>
 	internal static ScriptUnits ForProgram(Type program) => registrations.TryGetValue(program.Assembly, out var units) ? units : null;
+
+	/// <summary>The holder type of the entry module of the program <paramref name="entry"/> was loaded as, which a script is
+	/// created for.</summary>
+	internal static Type EntryProgram(Assembly entry) => registrations.TryGetValue(entry, out var units) ? units.EntryProgram
+		: throw new InvalidOperationException("The assembly has no compiled-unit registration.");
+
+	/// <summary>Whether a program has registered <paramref name="assembly"/> as one of its units.</summary>
+	internal static bool IsRegistered(Assembly assembly) => registrations.TryGetValue(assembly, out _);
+
+	internal static void Register(ScriptUnits registry, IEnumerable<Assembly> assemblies)
+	{
+		foreach (var assembly in assemblies)
+			registrations.AddOrUpdate(assembly, registry);
+	}
 
 	internal static string GetModuleName(Type type) => registrations.TryGetValue(type.Assembly, out var units)
 		? units.GetModuleName(type) : null;
 }
 
 /// <summary>
+/// The context of one program: its units, a run-time import's and imported artifacts' included. A reference between
+/// them binds by exact name to an assembly already loaded here, which is the CLR's ordinary rule, so nothing resolves
+/// between units. Every other reference falls to the context of the host.
+/// </summary>
+internal sealed class ProgramLoadContext : AssemblyLoadContext
+{
+	private static readonly (string Name, Assembly Assembly)[] sharedAnchors =
+		[Anchor(typeof(Script).Assembly), Anchor(typeof(object).Assembly)];
+
+	// The runtime compares the name of an assembly a context returns culture-sensitively, which starts ICU collation, about
+	// 20 ms of a launch. Where the host runs in the default context, that context binds its assemblies natively instead,
+	// and only what it cannot bind, such as a package assembly, reaches the shared resolver.
+	private static readonly bool hostBindsNatively = GetLoadContext(typeof(Script).Assembly) == Default;
+
+	internal ProgramLoadContext() : base("Keysharp program", isCollectible: false)
+	{
+		Resolving += (_, name) => UnitNames.IsUnitName(name.Name) ? null : ResolveShared(name);
+		ResolvingUnmanagedDll += ResolveNative;
+	}
+
+	protected override Assembly Load(AssemblyName name) =>
+		hostBindsNatively || UnitNames.IsUnitName(name.Name) ? null : ResolveShared(name);
+
+	private static (string Name, Assembly Assembly) Anchor(Assembly assembly) => (assembly.GetName().Name, assembly);
+
+	internal static Assembly ResolveShared(AssemblyName name)
+	{
+		foreach (var (anchorName, assembly) in sharedAnchors)
+			if (string.Equals(name.Name, anchorName, StringComparison.OrdinalIgnoreCase)) return assembly;
+		var host = GetLoadContext(typeof(Script).Assembly) ?? Default;
+		try { return host.LoadFromAssemblyName(name); }
+		catch (FileNotFoundException) when (host != Default)
+		{
+			return Default.LoadFromAssemblyName(name);
+		}
+	}
+
+	internal static nint ResolveNative(Assembly assembly, string name) =>
+#if LINUX
+		Keysharp.Internals.Os.NativeDependencyLoader.ResolveNativeFallback(name, assembly) is not 0 and var shipped ? shipped :
+#endif
+		Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(name);
+}
+
+/// <summary>
 /// The loaded instances of one running graph, their source metadata, its schedule and its application. Generated code
 /// addresses locations as its instance's site base plus a unit-local site, so a location stored in any frame
 /// identifies its emitting instance. A run-time import adds instances after the others, which keep their places; what
-/// describes the loaded instances is replaced as a whole when it does, so a reader on any thread sees one state.
+/// describes the loaded instances is replaced as a whole when it does, so a reader on any thread sees one state. An
+/// instance is known by its holder type, not by its assembly, which may hold others.
 /// </summary>
 public sealed class ScriptUnits
 {
 	internal sealed class Instance
 	{
 		internal Assembly Assembly;
+		internal UnitLinker.Identity Identity;
 		internal Assembly[] Dependencies;
 		internal int[] Bindings;
 		internal Type Program;
@@ -313,8 +364,8 @@ public sealed class ScriptUnits
 		internal int SiteBase;
 		internal int FileBase;
 		internal Type[] ModuleTypes;
-		// The custom #Module AHK the instance's code was compiled with. A custom AHK merges every source group of its
-		// compilation into one unit, so it is in the same instance as each module that sees it.
+		// The custom #Module AHK the instance's code was compiled with: its own module, or that of another unit of the
+		// compilation it belongs to.
 		internal Type CustomAhk;
 		// The application's own code, rather than a library compiled as an artifact, which keeps its own AHK module.
 		internal bool IsApplicationCode;
@@ -344,7 +395,7 @@ public sealed class ScriptUnits
 	private sealed class RegistryState
 	{
 		internal Instance[] Instances { get; init; } = [];
-		internal Dictionary<Assembly, Instance> ByAssembly { get; init; } = [];
+		internal Dictionary<Type, Instance> ByProgram { get; init; } = [];
 		// Every module is indexed, even when its presentation metadata omits its name.
 		internal Dictionary<Type, string> ModuleNames { get; init; } = [];
 		internal SourceFile[] Files { get; init; } = [];
@@ -360,7 +411,6 @@ public sealed class ScriptUnits
 	private RegistryState state = new();
 	private RegistryState Current => Volatile.Read(ref state);
 	private Instance[] instances => Current.Instances;
-	private Dictionary<Assembly, Instance> byAssembly => Current.ByAssembly;
 	private Dictionary<Type, string> moduleNames => Current.ModuleNames;
 	private SourceFile[] files => Current.Files;
 	private readonly bool isSourceExecution;
@@ -375,16 +425,17 @@ public sealed class ScriptUnits
 	/// <summary>The script's run-time imports.</summary>
 	internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(this));
 
-	internal ScriptUnits(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, Assembly artifactOwner, bool? isCompiled, bool isSourceExecution,
-		bool canonical)
+	internal ScriptUnits(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, UnitLinker.Identity[] identities,
+		AssemblyLoadContext context, Assembly artifactOwner, bool? isCompiled, bool isSourceExecution, bool keepGraph)
 	{
 		ArtifactOwner = artifactOwner;
+		Context = context;
 		IsCompiled = isCompiled;
 		this.isSourceExecution = isSourceExecution;
 		// Only code that calls Module.Import requires the compiler; any other run lets the graph go once it is loaded.
-		launchGraph = canonical && units.Any(unit => unit.Descriptor.RequiredComponents.Contains(ScriptingComponentIds.Compiler)) ? graph : null;
+		launchGraph = keepGraph && units.Any(unit => unit.Descriptor.RequiredComponents.Contains(ScriptingComponentIds.Compiler)) ? graph : null;
 		application = graph.Application;
-		launch = Add(graph, units, assemblies, 0, out _);
+		launch = Add(graph, units, assemblies, identities, 0, out _);
 		entryReference = graph.Schedule.Entry;
 		// A host's graph has no module to enter.
 		if (entryReference != null)
@@ -398,7 +449,7 @@ public sealed class ScriptUnits
 	/// and phase method is resolved before anything is published, so a graph that names a missing one fails before
 	/// #Startup and leaves the running ones as they were. Launch and <see cref="ModuleImports"/> serialize the calls.
 	/// </summary>
-	internal Added Add(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, int first, out string error)
+	internal Added Add(CompiledUnitGraph graph, CompiledUnit[] units, Assembly[] assemblies, UnitLinker.Identity[] identities, int first, out string error)
 	{
 		var previous = Current;
 		// An import's own embedded files are its application's resources; the running application keeps its own.
@@ -416,15 +467,17 @@ public sealed class ScriptUnits
 			var dependencies = new Assembly[bindings.Length];
 			for (var slot = 0; slot < bindings.Length; slot++)
 				dependencies[slot] = assemblies[bindings[slot]];
+			var prefix = string.IsNullOrEmpty(identities[index].Namespace) ? "" : identities[index].Namespace + ".";
 			var moduleTypes = new Type[descriptor.Modules.Length];
 			for (var module = 0; module < moduleTypes.Length; module++)
-				moduleTypes[module] = assemblies[index].GetType(descriptor.Modules[module].Address.TypeName, throwOnError: true);
+				moduleTypes[module] = assemblies[index].GetType(prefix + descriptor.Modules[module].Address.TypeName, throwOnError: true);
 			var instance = created[index - first] = new Instance
 			{
 				Assembly = assemblies[index],
+				Identity = identities[index],
 				Dependencies = dependencies,
 				Bindings = bindings,
-				Program = assemblies[index].GetType(descriptor.ProgramTypeName, throwOnError: true),
+				Program = assemblies[index].GetType(prefix + descriptor.ProgramTypeName, throwOnError: true),
 				Descriptor = descriptor,
 				Source = source,
 				SiteBase = siteBase,
@@ -443,6 +496,15 @@ public sealed class ScriptUnits
 			siteBase = checked(siteBase + source.Sites.Length);
 			allFiles.AddRange(source.Files);
 		}
+		// A compiled artifact's units fall back to its own custom AHK, which only one of them declares.
+		foreach (var instance in created)
+			if (instance.CustomAhk == null && !instance.IsApplicationCode)
+				foreach (var other in created)
+					if (other.CustomAhk != null && other.Assets == instance.Assets && Variables.IsCustomAhk(other.CustomAhk))
+					{
+						instance.CustomAhk = other.CustomAhk;
+						break;
+					}
 		Instance At(int index) => index < first ? previous.Instances[index] : created[index - first];
 
 		Type ModuleType(GraphModuleReference module)
@@ -523,22 +585,24 @@ public sealed class ScriptUnits
 			{
 				var file = ResolveLineFile(instance, loads[i].Site);
 				instance.DllPaths[i] = ExpandDllPath(loads[i].Path, file);
-				instance.DllDirectories[i] = file is { Length: > 0 } && file != "*" ? Path.GetDirectoryName(file) : loads[i].Directory;
+				instance.DllDirectories[i] = file is { Length: > 0 } && file != "*" ? Path.GetDirectoryName(file) : null;
 			}
 		}
 
-		var assemblyMap = new Dictionary<Assembly, Instance>(previous.ByAssembly);
+		var programMap = new Dictionary<Type, Instance>(previous.ByProgram);
 		var names = new Dictionary<Type, string>(previous.ModuleNames);
 		foreach (var instance in created)
 		{
-			assemblyMap.Add(instance.Assembly, instance);
+			programMap.Add(instance.Program, instance);
 			foreach (var type in instance.ModuleTypes)
 				names.Add(type, null);
+			var prefix = string.IsNullOrEmpty(instance.Identity.Namespace) ? "" : instance.Identity.Namespace + ".";
 			foreach (var name in instance.Source.ModuleNames)
-				names[instance.Assembly.GetType(name.TypeName, throwOnError: true)] = name.Name;
+				names[instance.Assembly.GetType(prefix + name.TypeName, throwOnError: true)] = name.Name;
 		}
 		var applicationAhk = previous.ApplicationAhk;
-		if (applicationAhk.Type == null && System.Array.FindIndex(created, instance => instance.IsApplicationCode && instance.CustomAhk != null) is var ahk and >= 0)
+		if (applicationAhk.Type == null && System.Array.FindIndex(created, instance => instance.IsApplicationCode && instance.CustomAhk != null
+			&& System.Array.IndexOf(instance.ModuleTypes, instance.CustomAhk) >= 0) is var ahk and >= 0)
 		{
 			var holder = created[ahk];
 			var slot = holder.Descriptor.Modules[System.Array.IndexOf(holder.ModuleTypes, holder.CustomAhk)].Address.ModuleSlot;
@@ -559,7 +623,7 @@ public sealed class ScriptUnits
 			SourceFiles = sourceFiles,
 			ModuleTypes = [.. registeredTypes],
 			ModuleNames = names,
-			ByAssembly = assemblyMap,
+			ByProgram = programMap,
 			Instances = [.. previous.Instances, .. created],
 			ApplicationAhk = applicationAhk,
 		};
@@ -573,17 +637,27 @@ public sealed class ScriptUnits
 			// identifies this script.
 			foreach (var (extension, extended) in addedExtensions)
 				Script.TheScript.Vars.Extend(extension, extended, ImportsOf(next, extension));
-			CompiledUnitLoader.RegisterImport(this, created.Select(instance => instance.Assembly));
+			CompiledUnitLoader.Register(this, created.Select(instance => instance.Assembly));
 		}
 		Volatile.Write(ref state, next);
 		return added;
 	}
 
+	// The instance holding a type: the one whose holder is its outermost declaring type.
+	private static Instance InstanceOf(RegistryState state, Type type)
+	{
+		if (type == null) return null;
+		while (type.DeclaringType is { } outer) type = outer;
+		return state.ByProgram.GetValueOrDefault(type);
+	}
+
 	internal bool IsSourceExecution => isSourceExecution;
 	internal bool? IsCompiled { get; }
-	/// <summary>The bootstrap assembly of the artifact the graph was read from, the assembly of a program or host that is its
-	/// graph's one instance, or null for a run from source.</summary>
+	/// <summary>The assembly of the compiled program the graph was read from, which is one of its units, the assembly of a
+	/// program or host that is its graph's one instance, or null for a run from source.</summary>
 	internal Assembly ArtifactOwner { get; }
+	/// <summary>The program's load context, which a run-time import loads its units into.</summary>
+	internal AssemblyLoadContext Context { get; }
 	internal Assembly EntryAssembly => entry.Assembly;
 	/// <summary>The holder of the entry module, which identifies the running script.</summary>
 	internal Type EntryProgram => entry?.Program;
@@ -598,7 +672,7 @@ public sealed class ScriptUnits
 	internal Assembly[] Assemblies => [.. instances.Select(instance => instance.Assembly)];
 	internal Assembly[] ResolutionAssemblies(Type module)
 	{
-		var instance = module != null && byAssembly.TryGetValue(module.Assembly, out var owner) ? owner : entry;
+		var instance = InstanceOf(Current, module) ?? entry;
 		return instance != null ? [instance.Assembly, .. instance.Dependencies] : module != null ? [module.Assembly] : [];
 	}
 	internal string ScriptFullPath => IsCompiled == true && ArtifactOwner != null
@@ -619,6 +693,15 @@ public sealed class ScriptUnits
 		using var stream = ArtifactOwner?.GetManifestResourceStream(CompiledUnitFormat.ResourceName);
 		if (stream == null) return null;
 		var graph = CompiledUnitFormat.Read(stream);
+		// The program's own unit is the file it runs from, which an import's code may be compiled against.
+		if (graph.Units.Any(unit => unit.IsCarrier))
+		{
+			var file = !string.IsNullOrEmpty(ArtifactOwner.Location) ? ArtifactOwner.Location : ScriptExecutionState.SourcePath;
+			if (string.IsNullOrEmpty(file) || !File.Exists(file))
+				return null;
+			var image = File.ReadAllBytes(file);
+			graph = graph with { Units = [.. graph.Units.Select(unit => unit.IsCarrier ? unit with { CodeImage = image } : unit)] };
+		}
 		using var packageStream = OpenApplicationResource(PackageManifest.ResourceName);
 		if (packageStream == null) return graph;
 		var packages = PackageManifest.FromStream(packageStream)
@@ -658,17 +741,17 @@ public sealed class ScriptUnits
 	internal IEnumerable<string> AssetNames(Type module) => AssetsOf(module)?.Keys ?? ApplicationResourceNames;
 
 	private IReadOnlyDictionary<string, byte[]> AssetsOf(Type module) =>
-		module != null && byAssembly.TryGetValue(module.Assembly, out var instance) ? instance.Assets : null;
+		InstanceOf(Current, module)?.Assets;
 
 	/// <summary>Whether <paramref name="type"/> is the generated holder of one of the graph's instances.</summary>
-	internal bool IsProgramType(Type type) => type != null && byAssembly.TryGetValue(type.Assembly, out var instance) && instance.Program == type;
+	internal bool IsProgramType(Type type) => type != null && Current.ByProgram.ContainsKey(type);
 
 	/// <summary>The names <paramref name="module"/> imports, decoded from its instance's table.</summary>
 	internal CompiledImportTable.Entry[] ImportsOf(Type module) => ImportsOf(Current, module);
 
 	private static CompiledImportTable.Entry[] ImportsOf(RegistryState state, Type module)
 	{
-		if (!state.ByAssembly.TryGetValue(module.Assembly, out var instance))
+		if (InstanceOf(state, module) is not { } instance)
 			return [];
 		var position = System.Array.IndexOf(instance.ModuleTypes, module);
 		if (position < 0)
@@ -691,7 +774,7 @@ public sealed class ScriptUnits
 	/// The custom AHK module the code of <paramref name="module"/> falls back to, or null: its instance's own, or the
 	/// application's for the application's code, which a run-time import can declare after the code was compiled.
 	/// </summary>
-	internal Type CapturedAhk(Type module) => module != null && byAssembly.TryGetValue(module.Assembly, out var instance)
+	internal Type CapturedAhk(Type module) => InstanceOf(Current, module) is { } instance
 		? instance.CustomAhk ?? (instance.IsApplicationCode ? Current.ApplicationAhk.Type : null) : null;
 
 	/// <summary>The application's own AHK module by its place in the running graph, or null when it has none.</summary>
@@ -774,8 +857,11 @@ public sealed class ScriptUnits
 
 	private static void RegisterOperators(Instance[] added)
 	{
-		foreach (var instance in added.Where(instance => instance.Descriptor.HasOperators))
-			Script.TheScript.Operators.Register((OperatorManifest)GetOperatorManifestField(instance).GetValue(null));
+		// One registration, as a base and a derived class can be in units added together that bind each other.
+		var manifests = added.Where(instance => instance.Descriptor.HasOperators)
+			.Select(instance => (OperatorManifest)GetOperatorManifestField(instance).GetValue(null)).ToArray();
+		if (manifests.Length != 0)
+			Script.TheScript.Operators.Register(manifests.Length == 1 ? manifests[0] : new OperatorManifest([.. manifests.SelectMany(manifest => manifest.Declarations)]));
 	}
 
 	private static FieldInfo GetOperatorManifestField(Instance instance) =>
@@ -851,16 +937,18 @@ public sealed class ScriptUnits
 	/// <summary>Runs the <c>#DllLoad</c> at <paramref name="location"/>, its path as it was expanded before <c>#Startup</c>.</summary>
 	internal void LoadDll(Script script, int location)
 	{
-		var load = GetDllLoad(location);
-		script.LoadDll(load.Path, !load.IgnoreMissing, load.Directory);
+		var (load, directory) = GetDllLoad(location);
+		script.LoadDll(load.Path, !load.IgnoreMissing, directory);
 	}
 
-	internal SourceDllLoad GetDllLoad(int location)
+	/// <summary>The <c>#DllLoad</c> at <paramref name="location"/> as expanded at launch, with the folder of the file it is
+	/// written in, which the load searches.</summary>
+	internal (SourceDllLoad Load, string Directory) GetDllLoad(int location)
 	{
 		var (instance, site) = Find(location);
 		var index = instance == null ? -1 : System.Array.FindIndex(instance.Source.DllLoads, load => load.Site == site);
 		if (index < 0) throw new InvalidOperationException("No #DllLoad is recorded at this location.");
-		return instance.Source.DllLoads[index] with { Path = instance.DllPaths[index], Directory = instance.DllDirectories[index] };
+		return (instance.Source.DllLoads[index] with { Path = instance.DllPaths[index] }, instance.DllDirectories[index]);
 	}
 
 	private string ExpandDllPath(string path, string lineFile) => PathVariables.Expand(path, name =>
@@ -940,7 +1028,7 @@ public sealed class ScriptUnits
 		return text.Append("\nFor more details, read the documentation for #Warn.").ToString();
 	}
 
-	private Instance GetInstance(Type owner) => owner != null && byAssembly.TryGetValue(owner.Assembly, out var instance) ? instance
+	private Instance GetInstance(Type owner) => InstanceOf(Current, owner) is { } instance ? instance
 		: throw new InvalidOperationException("The source site belongs to another compiled unit.");
 }
 
@@ -980,47 +1068,3 @@ public partial class Script
 		: throw new ArgumentException($"Invalid #SingleInstance mode '{mode}'. Expected Force, Ignore, Prompt or Off.");
 }
 
-/// <summary>One unit instance, resolving exact dependency identities to the selected graph instances.</summary>
-internal sealed class UnitAssemblyLoadContext : AssemblyLoadContext
-{
-	// The runtime compares the name of an assembly a context returns culture-sensitively, which starts ICU collation, about
-	// 20 ms of a launch. Where the host runs in the default context, that context binds its assemblies natively instead,
-	// and only what it cannot bind, such as a package assembly, reaches the shared resolver.
-	private static readonly bool hostBindsNatively = GetLoadContext(typeof(Script).Assembly) == Default;
-	private readonly Func<AssemblyName, Assembly> shared;
-	private readonly Dictionary<string, Func<Assembly>> bindings = new(StringComparer.OrdinalIgnoreCase);
-	private readonly HashSet<string> bindingNames = new(StringComparer.OrdinalIgnoreCase);
-	private bool connected;
-
-	internal UnitAssemblyLoadContext(string label, Func<AssemblyName, Assembly> shared) : base(label, isCollectible: false)
-	{
-		this.shared = shared;
-		if (hostBindsNatively)
-			Resolving += (_, name) => this.shared(name);
-	}
-
-	internal void Bind(AssemblyName requested, Func<Assembly> target)
-	{
-		if (connected) throw new InvalidOperationException("The unit context is already connected.");
-		if (!bindings.TryAdd(requested.FullName, target))
-			throw new InvalidDataException($"Duplicate compiled-unit binding: {requested}.");
-		bindingNames.Add(requested.Name);
-	}
-
-	internal void Connect() => connected = true;
-
-	internal Assembly LoadImage(byte[] image)
-	{
-		connected = true;
-		using var stream = new MemoryStream(image, writable: false);
-		return LoadFromStream(stream);
-	}
-
-	protected override Assembly Load(AssemblyName name)
-	{
-		if (bindings.TryGetValue(name.FullName, out var resolve)) return resolve();
-		if (bindingNames.Contains(name.Name ?? "") || CompiledUnitIdentity.IsUnitName(name.Name) || CompiledUnitIdentity.HasUnitKey(name))
-			throw new FileLoadException($"Missing or invalid compiled-unit dependency binding: {name}.");
-		return hostBindsNatively ? null : shared(name);
-	}
-}

@@ -153,8 +153,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode. A block sees the preprocessor symbols its C# names, and DEBUG and TRACE, where they are defined.",
-                     "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; ProviderDeploymentTests.InlineNamesFromPackageConstants; DirectiveTests.CSharpNativeResolver"
+                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode. A block sees the preprocessor symbols its C# names, and DEBUG and TRACE, where they are defined. CallerFilePath gives the module's file name and CallerLineNumber a line of the generated C#, which can change between releases.",
+                     "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; ProviderDeploymentTests.InlineNamesFromPackageConstants; DirectiveTests.CSharpNativeResolver; CompiledUnitLinkTests.CallerFilePathIsTheModuleFileName; CompiledUnitLinkTests.AccessAcrossFilesIsOneAssemblys"
                  },
                  {
                      "category":  "Environment/System",

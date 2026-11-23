@@ -255,7 +255,7 @@ public class FileAndDirTests : TestRunner
 		{
 			Environment.CurrentDirectory = temp;
 			ScriptExecutionState.Assembly = CompiledUnitLoader.Load(memoryCompilation.CompiledGraph, isCompiled: false);
-			using (var sourceScript = new Script(ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program", throwOnError: true))
+			using (var sourceScript = new Script(CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly))
 				{ ErrorStdOut = true, SuppressErrorOccurredDialog = true, NoTrayIcon = true, NoMainWindow = true })
 			{
 				sourceScript.SetApplicationName();
@@ -265,8 +265,8 @@ public class FileAndDirTests : TestRunner
 				_ = Files.FileInstall(scriptPath, scriptPath);
 			}
 
-			ScriptExecutionState.Assembly = CompiledUnitLoader.Load(artifactCompilation.CompiledGraph, artifactAssembly, isCompiled: false);
-			using (var artifactScript = new Script(ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program", throwOnError: true))
+			ScriptExecutionState.Assembly = CompiledUnitLoader.LoadCompiled(artifactAssembly, isCompiled: false);
+			using (var artifactScript = new Script(CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly))
 				{ ErrorStdOut = true, SuppressErrorOccurredDialog = true, NoTrayIcon = true, NoMainWindow = true })
 			{
 				artifactScript.SetName(Path.Combine(temp, "missing-script.ahk"));

@@ -12,6 +12,9 @@ namespace Keysharp.Internals.Scripting
 	{
 		/// <summary>The other embedded resources the reader was asked for, by name.</summary>
 		public IReadOnlyDictionary<string, byte[]> Resources { get; init; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+		/// <summary>The file without the data of its managed resources, as an importer carries the program's own unit (D24):
+		/// <see cref="Unit"/> loads it with the cut bytes read back as zeros.</summary>
+		public CompiledUnit Unit { get; init; }
 	}
 
 	/// <summary>
@@ -58,8 +61,16 @@ namespace Keysharp.Internals.Scripting
 			ArgumentOutOfRangeException.ThrowIfNegative(maximumPayloadBytes);
 			var bytes = Capture(stream, source, maximumArtifactBytes);
 			var extracted = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-			var payload = ExtractPayload(bytes, source, maximumPayloadBytes, resources, extracted);
-			return payload == null ? null : new CompiledArtifactPayload(payload, Convert.ToHexString(SHA256.HashData(bytes))) { Resources = extracted };
+			var payload = ExtractPayload(bytes, source, maximumPayloadBytes, resources, extracted, out var gapOffset, out var gapLength);
+			if (payload == null) return null;
+			var image = new byte[bytes.Length - gapLength];
+			bytes.AsSpan(0, gapOffset).CopyTo(image);
+			bytes.AsSpan(gapOffset + gapLength).CopyTo(image.AsSpan(gapOffset));
+			return new CompiledArtifactPayload(payload, Convert.ToHexString(SHA256.HashData(bytes)))
+			{
+				Resources = extracted,
+				Unit = new CompiledUnit { CodeImage = image, GapOffset = gapOffset, GapLength = gapLength },
+			};
 		}
 
 		private static byte[] Capture(Stream stream, string source, int limit)
@@ -99,9 +110,11 @@ namespace Keysharp.Internals.Scripting
 			return bytes;
 		}
 
-		private static byte[] ExtractPayload(byte[] bytes, string source, int limit, Func<string, bool> wanted, Dictionary<string, byte[]> extracted)
+		private static byte[] ExtractPayload(byte[] bytes, string source, int limit, Func<string, bool> wanted, Dictionary<string, byte[]> extracted,
+			out int gapOffset, out int gapLength)
 		{
 			const string name = CompiledUnitFormat.ResourceName;
+			(gapOffset, gapLength) = (0, 0);
 
 			try
 			{
@@ -151,7 +164,9 @@ namespace Keysharp.Internals.Scripting
 				if (!found.Implementation.IsNil)
 					throw Invalid(source, $"links its '{name}' resource to another file or assembly instead of embedding it");
 
-				return Slice(bytes, headers, cor.ResourcesDirectory, found.Offset, source, limit, name);
+				var payload = Slice(bytes, headers, cor.ResourcesDirectory, found.Offset, source, limit, name);
+				(gapOffset, gapLength) = ResourceData(headers, cor.ResourcesDirectory);
+				return payload;
 			}
 			catch (BadImageFormatException e)
 			{
@@ -197,6 +212,13 @@ namespace Keysharp.Internals.Scripting
 				throw Invalid(source, $"has a '{name}' resource of {length} bytes, more than the {limit}-byte limit");
 
 			return bytes.AsSpan(checked((int)(start + 4)), (int)length).ToArray();
+		}
+
+		// Where the data of the CLR resources directory is in the file. Slice has checked that it is inside its section.
+		private static (int Offset, int Length) ResourceData(PEHeaders headers, DirectoryEntry directory)
+		{
+			var section = headers.SectionHeaders[headers.GetContainingSectionIndex(directory.RelativeVirtualAddress)];
+			return (checked((int)((uint)section.PointerToRawData + directory.RelativeVirtualAddress - (uint)section.VirtualAddress)), directory.Size);
 		}
 
 		private static InvalidDataException TooLarge(string source, int limit) =>

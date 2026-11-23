@@ -5,26 +5,29 @@ using Keysharp.Parsing.Syntax;
 
 namespace Keysharp.Compilation.Syntax
 {
-	/// <summary>A source group: its file, its modules with its initial module <see cref="Root"/> among them, and the
-	/// groups it depends on.</summary>
-	internal sealed record SourceUnitGroup(int Index, string Path, string Root, string[] Modules, int[] Dependencies, string[] MainMergeReasons)
+	/// <summary>A source group: a file with its #Includes, its modules with its initial module <see cref="Root"/> among them,
+	/// the groups it depends on, and whether it holds inline C#.</summary>
+	internal sealed record SourceUnitGroup(int Index, string Path, string Root, string[] Modules, int[] Dependencies, bool HasInline)
 	{
-		public bool MustMergeWithMain => MainMergeReasons.Length != 0;
 		/// <summary>Indexes into <see cref="SourceUnitPlan.Sealed"/> of the artifact instances the group binds.</summary>
 		public int[] SealedDependencies { get; init; } = [];
 	}
 
 	/// <summary>
-	/// The source groups of one request and their partition into units. <see cref="GroupFiles"/> gives each group's root
-	/// file as an index into the program's source files. All indices are request-local.
+	/// The source groups of one request and the units the planner made of them. <see cref="Units"/> lists each unit's
+	/// groups; units may depend on each other in any direction. <see cref="ProgramUnit"/> is the unit a .cks, .dll,
+	/// executable or transpiled project is the assembly of, or -1 for a run. <see cref="GroupFiles"/> gives each group's
+	/// root file as an index into the program's source files. All indices are request-local.
 	/// </summary>
 	internal sealed record SourceUnitPlan(int MainGroup, SourceUnitGroup[] Groups,
-		IReadOnlyDictionary<string, int> ModuleGroups, string[] ModuleExecutionOrder, SourceUnitPartition Partition,
-		int[] GroupFiles)
+		IReadOnlyDictionary<string, int> ModuleGroups, string[] ModuleExecutionOrder, int[][] Units, int ProgramUnit, int[] GroupFiles)
 	{
 		/// <summary>Every instance of the artifacts imports selected, artifact by artifact in dependency order.</summary>
 		public Lowerer.SealedInstance[] Sealed { get; init; } = [];
 		public UnitPlanSchedule Schedule { get; init; }
+		/// <summary>For each unit, the sealed instances whose images its classes are compiled against: bases in .cks files
+		/// and the instances their chains pass through.</summary>
+		public int[][] CompiledBases { get; init; } = [];
 	}
 
 	/// <summary>
@@ -39,24 +42,24 @@ namespace Keysharp.Compilation.Syntax
 		IReadOnlyDictionary<string, SortedSet<string>> Components, IReadOnlyDictionary<string, SortedSet<string>> Providers);
 
 	/// <summary>
-	/// A class's operator declaration, the module declaring the class, whether it declares an operator itself and the
-	/// module declaring its base class, if a script declares that.
+	/// A class's operator declaration, the module declaring the class, whether it declares an operator itself, and, where
+	/// its base is a class of a module of the program, that module and whether the base declares or inherits operators.
 	/// </summary>
-	internal sealed record OperatorClass(string Module, Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax Declaration, bool Declares, string BaseModule);
+	internal sealed record OperatorClass(string Module, Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax Declaration, bool Declares, string BaseModule,
+		bool BaseHasOperators);
 
 	internal sealed partial class Lowerer
 	{
 		// Groups whose own file opens a module another group declares, which only __Main and a custom AHK can be. The final
 		// bindings do not say which file a module's statements came from.
 		private readonly HashSet<(ModuleGroup Source, ModuleGroup Owner)> _foreignReopens = [];
-		private readonly HashSet<ModuleGroup> _sourceCreatedStorage = new(ReferenceEqualityComparer.Instance);
 		internal SourceUnitPlan UnitPlan { get; private set; }
-		private void TrackSourceCreatedStorage(ModuleGroup group) => _sourceCreatedStorage.Add(group);
 
 		/// <summary>
-		/// Groups the bound modules by file and partitions them into units from their final imports and bindings. A group
-		/// merges with the application's file when it imports or reopens __Main, needs a field its importer creates, holds
-		/// inline C#, or the program has a custom AHK module.
+		/// Groups the bound modules by file and plans the units of the output (D18): a unit per file for a run, a validation
+		/// and a run-time import; for a .cks, .dll and executable one unit of every file without inline C# beside a unit
+		/// for each file with inline C#; one unit for a transpiled project. In every grouping, files joined by inheritance
+		/// through inline C# share a unit (D16, B2).
 		/// </summary>
 		internal SourceUnitPlan CreateSourceUnitPlan()
 		{
@@ -66,30 +69,28 @@ namespace Keysharp.Compilation.Syntax
 			var indexes = new Dictionary<ModuleGroup, int>(ReferenceEqualityComparer.Instance);
 			void AddGroup(ModuleGroup group)
 			{
-				if (group != null && indexes.TryAdd(group, groups.Count)) groups.Add(group);
+				if (group != null && group.Sealed == null && indexes.TryAdd(group, groups.Count)) groups.Add(group);
 			}
 			AddGroup(_mainGroup);
 			foreach (var group in _moduleFiles.Values) AddGroup(group);
 			foreach (var module in _boundModules) AddGroup(module.Group);
 			var dependencies = groups.Select(_ => new List<int>()).ToArray();
 			var dependencySets = groups.Select(_ => new HashSet<int>()).ToArray();
-			var reasons = groups.Select(_ => new HashSet<string>(StringComparer.Ordinal)).ToArray();
 			var sealedInstances = _sealedArtifacts.Values.SelectMany(artifact => artifact.Instances).ToArray();
-			var sealedIndexes = sealedInstances.Select((instance, index) => (instance, index)).ToDictionary(entry => entry.instance, entry => entry.index, ReferenceEqualityComparer.Instance);
+			var sealedIndexes = sealedInstances.Select((instance, index) => (instance, index)).ToDictionary(entry => entry.instance, entry => entry.index);
 			var sealedDependencies = groups.Select(_ => new SortedSet<int>()).ToArray();
 			void Edge(ModuleGroup from, ModuleGroup to)
 			{
-				if (from == null || to == null || from == to) return;
+				if (from == null || to == null || from == to || from.Sealed != null) return;
 				// A compiled artifact is not a source group: binding one of its instances pins that instance.
 				if (to.Sealed != null)
 				{
-					if (from.Sealed == null) sealedDependencies[indexes[from]].Add(sealedIndexes[to.Sealed]);
+					sealedDependencies[indexes[from]].Add(sealedIndexes[to.Sealed]);
 					return;
 				}
 				var (owner, dependency) = (indexes[from], indexes[to]);
 				if (dependencySets[owner].Add(dependency)) dependencies[owner].Add(dependency);
 			}
-			void Merge(ModuleGroup group, string reason) => reasons[indexes[group]].Add(reason);
 			var owners = _boundModules.Concat(_sealedModules).Select(module => (Prefix: ModuleOwner(module), Module: module))
 				.OrderByDescending(owner => owner.Prefix.Length).ToArray();
 			ModuleInfo OwnerModule(string type)
@@ -105,30 +106,18 @@ namespace Keysharp.Compilation.Syntax
 				// Reopening depends on its owner even when the owner has no names to import.
 				Edge(module.Group, module.Extends?.Group);
 				foreach (var import in module.AllImports.OrderBy(import => import.SourceOrder))
-				{
-					var dependency = ImportSource(import)?.Script?.Group;
-					Edge(module.Group, dependency);
-					if (module.Group != _mainGroup && dependency == _mainGroup) Merge(module.Group, "ImportsMainModule");
-				}
+					Edge(module.Group, ImportSource(import)?.Script?.Group);
 				foreach (var binding in module.Bindings.Values)
 				{
 					Edge(module.Group, binding.Module?.Group ?? OwnerModule(binding.Owner)?.Group);
 					Edge(module.Group, binding.ImportedModule?.Script?.Group);
 				}
-				if (module.OwnBindings.Values.Any(binding => binding.Synthetic)) Merge(module.Group, "ImporterCreatedStorage");
-				if (module.BodyDirectives.Any(directive => directive is CSharpDirective)) Merge(module.Group, "InlineCSharp");
 			}
 			foreach (var (source, owner) in _foreignReopens)
-			{
 				Edge(source, owner);
-				Merge(source, owner == _mainGroup ? "ReopensMainModule" : "ReopensForeignModule");
-			}
-			foreach (var source in _sourceCreatedStorage) Merge(source, "ImporterCreatedStorage");
-			if (_ahkModule is { Group.Sealed: null, Extends: null })
-				foreach (var group in groups) Merge(group, "CustomAhk");
 			// A compiled AHK module, with what earlier imports and this one reopened it with, is a dependency of every group: each
 			// module falls back to AHK's names, which only lowering its code finds.
-			else if (_ahkModule != null)
+			if (_ahkModule != null && (_ahkModule.Group.Sealed != null || _ahkModule.Extends != null))
 			{
 				var compiledAhk = _ahkModule.Extends ?? _ahkModule;
 				var ahkGroups = _sealedModules.Concat(_boundModules).Where(module => module == compiledAhk || module == _ahkModule || module.Extends == compiledAhk)
@@ -137,31 +126,141 @@ namespace Keysharp.Compilation.Syntax
 					foreach (var ahkGroup in ahkGroups)
 						Edge(group, ahkGroup);
 			}
-			// An exported project is one assembly, so it has no unit to reference another through.
-			if (_output == ScriptCompilationOutput.CSharpProject)
-				foreach (var group in groups) Merge(group, "CSharpProject");
+			// A custom AHK module of the program's source is every module's fallback, so its file is too.
+			else if (_ahkModule is { Group.Sealed: null } custom)
+				foreach (var group in groups.ToArray())
+					Edge(group, custom.Group);
+
+			var inlineGroups = new HashSet<ModuleGroup>(ReferenceEqualityComparer.Instance);
+			foreach (var block in _inlineBlocks ?? [])
+				if (_boundModules.FirstOrDefault(module => module.CodeName == block.Module)?.Group is { } group)
+					inlineGroups.Add(group);
+			var joined = JoinInheritance(groups, indexes);
+			var compiledBases = CompiledBaseInstances(groups, indexes, sealedIndexes);
 
 			var sourceGroups = groups.Select((group, index) => new SourceUnitGroup(index, group.Path, group.Root.CodeName,
 				_boundModules.Where(module => module.Group == group).Select(module => module.CodeName).ToArray(),
-				dependencies[index].ToArray(), reasons[index].Order(StringComparer.Ordinal).ToArray()) { SealedDependencies = [.. sealedDependencies[index]] }).ToArray();
+				dependencies[index].ToArray(), inlineGroups.Contains(group)) { SealedDependencies = [.. sealedDependencies[index]] }).ToArray();
+			var (units, programUnit) = PlanUnits(sourceGroups, joined);
 			var execOrder = ComputeExecOrder(_boundModules).ToArray();
 			var groupFiles = groups.Select(group => _sourceFiles.IndexOf(group.Path ?? _scriptPath)).ToArray();
 			// An import that names a module the application or an artifact already has brings no source of its own.
-			var mainGroup = _mainGroup == null ? -1 : indexes[_mainGroup];
+			var mainGroup = _mainGroup == null || !indexes.TryGetValue(_mainGroup, out var main) ? -1 : main;
 			return UnitPlan = new SourceUnitPlan(mainGroup, sourceGroups,
 				_boundModules.ToDictionary(module => module.CodeName, module => indexes[module.Group], StringComparer.Ordinal),
-				execOrder, UnitPartitioner.Partition(sourceGroups, mainGroup), groupFiles)
+				execOrder, units, programUnit, groupFiles)
 			{
 				Sealed = sealedInstances,
+				CompiledBases = [.. units.Select(unit => unit.SelectMany(group => compiledBases[group]).Distinct().Order().ToArray())],
 				// AHK's and __Main's sections run in the auto-execute thread, where a setting is a script default. An import
 				// enters the module it names, and each of its sections runs in a thread of its own.
 				Schedule = new((_importedModule ?? _mainGroup.Root).CodeName, [.. execOrder.Where(_startupModules.Contains)], _declarationModules,
 					IsImport ? [] : [_mainGroup.Root.CodeName, .. _ahkModule == null ? [] : new[] { _ahkModule.CodeName }],
 					_moduleCapabilities, _persistentModules,
-					[.. _operatorClasses.Select(entry => new OperatorClass(entry.Module, entry.Declaration, entry.Declares,
-						_classBases.GetValueOrDefault(entry.Class) is { Builtin: null } target ? (OwnerModule(target.Type) ?? target.Module)?.CodeName : null))],
+					[.. _operatorClasses.Select(entry =>
+					{
+						var target = _classBases.GetValueOrDefault(entry.Class) is { Builtin: null } resolved ? resolved : null;
+						var baseModule = target == null ? null : (OwnerModule(target.Type) ?? target.Module)?.CodeName;
+						var baseOperators = target != null && (target.Decl != null ? ClassChain(target.Decl).Operators
+							: target.InlineDeclaration != null ? InlineChain(target.InlineDeclaration).Operators
+							: CompiledClassAt(target.Type) is var (module, compiled) && compiled != null && CompiledChain(module, compiled).Operators);
+						return new OperatorClass(entry.Module, entry.Declaration, entry.Declares, baseModule, baseOperators);
+					})],
 					_moduleComponents, _moduleProviders),
 			};
+		}
+
+		/// <summary>
+		/// The units of each output from its groups and the groups inheritance through inline C# joins, in group order. A
+		/// .cks, .dll or executable puts every group outside such a join without inline C# into its program unit, first and
+		/// possibly empty; a transpiled project is one unit.
+		/// </summary>
+		private (int[][] Units, int ProgramUnit) PlanUnits(SourceUnitGroup[] groups, int[] joined)
+		{
+			if (_output == ScriptCompilationOutput.CSharpProject)
+				return ([[.. groups.Select(group => group.Index)]], 0);
+			var components = groups.GroupBy(group => joined[group.Index]).Select(component => component.Select(group => group.Index).ToArray())
+				.OrderBy(component => component.Min()).ToList();
+			if (_output is not (ScriptCompilationOutput.Assembly or ScriptCompilationOutput.Executable))
+				return ([.. components], -1);
+			bool Merges(int[] component) => component.Length == 1 && !groups[component[0]].HasInline;
+			var program = components.Where(Merges).SelectMany(component => component).Order().ToArray();
+			return ([program, .. components.Where(component => !Merges(component))], 0);
+		}
+
+		/// <summary>
+		/// For each group, the group whose unit it is in by inheritance through inline C# (D16, B2): a class with a #CSharp
+		/// block shares a unit with every class of its base chain, and a class whose base has a #CSharp block or is declared
+		/// in C# with that base. A class compiled into a .cks is no source group, and its unit is compiled against its image.
+		/// </summary>
+		private int[] JoinInheritance(List<ModuleGroup> groups, Dictionary<ModuleGroup, int> indexes)
+		{
+			var parent = Enumerable.Range(0, groups.Count).ToArray();
+			int Find(int group) => parent[group] == group ? group : parent[group] = Find(parent[group]);
+			void Join(ModuleInfo a, ModuleInfo b)
+			{
+				if (a?.Group is not { Sealed: null } left || b?.Group is not { Sealed: null } right) return;
+				var (x, y) = (Find(indexes[left]), Find(indexes[right]));
+				if (x != y) parent[Math.Max(x, y)] = Math.Min(x, y);
+			}
+			// A class's base as a class of the program's source: a script class, or one inline C# declares.
+			(ModuleInfo Module, ClassDecl Decl, bool HasCSharp) Base(ClassDecl type) =>
+				_classBases.GetValueOrDefault(type) is { Builtin: null } resolved && (resolved.Decl != null || resolved.InlineDeclaration != null)
+					? (resolved.Module, resolved.Decl, resolved.InlineDeclaration != null || resolved.Decl?.CSharpBlocks != null) : default;
+			void Visit(ModuleInfo module, ClassDecl type)
+			{
+				foreach (var nested in type.Nested) Visit(module, nested);
+				var (baseModule, baseDecl, baseHasCSharp) = Base(type);
+				if (baseModule == null) return;
+				if (baseHasCSharp) Join(module, baseModule);
+				if (type.CSharpBlocks == null) return;
+				// Every level of the chain, which the class's C# reaches through its base.
+				var seen = new HashSet<ClassDecl>(ReferenceEqualityComparer.Instance) { type };
+				for (var (current, owner) = (baseDecl, baseModule); owner != null;)
+				{
+					Join(module, owner);
+					if (current == null || !seen.Add(current)) break;
+					(owner, current, _) = Base(current);
+				}
+			}
+			foreach (var module in _boundModules)
+				foreach (var type in module.Body.OfType<ClassDecl>())
+					Visit(module, type);
+			return [.. Enumerable.Range(0, groups.Count).Select(Find)];
+		}
+
+		/// <summary>For each group, the sealed instances its classes' compiled bases are in, with the instances their chains
+		/// reach, by their indexes in the plan's sealed instances.</summary>
+		private int[][] CompiledBaseInstances(List<ModuleGroup> groups, Dictionary<ModuleGroup, int> indexes,
+			Dictionary<SealedInstance, int> sealedIndexes)
+		{
+			var result = groups.Select(_ => new SortedSet<int>()).ToArray();
+			void Add(SortedSet<int> set, SealedInstance instance)
+			{
+				if (!set.Add(sealedIndexes[instance])) return;
+				foreach (var dependency in instance.Instance.Bindings)
+					Add(set, instance.Artifact.Instances[dependency]);
+			}
+			void Visit(SortedSet<int> set, ClassDecl type)
+			{
+				foreach (var nested in type.Nested) Visit(set, nested);
+				var seen = new HashSet<ClassDecl>(ReferenceEqualityComparer.Instance);
+				for (var current = type; current != null && seen.Add(current);)
+				{
+					if (_classBases.GetValueOrDefault(current) is not { Type: { } path } resolved) break;
+					if (resolved is { Module: null, Decl: null, InlineDeclaration: null })
+					{
+						Add(set, CompiledOwner(path).Group.Sealed);
+						break;
+					}
+					current = resolved.Decl;
+				}
+			}
+			foreach (var module in _boundModules)
+				if (module.Group.Sealed == null && indexes.TryGetValue(module.Group, out var group))
+					foreach (var type in module.Body.OfType<ClassDecl>())
+						Visit(result[group], type);
+			return [.. result.Select(set => set.ToArray())];
 		}
 	}
 }

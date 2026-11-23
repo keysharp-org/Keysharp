@@ -1,26 +1,24 @@
 using System.Buffers.Binary;
-using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
 
 namespace Keysharp.Internals.Scripting;
 
 /// <summary>
-/// The graph carrier shared by daemon transport, compiled artifacts and the runtime loader. Its writers and readers are
-/// always the same build, so it is a plain binary layout: a header of records, the module export names as a separate
-/// block, the code images, the resource tables, and the compressed source metadata of each instance.
+/// The one carrier of compiled programs: a daemon's reply and a run's program on stdin, the metadata a .cks, .dll,
+/// executable or transpiled project carries in its own assembly, and a run-time import's reply. Its writers and readers
+/// are always the same build, so it is a plain binary layout: a header of records, the module export names as a separate
+/// block, the code images, the resource tables, and the compressed source metadata of each instance. A unit whose image is
+/// empty is the assembly that carries the record.
 /// </summary>
 public static partial class CompiledUnitFormat
 {
 	public const int Version = UnitDescriptor.CurrentFormatVersion;
-	public const string ResourceName = "Keysharp.CompiledUnit";
-	/// <summary>The metadata of a program compiled outside Keysharp, from an exported C# project: one instance whose code is
-	/// the assembly carrying the resource.</summary>
-	public const string ProgramResourceName = "Keysharp.CompiledProgram";
+	/// <summary>The resource a compiled program's assembly carries its graph in.</summary>
+	public const string ResourceName = "Keysharp.CompiledProgram";
 	/// <summary>The largest compiled artifact, or graph payload in one, a reader accepts.</summary>
 	public const int MaximumArtifactBytes = 512 << 20;
 	public static string CreatorVersion { get; } = typeof(CompiledUnitFormat).Assembly.GetName().Version?.ToString() ?? "0.0.0.0";
 	private static readonly System.Version runtimeVersion = System.Version.Parse(CreatorVersion);
-	private const int Magic = 0x3155534b;
+	private const int Magic = 0x3355534b;
 	private const int MaximumUnits = 4096;
 	private const int MaximumImageBytes = 256 << 20;
 	private const int MaximumMetadataBytes = 128 << 20;
@@ -29,10 +27,10 @@ public static partial class CompiledUnitFormat
 	/// <summary>Whether a carrier's first bytes start a graph rather than, say, an assembly.</summary>
 	internal static bool IsGraph(ReadOnlySpan<byte> head) => head.Length >= 4 && BinaryPrimitives.ReadInt32LittleEndian(head) == Magic;
 
-	public static byte[] Pack(CompiledUnitGraph graph)
+	public static byte[] Pack(CompiledUnitGraph graph, bool interfaces = true)
 	{
 		using var stream = new MemoryStream();
-		Write(stream, graph);
+		Write(stream, graph, interfaces);
 		return stream.ToArray();
 	}
 
@@ -44,35 +42,35 @@ public static partial class CompiledUnitFormat
 		return graph;
 	}
 
-	// The writers trust their graph: a reader validates whatever it receives.
-	public static void Write(Stream stream, CompiledUnitGraph graph) => WriteGraph(stream, graph, runtime: false);
-
 	/// <summary>
-	/// The canonical graph carrier with the export shapes omitted for execution, which needs module addresses, startup
-	/// declarations and what a module reopens. Export shapes stay in the canonical artifact.
+	/// Writes a graph. Without <paramref name="interfaces"/> the module export names, which only an import binds against,
+	/// are left out, as a run needs none of them. The writers trust their graph: a reader validates whatever it receives.
 	/// </summary>
-	internal static void WriteRuntime(Stream stream, CompiledUnitGraph graph) => WriteGraph(stream, graph, runtime: true);
-
-	private static void WriteGraph(Stream stream, CompiledUnitGraph graph, bool runtime)
+	public static void Write(Stream stream, CompiledUnitGraph graph, bool interfaces = true)
 	{
 		using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
 		writer.Write(Magic);
 		writer.Write(Version);
 		WriteBlock(writer, header =>
 		{
-			header.Write(runtime);
+			header.Write(interfaces);
 			WriteList(header, graph.Units, static (unitWriter, unit) => WriteDescriptor(unitWriter, unit.Descriptor));
 			WriteList(header, graph.Instances, WriteInstance);
 			WriteSchedule(header, graph.Schedule);
 			WriteApplication(header, graph.Application);
 		});
-		WriteBlock(writer, interfaces =>
+		WriteBlock(writer, names =>
 		{
-			if (!runtime)
+			if (interfaces)
 				foreach (var unit in graph.Units)
-					WriteInterfaces(interfaces, unit.Descriptor);
+					WriteInterfaces(names, unit.Descriptor);
 		});
-		foreach (var unit in graph.Units) WriteBlob(writer, unit.CodeImage);
+		foreach (var unit in graph.Units)
+		{
+			WriteBlob(writer, unit.CodeImage);
+			writer.Write(unit.GapOffset);
+			writer.Write(unit.GapLength);
+		}
 		WriteMetadata(writer, graph);
 	}
 
@@ -108,51 +106,24 @@ public static partial class CompiledUnitFormat
 		WriteBlob(writer, metadata.ToArray());
 	}
 
-	public static CompiledUnitGraph Read(Stream stream) => Validate(Decode(stream, runtime: false), images: true);
-
-	/// <summary>
-	/// Reads a runtime view. <paramref name="fromDaemon"/> marks the compile daemon's reply, whose images this build's
-	/// compiler emitted moments ago: only a compiler bug could make them disagree with their descriptors, which Debug builds
-	/// still check. Hashing the images and reading their metadata would start both readers, about 10 ms of a launch.
-	/// </summary>
-	internal static CompiledUnitGraph ReadRuntime(Stream stream, bool fromDaemon = false) =>
-		Validate(Decode(stream, runtime: true), images: !fromDaemon || isDebugBuild);
-
-#if DEBUG
-	private const bool isDebugBuild = true;
-#else
-	private const bool isDebugBuild = false;
-#endif
-
-	/// <summary>
-	/// Writes the execution metadata of a single-instance graph whose code is compiled elsewhere: the carrier
-	/// <see cref="WriteRuntime"/> writes, with no code image and no image hash.
-	/// </summary>
-	internal static void WriteProgram(Stream stream, CompiledUnitGraph graph) => WriteRuntime(stream, graph with
-	{
-		Units = [.. graph.Units.Select(unit => unit with { CodeImage = [], Descriptor = unit.Descriptor with { CodeImageHash = "" } })],
-		Application = graph.Application with { Resources = new Dictionary<string, byte[]>(StringComparer.Ordinal) },
-		AssetScopes = [],
-	});
-
-	/// <summary>Reads what <see cref="WriteProgram"/> wrote. The code it describes is the assembly carrying it, so only
-	/// the metadata's own consistency is checked here, and the type lookups at registration check it against the code.</summary>
-	internal static CompiledUnitGraph ReadProgram(Stream stream) => Validate(Decode(stream, runtime: true), images: false, program: true);
+	/// <summary>Reads and validates a graph. <paramref name="skipInterfaces"/> passes over the export names, which only
+	/// an import binds against, as a launch needs none of them.</summary>
+	public static CompiledUnitGraph Read(Stream stream, bool skipInterfaces = false) => Validate(Decode(stream, skipInterfaces));
 
 	/// <summary>Reads a graph without validating it, which every reader but a round-trip test does next.</summary>
-	internal static CompiledUnitGraph Decode(Stream stream, bool runtime)
+	internal static CompiledUnitGraph Decode(Stream stream, bool skipInterfaces = false)
 	{
 		using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 		if (reader.ReadInt32() != Magic || reader.ReadInt32() != Version)
-			throw new InvalidDataException("Unsupported compiled-unit format.");
-		bool runtimeView;
+			throw new InvalidDataException("Unsupported compiled-program format.");
+		bool hasInterfaces;
 		UnitDescriptor[] descriptors;
 		UnitInstance[] headers;
 		GraphSchedule schedule;
 		ApplicationMetadata application;
 		using (var header = BlockReader(ReadBytes(reader, MaximumMetadataBytes)))
 		{
-			runtimeView = header.ReadBoolean();
+			hasInterfaces = header.ReadBoolean();
 			descriptors = ReadList(header, ReadDescriptor, MaximumUnits);
 			headers = ReadList(header, ReadInstance, MaximumUnits);
 			schedule = ReadSchedule(header);
@@ -163,25 +134,39 @@ public static partial class CompiledUnitFormat
 			throw new InvalidDataException("Invalid compiled-graph header.");
 		if (schedule == null || application == null)
 			throw new InvalidDataException("The compiled graph has no schedule or application metadata.");
-		if (runtimeView && !runtime)
-			throw new InvalidDataException("An execution metadata view is not an importable compiled artifact.");
-		if (!runtime)
+		if (hasInterfaces && !skipInterfaces)
 		{
 			using var names = BlockReader(ReadBytes(reader, MaximumMetadataBytes));
 			for (var i = 0; i < descriptors.Length; i++)
 				descriptors[i] = ReadInterfaces(names, descriptors[i]);
 			EndBlock(names, "compiled-graph module interfaces");
 		}
-		else if (!reader.BaseStream.CanSeek)
-			_ = ReadBytes(reader, MaximumMetadataBytes);
-		// A launch from an artifact passes over the export names, which only an import binds against.
-		else if (ReadLength(reader, MaximumMetadataBytes) is var skipped and >= 0)
-			reader.BaseStream.Seek(skipped, SeekOrigin.Current);
 		else
-			throw new InvalidDataException("Missing compiled-graph data.");
+		{
+			// Without the names, a module's are left default, which no import binds against.
+			for (var i = 0; i < descriptors.Length; i++)
+				if (descriptors[i] is { Modules.IsDefault: false } descriptor)
+				{
+					var modules = new CompiledModuleInterface[descriptor.Modules.Length];
+					for (var m = 0; m < modules.Length; m++)
+						modules[m] = descriptor.Modules[m] is { } module ? module with { Names = default } : null;
+					descriptors[i] = descriptor with { Modules = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(modules) };
+				}
+			if (!reader.BaseStream.CanSeek)
+				_ = ReadBytes(reader, MaximumMetadataBytes);
+			else if (ReadLength(reader, MaximumMetadataBytes) is var skipped and >= 0)
+				reader.BaseStream.Seek(skipped, SeekOrigin.Current);
+			else
+				throw new InvalidDataException("Missing compiled-graph data.");
+		}
 		var units = new CompiledUnit[descriptors.Length];
 		for (var i = 0; i < units.Length; i++)
-			units[i] = new CompiledUnit { Descriptor = descriptors[i], CodeImage = ReadBytes(reader, MaximumImageBytes) };
+		{
+			var image = ReadBytes(reader, MaximumImageBytes);
+			var gapOffset = reader.ReadInt32();
+			var gapLength = reader.ReadInt32();
+			units[i] = new CompiledUnit { Descriptor = descriptors[i], CodeImage = image, GapOffset = gapOffset, GapLength = gapLength };
+		}
 		var resources = ReadResources(reader);
 		var scopeCount = reader.ReadInt32();
 		if (scopeCount is < 0 or > MaximumUnits) throw new InvalidDataException("Invalid compiled-graph asset scopes.");
@@ -229,57 +214,37 @@ public static partial class CompiledUnitFormat
 	}
 
 	/// <summary>
-	/// Checks a whole graph before anything in it is loaded or run: every canonical unit, each instance's slot bindings
-	/// against its unit's declared dependencies, and its source metadata against the unit's site layout.
+	/// Checks a whole graph before anything in it is loaded or run: every canonical unit, each instance's slot bindings,
+	/// and its source metadata against the unit's site layout. One unit at most is the carrying assembly, used once.
 	/// </summary>
-	public static void Validate(CompiledUnitGraph graph) => Validate(graph, images: true);
-
-	// A program's metadata carries no image to check, and its one instance has no dependencies to bind.
-	private static CompiledUnitGraph Validate(CompiledUnitGraph graph, bool images, bool program = false)
+	public static CompiledUnitGraph Validate(CompiledUnitGraph graph)
 	{
 		ArgumentNullException.ThrowIfNull(graph);
 		if (graph.Units is not { Length: > 0 } || graph.Instances is not { Length: > 0 })
 			throw new InvalidDataException("A compiled graph needs at least one unit and instance.");
-		if (program && (graph.Units.Length != 1 || graph.Instances.Length != 1 || graph.AssetScopes.Count != 0))
-			throw new InvalidDataException("A program's metadata describes exactly one unit and instance.");
 		var units = new Dictionary<string, CompiledUnit>(StringComparer.Ordinal);
 		foreach (var unit in graph.Units)
 		{
-			Validate(unit, images, program);
+			Validate(unit);
 			if (!units.TryAdd(unit.Descriptor.CodeId, unit))
 				throw new InvalidDataException($"The compiled graph repeats unit {unit.Descriptor.CodeId}.");
 		}
 		var used = new HashSet<string>(StringComparer.Ordinal);
+		var carried = 0;
 		for (var index = 0; index < graph.Instances.Length; index++)
 		{
 			var instance = graph.Instances[index] ?? throw new InvalidDataException($"Compiled-graph instance {index} is missing.");
 			if (instance.CodeId == null || !units.TryGetValue(instance.CodeId, out var unit))
 				throw new InvalidDataException($"Compiled-graph instance {index} names missing unit {instance.CodeId}.");
 			used.Add(instance.CodeId);
-			var dependencies = unit.Descriptor.Dependencies;
-			if (instance.Bindings == null || instance.Bindings.Length != dependencies.Length)
-				throw new InvalidDataException($"Compiled-graph instance {index} binds {instance.Bindings?.Length ?? 0} of its unit's {dependencies.Length} dependency slots.");
+			if (unit.IsCarrier && ++carried > 1)
+				throw new InvalidDataException("The carrying assembly is one instance only.");
+			if (instance.Bindings == null || instance.Bindings.Length != unit.Descriptor.SlotCount)
+				throw new InvalidDataException($"Compiled-graph instance {index} binds {instance.Bindings?.Length ?? 0} of its unit's {unit.Descriptor.SlotCount} dependency slots.");
 			var bound = new HashSet<int>();
-			for (var slot = 0; slot < dependencies.Length; slot++)
-			{
-				var target = instance.Bindings[slot];
-				if ((uint)target >= (uint)index || !bound.Add(target))
-					throw new InvalidDataException($"Compiled-graph instance {index} slot {slot} binds invalid or repeated instance {target}.");
-				if (units[graph.Instances[target].CodeId].Descriptor is var targetUnit && (targetUnit.InterfaceId != dependencies[slot].InterfaceId || targetUnit.NameId != dependencies[slot].NameId))
-					throw new InvalidDataException($"Compiled-graph instance {index} slot {slot} needs interface {dependencies[slot].InterfaceId} but binds unit {graph.Instances[target].CodeId}.");
-			}
-			// A dependency's own dependencies are reachable through its signatures, so each must be the instance this unit's
-			// code was compiled to share with it: the one its own slot for it binds.
-			for (var slot = 0; slot < dependencies.Length; slot++)
-			{
-				var inner = graph.Instances[instance.Bindings[slot]].Bindings;
-				var map = dependencies[slot].Slots;
-				if (map.Length != inner.Length)
-					throw new InvalidDataException($"Compiled-graph instance {index} slot {slot} maps {map.Length} of its dependency's {inner.Length} slots.");
-				for (var position = 0; position < map.Length; position++)
-					if (instance.Bindings[map[position]] != inner[position])
-						throw new InvalidDataException($"Compiled-graph instance {index} slot {slot} shares instance {instance.Bindings[map[position]]} where its dependency binds {inner[position]}.");
-			}
+			foreach (var target in instance.Bindings)
+				if ((uint)target >= (uint)graph.Instances.Length || target == index || !bound.Add(target))
+					throw new InvalidDataException($"Compiled-graph instance {index} binds invalid or repeated instance {target}.");
 			foreach (var module in unit.Descriptor.Modules)
 				if (module.Extends is { } extended && !units[graph.Instances[instance.Bindings[extended.UnitSlot]].CodeId].Descriptor.Modules
 					.Any(target => target.Address.ModuleSlot == extended.ModuleSlot && target.Address.TypeName == extended.TypeName))
@@ -335,13 +300,10 @@ public static partial class CompiledUnitFormat
 	}
 
 	/// <summary>
-	/// Checks one canonical unit: creator and format versions, image hash, layout and interfaces. Unit code binds runtime
-	/// members directly, and before 1.0 any release may change them, so a prerelease accepts only its own units.
+	/// Checks one canonical unit: creator and format versions, layout and interfaces. Unit code binds runtime members
+	/// directly, and before 1.0 any release may change them, so a prerelease accepts only its own units.
 	/// </summary>
-	public static void Validate(CompiledUnit unit) => Validate(unit, images: true);
-
-	// Without images, the image's hash and metadata are not checked against the descriptor; a program has no image.
-	private static void Validate(CompiledUnit unit, bool images, bool program = false)
+	public static void Validate(CompiledUnit unit)
 	{
 		ArgumentNullException.ThrowIfNull(unit);
 		var descriptor = unit.Descriptor;
@@ -349,26 +311,16 @@ public static partial class CompiledUnitFormat
 		if (descriptor == null || !System.Version.TryParse(descriptor.CreatorVersion, out var creator)
 			|| (runtime.Major == 0 ? creator != runtime : creator.Major != runtime.Major))
 			throw new InvalidDataException($"Compiled unit was created by incompatible Keysharp version '{descriptor?.CreatorVersion}'. This runtime is {CreatorVersion}.");
-		if (descriptor.FormatVersion != Version || !IsCodeId(descriptor.CodeId) || !IsCodeId(descriptor.InterfaceId) || !IsCodeId(descriptor.NameId) || string.IsNullOrEmpty(descriptor.ProgramTypeName)
-			|| descriptor.SourceSiteCount <= 0 || descriptor.Capabilities == null
+		if (descriptor.FormatVersion != Version || !IsCodeId(descriptor.CodeId) || string.IsNullOrEmpty(descriptor.ProgramTypeName)
+			|| descriptor.SourceSiteCount <= 0 || descriptor.SlotCount < 0 || descriptor.Capabilities == null
 			|| descriptor.Capabilities.Any(string.IsNullOrEmpty) || descriptor.RequiredComponents == null
 			|| descriptor.RequiredComponents.Any(string.IsNullOrEmpty) || descriptor.RequiredProviders == null
-			|| descriptor.RequiredProviders.Any(string.IsNullOrEmpty))
+			|| descriptor.RequiredProviders.Any(string.IsNullOrEmpty) || descriptor.Modules.IsDefault)
 			throw new InvalidDataException("Invalid compiled-unit descriptor.");
-		if (program ? unit.CodeImage.Length != 0
-			: !IsCodeId(descriptor.CodeImageHash) || unit.CodeImage is not { Length: > 0 and <= MaximumImageBytes }
-			|| images && !string.Equals(descriptor.CodeImageHash, Convert.ToHexString(SHA256.HashData(unit.CodeImage)), StringComparison.Ordinal))
-			throw new InvalidDataException("The compiled-unit image does not match its descriptor.");
-		if (descriptor.Modules.IsDefaultOrEmpty || descriptor.Dependencies == null || program && descriptor.Dependencies.Length != 0)
-			throw new InvalidDataException("Invalid compiled-unit layout.");
-		for (var slot = 0; slot < descriptor.Dependencies.Length; slot++)
-			if (descriptor.Dependencies[slot] is not { } dependency || dependency.Slot != slot || !IsCodeId(dependency.InterfaceId) || !IsCodeId(dependency.NameId)
-				|| dependency.Slots == null || dependency.Slots.Any(target => (uint)target >= (uint)descriptor.Dependencies.Length || target == slot)
-				|| dependency.Slots.Distinct().Count() != dependency.Slots.Length)
-				throw new InvalidDataException("Invalid compiled-unit dependency.");
-		CompiledModuleInterfaces.Validate(descriptor.Modules, Enumerable.Range(0, descriptor.Dependencies.Length).ToArray());
-		if (images)
-			ValidateImage(unit);
+		if (unit.CodeImage is not { Length: <= MaximumImageBytes } || unit.GapOffset < 0 || unit.GapLength < 0 || unit.GapOffset > unit.CodeImage.Length
+			|| unit.GapLength > MaximumImageBytes - unit.CodeImage.Length || unit.GapLength != 0 && unit.IsCarrier)
+			throw new InvalidDataException("The compiled-unit image is invalid.");
+		CompiledModuleInterfaces.Validate(descriptor.Modules, Enumerable.Range(0, descriptor.SlotCount).ToArray());
 	}
 
 	/// <summary>Checks an instance's source metadata against the layout its unit's code addresses.</summary>
@@ -412,44 +364,6 @@ public static partial class CompiledUnitFormat
 		foreach (var load in source.DllLoads)
 			if (load == null || load.Site <= 0 || load.Site >= descriptor.SourceSiteCount || !loadSites.Add(load.Site) || load.Path == null)
 				throw new InvalidDataException("Invalid compiled-unit DLL load.");
-	}
-
-	/// <summary>Validates the canonical PE's definition and every unit reference against its descriptor, without loading it.</summary>
-	private static void ValidateImage(CompiledUnit unit)
-	{
-		try
-		{
-			using var pe = new PEReader(new MemoryStream(unit.CodeImage, writable: false));
-			if (!pe.HasMetadata || pe.PEHeaders.CorHeader is not { } cor || (cor.Flags & CorFlags.ILOnly) == 0)
-				throw new InvalidDataException("The compiled unit is not a managed IL image.");
-			var reader = pe.GetMetadataReader();
-			if (!reader.IsAssembly || reader.MetadataKind != MetadataKind.Ecma335)
-				throw new InvalidDataException("The compiled unit is not an ECMA assembly.");
-			var definition = reader.GetAssemblyDefinition();
-			if (!string.Equals(reader.GetString(definition.Name), CompiledUnitIdentity.CanonicalName(unit.Descriptor.NameId), StringComparison.OrdinalIgnoreCase)
-				|| definition.Version != CompiledUnitIdentity.CanonicalVersion || !reader.GetString(definition.Culture).Equals("", StringComparison.Ordinal)
-				|| (definition.Flags & AssemblyFlags.PublicKey) == 0
-				|| !reader.GetBlobBytes(definition.PublicKey).AsSpan().SequenceEqual(CompiledUnitIdentity.PublicKey.AsSpan())
-				|| (cor.Flags & CorFlags.StrongNameSigned) == 0)
-				throw new InvalidDataException("The compiled-unit definition does not match its canonical identity policy.");
-			foreach (var handle in reader.AssemblyReferences)
-			{
-				var reference = reader.GetAssemblyReference(handle);
-				var name = reader.GetString(reference.Name);
-				var key = reader.GetBlobBytes(reference.PublicKeyOrToken);
-				if (!CompiledUnitIdentity.IsUnitName(name) && !CompiledUnitIdentity.HasUnitKey(key)) continue;
-				if (!CompiledUnitIdentity.TryGetSlotVersion(reference.Version, out var slot) || (uint)slot >= (uint)unit.Descriptor.Dependencies.Length
-					|| !string.Equals(name, CompiledUnitIdentity.CanonicalName(unit.Descriptor.Dependencies[slot].NameId), StringComparison.OrdinalIgnoreCase)
-					|| !reader.GetString(reference.Culture).Equals("", StringComparison.Ordinal)
-					|| !key.AsSpan().SequenceEqual(
-						(reference.Flags & AssemblyFlags.PublicKey) != 0 ? CompiledUnitIdentity.PublicKey.AsSpan() : CompiledUnitIdentity.PublicKeyToken.AsSpan()))
-					throw new InvalidDataException($"The compiled-unit reference '{name}, Version={reference.Version}' has an invalid dependency-slot binding.");
-			}
-		}
-		catch (Exception error) when (error is BadImageFormatException or ArgumentException or OverflowException)
-		{
-			throw new InvalidDataException("The compiled-unit image has invalid metadata.", error);
-		}
 	}
 
 	private static bool IsCodeId(string codeId)
@@ -507,7 +421,7 @@ public static class CompiledModuleInterfaces
 		{
 			Require(module?.Address is { UnitSlot: -1, ModuleSlot: >= 0, TypeName.Length: > 0 }, "a module has an invalid address");
 			Require(slots.Add(module.Address.ModuleSlot) && types.Add(module.Address.TypeName), $"module slot {module.Address.ModuleSlot} is not unique");
-			Require(module.Compatibility is { Length: > 0 } && !module.Names.IsDefault, $"module slot {module.Address.ModuleSlot} is incomplete");
+			Require(module.Compatibility is { Length: > 0 }, $"module slot {module.Address.ModuleSlot} is incomplete");
 		}
 		foreach (var module in modules)
 		{
@@ -515,7 +429,8 @@ public static class CompiledModuleInterfaces
 			// What a module reopens was compiled before it, so it is a module of a dependency.
 			Require(module.Extends == null || module.Extends is { UnitSlot: >= 0, ModuleSlot: >= 0, TypeName.Length: > 0 }
 				&& dependencySlots.Contains(module.Extends.UnitSlot), $"{at} reopens a module that is not a dependency's");
-			for (var i = 0; i < module.Names.Length; i++)
+			// A graph read for a run leaves the names out.
+			for (var i = 0; i < (module.Names.IsDefault ? 0 : module.Names.Length); i++)
 			{
 				var binding = module.Names[i];
 				Require(binding is { Name.Length: > 0 }, $"{at} has an unnamed binding");

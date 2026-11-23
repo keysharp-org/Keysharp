@@ -426,21 +426,15 @@ namespace Keysharp.Compilation
 			return manifest;
 		}
 
-		private static string InlineTreePath(ScriptCompilationResult compilation, InlineCSharpSource source, int index)
-		{
-			var invalid = Path.GetInvalidFileNameChars();
-			var module = new string((source.Module ?? "module").Select(c => invalid.Contains(c) ? '_' : c).ToArray());
-			return $"{compilation.ScriptPath ?? "inline"}.inline.{index}.{module}.cs";
-		}
-
-		/// <summary>Builds one inline tree per script module with distinct diagnostic paths, each with the symbols its C# names.</summary>
+		/// <summary>Builds one inline tree per script module, each with the symbols its C# names, at the name of its module's
+		/// file, which [CallerFilePath] gives (D12).</summary>
 		private static IReadOnlyList<SyntaxTree> BuildInlineTrees(ScriptCompilationResult compilation, CSharpParseOptions parseOptions)
 		{
 			if (compilation.InlineSources.Count == 0)
 				return [];
 
 			return [.. compilation.InlineSources.Select((source, index) =>
-				SyntaxFactory.SyntaxTree(source.Unit, parseOptions.WithPreprocessorSymbols(source.Symbols), path: InlineTreePath(compilation, source, index)))];
+				SyntaxFactory.SyntaxTree(source.Unit, parseOptions.WithPreprocessorSymbols(source.Symbols), path: source.FileName ?? "*"))];
 		}
 
 
@@ -538,121 +532,28 @@ namespace Keysharp.Compilation
 			return references;
 		}
 
-		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, IReadOnlyList<SyntaxTree> inlineTrees = null, PackageManifest packages = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, bool omitDefaultIcon = false, CompiledUnitGraph compiledGraph = null, IReadOnlyList<MetadataReference> referenceSnapshot = null, IReadOnlyDictionary<string, byte[]> resourceSnapshot = null, OutputKind outputKind = OutputKind.WindowsApplication, bool canonicalUnit = false, Action<CSharpCompilation> created = null, Stream metadataStream = null)
+		/// <summary>
+		/// Emits a program's own unit with the managed resources it carries and, on Windows, its Win32 resources: the
+		/// manifest, the version information built from its assembly attributes, and the #App icon or Keysharp's. A .cks or
+		/// .dll gets no default icon: it would be most of a small file, and its windows and tray show Keysharp.exe's.
+		/// </summary>
+		private static EmitResult EmitProgram(CSharpCompilation compilation, Stream stream, IReadOnlyDictionary<string, byte[]> resources,
+			Keysharp.Internals.Scripting.AppManifest appManifest, bool omitDefaultIcon)
 		{
-			IEnumerable<ResourceDescription> resourceDescriptions = null;
-			var hasInlineTrees = inlineTrees is { Count: > 0 };
-
-			var references = referenceSnapshot ?? CompilationReferences(currentDir, hasInlineTrees, packages);
-			Stream ResourceStream(string name, Func<Stream> open) => resourceSnapshot != null && resourceSnapshot.TryGetValue(name, out var bytes)
-				? new MemoryStream(bytes, writable: false) : open();
-
-			// Carried inside the assembly so the runtime binds what was compiled against, not what it re-decides —
-			// for EVERY script with packages, inline C# or not: the runtime's only source of truth is this manifest.
-			if (packages != null)
-			{
-				var json = packages.Write();
-				resourceDescriptions = (resourceDescriptions ?? []).Append(
-										   new ResourceDescription(PackageManifest.ResourceName,
-																   () => ResourceStream(PackageManifest.ResourceName, () => new MemoryStream(Encoding.UTF8.GetBytes(json))), true));
-
-			}
-
-			// The graph carries the manifest. Its payloads are resources beside it: the icons, and the declared `Files:`
-			// for FileInstall to extract.
-			if (appManifest != null)
-			{
-				resourceDescriptions ??= [];
-
-				// The icons ride as managed resources too: the win32 copy below is Windows-only and unreadable
-				// from a byte-loaded assembly, while the tray needs the bytes on every platform.
-				if (appManifest.IconSourcePath is { } iconSource)
-					resourceDescriptions = resourceDescriptions.Append(
-						new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.IconResourceName,
-							() => ResourceStream(Keysharp.Internals.Scripting.AppManifest.IconResourceName, () => File.OpenRead(iconSource)), true));
-
-				if (appManifest.HasCustomTrayIcon)
-				{
-					if (appManifest.TrayIconBytes is not { Length: > 0 } trayIconBytes)
-						throw new InvalidDataException("The custom tray icon was not materialized before assembly emission.");
-
-					resourceDescriptions = resourceDescriptions.Append(
-						new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.TrayIconResourceName,
-							() => ResourceStream(Keysharp.Internals.Scripting.AppManifest.TrayIconResourceName, () => new MemoryStream(trayIconBytes, writable: false)), true));
-				}
-
-				foreach (var (relative, source) in appManifest.FileSources)
-					resourceDescriptions = resourceDescriptions.Append(
-						new ResourceDescription(Keysharp.Internals.Scripting.AppManifest.FileResourceName(relative),
-							() => ResourceStream(Keysharp.Internals.Scripting.AppManifest.FileResourceName(relative), () => File.OpenRead(source)), true));
-			}
-
-			if (compiledGraph != null)
-				resourceDescriptions = (resourceDescriptions ?? []).Append(
-					new ResourceDescription(CompiledUnitFormat.ResourceName,
-						() => new MemoryStream(CompiledUnitFormat.Pack(compiledGraph), writable: false), true));
-
-			var ms = new MemoryStream();
-			// AnyCpu, like the rest of Keysharp: the script assembly is loaded into this very process (or one
-			// built the same way), and the CLR rejects an assembly whose machine type doesn't match the
-			// process. Stamping an architecture would only create a mismatch to get wrong.
-			const Microsoft.CodeAnalysis.Platform compiledPlatform = Microsoft.CodeAnalysis.Platform.AnyCpu;
-
-			// Script CLR wrappers intentionally hide inherited members; inline C# keeps its own diagnostics.
-			var generated = tree.GetRoot();
-			tree = tree.WithRootAndOptions(generated.WithLeadingTrivia(
-				SyntaxFactory.ParseLeadingTrivia("#pragma warning disable CS0108\n").AddRange(generated.GetLeadingTrivia())), tree.Options);
-
-			var compilation = CSharpCompilation.Create(outputname)
-								.WithOptions(
-									// No .WithUsings(): CSharpCompilationOptions.Usings applies only to
-									// SourceCodeKind.Script submissions, and this tree is Regular. The lowered code
-									// is fully qualified and needs no imports but its module aliases (see Lowerer.ScopeNamespace).
-									new CSharpCompilationOptions(outputKind)
-									.WithOptimizationLevel(OptimizationLevel.Release)
-									.WithPlatform(compiledPlatform)
-									// C#'s unsafe keyword is the opt-in; scripts already expose equivalent pointer operations.
-									.WithAllowUnsafe(hasInlineTrees)
-									// An unchanged script gives the same bytes, so a rebuilt executable keeps its extraction folder.
-									.WithDeterministic(true)
-									.WithConcurrentBuild(true)
-								)
-								.AddReferences(references)
-								// Roslyn merges each module tree's partial counterparts with the lowered tree.
-								.AddSyntaxTrees(hasInlineTrees ? [tree, .. inlineTrees] : [tree])
-								;
-			if (canonicalUnit)
-				compilation = CanonicalUnitIdentity(compilation);
-			created?.Invoke(compilation);
-
-			EmitResult compilationResult = null;
+			var descriptions = resources.OrderBy(resource => resource.Key, StringComparer.Ordinal)
+				.Select(resource => new ResourceDescription(resource.Key, () => new MemoryStream(resource.Value, writable: false), true)).ToArray();
 #if WINDOWS
-			// Only a file on disk exposes Win32 resources; a byte-loaded assembly never reads them.
-			if (!win32Resources)
-				return (compilation.Emit(ms, metadataPEStream: metadataStream, manifestResources: resourceDescriptions), ms, null);
-
-			using (var manifestStream = new MemoryStream())
-			{
-				var writer = new StreamWriter(manifestStream);
-				writer.Write(Win32ManifestText);
-				writer.Flush();
-				manifestStream.Position = 0;
-				// The #App icon becomes the assembly's win32 icon; CreateAppHost's resource copy then puts it on
-				// the compiled exe (along with the version info built from the assembly attributes). Without one an executable
-				// gets Keysharp's. A .cks or .dll gets none: it would be most of a small file, and their windows and tray
-				// already show Keysharp.exe's.
-				using var msi = appManifest?.IconSourcePath is { } appIcon
-					? ResourceStream(Keysharp.Internals.Scripting.AppManifest.IconResourceName, () => File.OpenRead(appIcon))
-					: omitDefaultIcon ? null : Assembly.GetEntryAssembly().GetManifestResourceStream("Keysharp.Keysharp.ico");
-				using var res = compilation.CreateDefaultWin32Resources(true, false, manifestStream, msi);//The first argument must be true to embed version/assembly information.
-				compilationResult = compilation.Emit(ms, win32Resources: res, manifestResources: resourceDescriptions);
-			}
+			using var manifestStream = new MemoryStream(Encoding.UTF8.GetBytes(Win32ManifestText));
+			// The #App icon becomes the assembly's Win32 icon; CreateAppHost's resource copy then puts it on the compiled exe.
+			using var icon = appManifest?.IconSourcePath != null && resources.TryGetValue(Keysharp.Internals.Scripting.AppManifest.IconResourceName, out var appIcon)
+				? new MemoryStream(appIcon, writable: false)
+				: omitDefaultIcon ? null : Assembly.GetEntryAssembly().GetManifestResourceStream("Keysharp.Keysharp.ico");
+			// The first argument must be true to embed version and assembly information.
+			using var win32 = compilation.CreateDefaultWin32Resources(true, false, manifestStream, icon);
+			return compilation.Emit(stream, win32Resources: win32, manifestResources: descriptions);
 #else
-			// Win32 manifest/icon resources are not applicable outside Windows.
-			compilationResult = compilation.Emit(ms, metadataPEStream: metadataStream, manifestResources: resourceDescriptions);
+			return compilation.Emit(stream, manifestResources: descriptions);
 #endif
-
-			return (compilationResult, ms, null);
 		}
 
 #if WINDOWS
@@ -689,32 +590,6 @@ namespace Keysharp.Compilation
 					</compatibility>
 				</assembly>";
 #endif
-
-		private static CSharpCompilation CanonicalUnitIdentity(CSharpCompilation compilation)
-		{
-			var versionAttribute = compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly
-				.GetTypeByMetadataName("System.Reflection.AssemblyVersionAttribute");
-			var declarations = compilation.Assembly.GetAttributes()
-				.Where(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, versionAttribute))
-				.Select(attribute => attribute.ApplicationSyntaxReference).Where(reference => reference != null)
-				.GroupBy(reference => reference.SyntaxTree).ToArray();
-			var arguments = SyntaxFactory.AttributeArgumentList(SyntaxFactory.SingletonSeparatedList(
-				SyntaxFactory.AttributeArgument(SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
-					SyntaxFactory.Literal(CompiledUnitIdentity.CanonicalVersion.ToString())))));
-			foreach (var group in declarations)
-			{
-				var original = group.Key;
-				var attributes = group.Select(reference => (AttributeSyntax)reference.GetSyntax()).ToArray();
-				var root = original.GetRoot().ReplaceNodes(attributes, (attribute, _) => attribute.WithArgumentList(arguments));
-				compilation = compilation.ReplaceSyntaxTree(original, original.WithRootAndOptions(root, original.Options));
-			}
-			if (declarations.Length == 0)
-				compilation = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(
-					$"[assembly: global::System.Reflection.AssemblyVersion(\"{CompiledUnitIdentity.CanonicalVersion}\")]"));
-			// The key gives a unit identity, not trust, so referencing the unsigned runtime is intended and CS8002 is noise.
-			return compilation.WithOptions(compilation.Options.WithCryptoPublicKey(CompiledUnitIdentity.PublicKey).WithPublicSign(true)
-				.WithSpecificDiagnosticOptions(compilation.Options.SpecificDiagnosticOptions.SetItem("CS8002", ReportDiagnostic.Suppress)));
-		}
 
 		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null) =>
 			CreateCompilationUnit(fileName, name, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile);
@@ -799,6 +674,7 @@ namespace Keysharp.Compilation
 			compilation.SourceMetadata = lowerer.SourceMetadata;
 			compilation.ScopeSites = lowerer.ScopeSites;
 			compilation.ScopeAliases = lowerer.ScopeAliases;
+			compilation.LoweringInputs = lowerer.LoweringInputs;
 			compilation.WarningScopes = lowerer.WarningScopes;
 			compilation.UnitPlan = lowerer.UnitPlan;
 			if (compilation.ModuleClasses != null && lowerer.Diagnostics.Count == 0)
@@ -918,7 +794,7 @@ namespace Keysharp.Compilation
 			try
 			{
 				var images = reportUnitReuse ? new List<UnitImageReport>() : null;
-				if (BuildUnitGraph(compilation, exeDir, defines, assemblyName, images, emitCode) is { } failure)
+				if (BuildUnitGraph(compilation, exeDir, assemblyName, images, emitCode) is { } failure)
 					return (null, failure, compilation);
 				// PrettyPrinter.Print walks a whole syntax tree and is comparatively expensive, so the C# is printed only when a
 				// caller wants it (emitCode, e.g. --transpile). Debug test runs also validate PrettyPrinter against Roslyn's own
@@ -961,7 +837,8 @@ namespace Keysharp.Compilation
 				compilation.AppendWarnings(sbw.ToString());
 			}
 
-			return (emitArtifact ? BuildArtifact(compilation, assemblyName, exeDir, writesArtifact) : compilation.CompiledGraph.EntryUnit.CodeImage,
+			// A program output's artifact is its own assembly; any other output answers with its entry unit's image.
+			return (emitArtifact && compilation.ProgramImage != null ? compilation.ProgramImage : compilation.CompiledGraph.EntryUnit.CodeImage,
 				compilation.GeneratedCode, compilation);
 		}
 

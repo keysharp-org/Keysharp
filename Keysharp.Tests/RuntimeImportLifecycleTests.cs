@@ -164,7 +164,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 		var application = compiler.Compile(new ScriptCompileRequest { ScriptPath = main, Output = ScriptCompilationOutput.InMemory });
 		Assert.That(application.Success, Is.True, application.ErrorText);
 		var assembly = CompiledUnitLoader.Load(application.CompiledGraph, isCompiled: false);
-		var registry = CompiledUnitLoader.ForProgram(assembly.GetType(application.CompiledGraph.EntryUnit.Descriptor.ProgramTypeName));
+		var registry = CompiledUnitLoader.ForProgram(CompiledUnitLoader.EntryProgram(assembly));
 		using var host = new Script(registry.EntryProgram);
 		var imported = compiler.Compile(new ScriptCompileRequest
 		{
@@ -206,7 +206,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 		var application = compiler.Compile(new ScriptCompileRequest { ScriptPath = main, Output = ScriptCompilationOutput.InMemory });
 		Assert.That(application.Success, Is.True, application.ErrorText);
 		var assembly = CompiledUnitLoader.Load(application.CompiledGraph, isCompiled: false);
-		var registry = CompiledUnitLoader.ForProgram(assembly.GetType(application.CompiledGraph.EntryUnit.Descriptor.ProgramTypeName));
+		var registry = CompiledUnitLoader.ForProgram(CompiledUnitLoader.EntryProgram(assembly));
 		using var host = new Script(registry.EntryProgram);
 		var imports = new StringBuilder(Directives);
 		for (var i = 0; i < 32; i++)
