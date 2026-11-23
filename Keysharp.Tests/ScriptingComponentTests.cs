@@ -897,12 +897,10 @@ public class ScriptingComponentTests : TestRunner
 		var creator = Version.Parse(unit.Descriptor.CreatorVersion);
 		var incompatibleCreator = WithUnit(unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major + 1}.0.0.0" } });
 		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(incompatibleCreator));
-		var sameMajor = WithUnit(unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major}.{creator.Minor}.{Math.Max(0, creator.Build)}.{Math.Max(0, creator.Revision) + 1}" } });
-		// A prerelease accepts only its own build.
-		if (creator.Major == 0)
-			Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(sameMajor));
-		else
-			Assert.DoesNotThrow(() => CompiledUnitFormat.Validate(sameMajor));
+		var sameMinor = WithUnit(unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major}.{creator.Minor}.{Math.Max(0, creator.Build)}.{Math.Max(0, creator.Revision) + 1}" } });
+		// A compiled unit runs only on the build that wrote it, and nothing newer is accepted even from a transpiled project.
+		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(sameMinor));
+		Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Validate(sameMinor, transpiled: true));
 		Assert.That(Script.TheScript, Is.SameAs(originalScript));
 	}
 

@@ -209,9 +209,18 @@ public static class CompiledUnitLoader
 	{
 		using var stream = compiled.GetManifestResourceStream(CompiledUnitFormat.ResourceName)
 			?? throw new InvalidDataException("The compiled script has no supported compiled-unit record. Recompile it with this version of Keysharp.");
-		var graph = CompiledUnitFormat.Read(stream, skipInterfaces: true);
+		var graph = CompiledUnitFormat.Decode(stream, skipInterfaces: true);
+		_ = CompiledUnitFormat.Validate(graph, IsTranspiledProject(compiled, graph));
 		return ScriptExecutionState.Assembly = LoadProgram(graph, compiled, isCompiled, keepGraph: false);
 	}
+
+	/// <summary>
+	/// Whether a program's assembly was built from a transpiled C# project: its one unit is the assembly itself, whose code
+	/// is in the namespace the project keeps, where a linked unit's is under a placeholder. All of its code was then built
+	/// against this runtime, which is what lets it accept the metadata of an earlier release.
+	/// </summary>
+	private static bool IsTranspiledProject(Assembly carrier, CompiledUnitGraph graph) =>
+		graph.Units is [{ IsCarrier: true }] && carrier.GetType(Keywords.MainNamespaceName + "." + Keywords.MainClassName) != null;
 
 	private static ScriptUnits AsOneInstance(Type program, CompiledUnitGraph graph, bool? isCompiled) =>
 		new(graph, UnitsOf(graph), [program.Assembly], [new(program.Assembly.GetName().Name, program.Namespace)],

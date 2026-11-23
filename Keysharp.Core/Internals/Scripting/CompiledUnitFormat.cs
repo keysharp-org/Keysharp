@@ -5,9 +5,12 @@ namespace Keysharp.Internals.Scripting;
 /// <summary>
 /// The one carrier of compiled programs: a daemon's reply and a run's program on stdin, the metadata a .cks, .dll,
 /// executable or transpiled project carries in its own assembly, and a run-time import's reply. Its writers and readers
-/// are always the same build, so it is a plain binary layout: a header of records, the module export names as a separate
-/// block, the code images, the resource tables, and the compressed source metadata of each instance. A unit whose image is
-/// empty is the assembly that carries the record.
+/// are the same build, except that a transpiled project's metadata is read by later releases of its minor version. It is
+/// a plain binary layout: a preamble, a header of records, the module export names as a separate block, the code
+/// images, the resource tables, and the compressed source metadata of each instance. A unit whose image is empty is the
+/// assembly that carries the record.
+/// <para>The preamble is the magic number, the format version and the creator's version as text. It never changes, so
+/// that a reader of any format can name the release that wrote a carrier it rejects.</para>
 /// </summary>
 public static partial class CompiledUnitFormat
 {
@@ -19,6 +22,8 @@ public static partial class CompiledUnitFormat
 	public const int MaximumArtifactBytes = 512 << 20;
 	public static string CreatorVersion { get; } = typeof(CompiledUnitFormat).Assembly.GetName().Version?.ToString() ?? "0.0.0.0";
 	private static readonly System.Version runtimeVersion = System.Version.Parse(CreatorVersion);
+	/// <summary>The first release whose transpiled projects later releases of its minor version run.</summary>
+	internal static readonly System.Version FirstCompatibleRelease = new(0, 1, 0, 0);
 	private const int Magic = 0x3355534b;
 	private const int MaximumUnits = 4096;
 	private const int MaximumImageBytes = 256 << 20;
@@ -52,6 +57,7 @@ public static partial class CompiledUnitFormat
 		using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
 		writer.Write(Magic);
 		writer.Write(Version);
+		WriteText(writer, CreatorVersion);
 		WriteBlock(writer, header =>
 		{
 			header.Write(interfaces);
@@ -115,8 +121,13 @@ public static partial class CompiledUnitFormat
 	internal static CompiledUnitGraph Decode(Stream stream, bool skipInterfaces = false)
 	{
 		using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-		if (reader.ReadInt32() != Magic || reader.ReadInt32() != Version)
+		if (reader.ReadInt32() != Magic)
 			throw new InvalidDataException("Unsupported compiled-program format.");
+		var format = reader.ReadInt32();
+		if (format != Version)
+			throw new InvalidDataException($"The compiled program was written by Keysharp {ReadText(reader)} in format {format}, and this runtime, "
+				+ $"Keysharp {CreatorVersion}, reads format {Version}.");
+		_ = ReadText(reader);
 		bool hasInterfaces;
 		UnitDescriptor[] descriptors;
 		UnitInstance[] headers;
@@ -217,8 +228,9 @@ public static partial class CompiledUnitFormat
 	/// <summary>
 	/// Checks a whole graph before anything in it is loaded or run: every canonical unit, each instance's slot bindings,
 	/// and its source metadata against the unit's site layout. One unit at most is the carrying assembly, used once.
+	/// <paramref name="transpiled"/> applies the creator rule of a transpiled project's metadata (<see cref="CreatorProblem"/>).
 	/// </summary>
-	public static CompiledUnitGraph Validate(CompiledUnitGraph graph)
+	public static CompiledUnitGraph Validate(CompiledUnitGraph graph, bool transpiled = false)
 	{
 		ArgumentNullException.ThrowIfNull(graph);
 		if (graph.Units is not { Length: > 0 } || graph.Instances is not { Length: > 0 })
@@ -226,7 +238,7 @@ public static partial class CompiledUnitFormat
 		var units = new Dictionary<string, CompiledUnit>(StringComparer.Ordinal);
 		foreach (var unit in graph.Units)
 		{
-			Validate(unit);
+			Validate(unit, transpiled);
 			if (!units.TryAdd(unit.Descriptor.CodeId, unit))
 				throw new InvalidDataException($"The compiled graph repeats unit {unit.Descriptor.CodeId}.");
 		}
@@ -300,19 +312,15 @@ public static partial class CompiledUnitFormat
 			throw new InvalidDataException("The compiled graph's startup schedule omits a #Startup section.");
 	}
 
-	/// <summary>
-	/// Checks one canonical unit: creator version, layout and interfaces. Unit code binds runtime members directly, and
-	/// before 1.0 any release may change them, so a prerelease accepts only its own units.
-	/// </summary>
-	public static void Validate(CompiledUnit unit)
+	/// <summary>Checks one canonical unit: creator version, layout and interfaces.</summary>
+	public static void Validate(CompiledUnit unit, bool transpiled = false)
 	{
 		ArgumentNullException.ThrowIfNull(unit);
-		var descriptor = unit.Descriptor;
-		var runtime = runtimeVersion;
-		if (descriptor == null || !System.Version.TryParse(descriptor.CreatorVersion, out var creator)
-			|| (runtime.Major == 0 ? creator != runtime : creator.Major != runtime.Major))
-			throw new InvalidDataException($"Compiled unit was created by incompatible Keysharp version '{descriptor?.CreatorVersion}'. This runtime is {CreatorVersion}.");
-		if (!IsCodeId(descriptor.CodeId) || descriptor.SourceSiteCount <= 0 || descriptor.SlotCount < 0 || descriptor.Capabilities == null
+		var descriptor = unit.Descriptor ?? throw new InvalidDataException("Invalid compiled-unit descriptor.");
+		if (CreatorProblem(descriptor.CreatorVersion, runtimeVersion, transpiled) is { } problem)
+			throw new InvalidDataException(problem);
+		if (!IsCodeId(descriptor.CodeId)
+			|| descriptor.SourceSiteCount <= 0 || descriptor.SlotCount < 0 || descriptor.Capabilities == null
 			|| descriptor.Capabilities.Any(string.IsNullOrEmpty) || descriptor.RequiredComponents == null
 			|| descriptor.RequiredComponents.Any(string.IsNullOrEmpty) || descriptor.RequiredProviders == null
 			|| descriptor.RequiredProviders.Any(string.IsNullOrEmpty) || descriptor.Modules.IsDefault)
@@ -321,6 +329,34 @@ public static partial class CompiledUnitFormat
 			|| unit.GapLength > MaximumImageBytes - unit.CodeImage.Length || unit.GapLength != 0 && unit.IsCarrier)
 			throw new InvalidDataException("The compiled-unit image is invalid.");
 		CompiledModuleInterfaces.Validate(descriptor.Modules, Enumerable.Range(0, descriptor.SlotCount).ToArray());
+	}
+
+	/// <summary>
+	/// Why code that Keysharp <paramref name="creator"/> wrote cannot run on <paramref name="runtime"/>, or null when it can.
+	/// A compiled unit binds the runtime's members in its IL, so only the build that wrote it runs it. A transpiled project
+	/// was built from its C# against the runtime, so from <see cref="FirstCompatibleRelease"/> on, a runtime accepts its
+	/// metadata from any release of the same major.minor that is not newer than itself. Nothing newer is accepted.
+	/// </summary>
+	internal static string CreatorProblem(string creator, System.Version runtime, bool transpiled)
+	{
+		static System.Version Full(System.Version version) => new(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision));
+		var what = transpiled ? "transpiled project" : "compiled program";
+		runtime = Full(runtime);
+		if (!System.Version.TryParse(creator, out var made))
+			return $"The {what} names no valid Keysharp version ('{creator}') as its creator. This runtime is Keysharp {runtime}.";
+		made = Full(made);
+		if (made == runtime)
+			return null;
+		if (made > runtime)
+			return $"The {what} was made by Keysharp {made}, which is newer than this runtime, Keysharp {runtime}.";
+		if (!transpiled)
+			return $"The compiled program was made by Keysharp {made}, and this runtime, Keysharp {runtime}, runs only programs it compiled itself. "
+				+ "Recompile it with this version.";
+		if (runtime >= FirstCompatibleRelease && made.Major == runtime.Major && made.Minor == runtime.Minor)
+			return null;
+		return $"The transpiled project was made by Keysharp {made}, and this runtime, Keysharp {runtime}, runs only projects transpiled by "
+			+ (runtime >= FirstCompatibleRelease ? $"Keysharp {runtime.Major}.{runtime.Minor} releases up to its own" : "itself")
+			+ ". Transpile it again with this version.";
 	}
 
 	/// <summary>Checks an instance's source metadata against the layout its unit's code addresses.</summary>

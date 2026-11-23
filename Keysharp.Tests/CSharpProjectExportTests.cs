@@ -96,6 +96,32 @@ public class CSharpProjectExportTests : TestRunner
 		finally { DeleteRoot(root); }
 	}
 
+	// The project in Code/export-guard was transpiled by an earlier release, which reference.md promises the releases after
+	// it in its minor version build and run. scripts/refresh-export-guard.ps1 replaces it at each release.
+	[Test, Category("Export")]
+	public void EarlierExportBuildsAndRuns()
+	{
+		if (!OperatingSystem.IsWindows())
+			Assert.Ignore("The checked-in project was transpiled on Windows, which it targets.");
+		var root = NewRoot();
+		try
+		{
+			var fixture = Path.Combine(RepositoryRoot, "Keysharp.Tests", "Code", "export-guard", "project");
+			var project = Path.Combine(root, "project");
+			foreach (var file in Directory.EnumerateFiles(fixture, "*", SearchOption.AllDirectories)
+				.Where(file => Path.GetRelativePath(fixture, file).Split(Path.DirectorySeparatorChar)[0] is not ("bin" or "obj")))
+			{
+				var copy = Path.Combine(project, Path.GetRelativePath(fixture, file));
+				_ = Directory.CreateDirectory(Path.GetDirectoryName(copy));
+				File.Copy(file, copy);
+			}
+			var runtime = RuntimeOnly(project, Path.Combine(root, "runtime"));
+			Assert.That(BuildAndRun(project, runtime), Is.EqualTo("startup-lib,startup-main,auto-lib,auto-main,3,6,ba,rect:6,shape:0,2,2,2,x1y2,a+b+c,key42,ABC,"
+				+ "lib failure@35+finally,12,get:Anything,call:Do2,42,3.14,Float,compiled"));
+		}
+		finally { DeleteRoot(root); }
+	}
+
 	[Test, Category("Curated")]
 	public void Reexport()
 	{

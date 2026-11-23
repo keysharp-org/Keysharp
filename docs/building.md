@@ -58,6 +58,16 @@ formats and version compatibility.
 
 ## Create release packages
 
+At each release, refresh the transpiled project that later releases of its minor
+version are tested against, from a Windows Debug build of the release, and commit it:
+
+```powershell
+pwsh scripts/refresh-export-guard.ps1
+```
+
+Before 0.1.0, run it also after a change to generated code or to the compiled-program
+format, as a project then runs only on the build that transpiled it.
+
 Run the packaging script on the target operating system and architecture:
 
 | Platform | Command | Output |

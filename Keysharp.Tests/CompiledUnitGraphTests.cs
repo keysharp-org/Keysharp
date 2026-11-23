@@ -398,7 +398,7 @@ public class CompiledUnitGraphTests : TestRunner
 		var unit = graph.GetUnit(library.CodeId);
 		var creator = Version.Parse(unit.Descriptor.CreatorVersion);
 		Rejects(graph with { Units = [.. graph.Units.Select(candidate => candidate == unit
-			? unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major + 1}.0.0.0" } } : candidate)] }, "incompatible Keysharp version");
+			? unit with { Descriptor = unit.Descriptor with { CreatorVersion = $"{creator.Major + 1}.0.0.0" } } : candidate)] }, "newer than this runtime");
 
 		// The schedule names an entry and phase methods that exist, before any script or module runs.
 		var schedule = graph.Schedule;
@@ -413,6 +413,42 @@ public class CompiledUnitGraphTests : TestRunner
 		Rejects(graph with { Schedule = schedule with { Startup = [.. schedule.Startup, withoutStartup] } }, "without a #Startup section");
 		Rejects(graph with { Schedule = null }, "no schedule");
 		Rejects(graph with { Application = null }, "no application metadata");
+
+		// A reader rejects a carrier in another format by naming both releases, which the fixed preamble gives it.
+		var packed = CompiledUnitFormat.Pack(graph);
+		BitConverter.GetBytes(CompiledUnitFormat.Version + 1).CopyTo(packed, 4);
+		Assert.That(Assert.Throws<InvalidDataException>(() => CompiledUnitFormat.Unpack(packed)).Message,
+			Does.Contain($"written by Keysharp {CompiledUnitFormat.CreatorVersion} in format {CompiledUnitFormat.Version + 1}")
+			.And.Contain($"this runtime, Keysharp {CompiledUnitFormat.CreatorVersion}, reads format {CompiledUnitFormat.Version}"));
+	}
+
+	// A .cks runs only on its own build; a transpiled project's metadata, from 0.1.0, also on later releases of its major.minor.
+	[TestCase("0.0.0.19", "0.0.0.19", false, null)]
+	[TestCase("0.0.0.18", "0.0.0.19", false, "runs only programs it compiled itself")]
+	[TestCase("0.1.3.0", "0.1.3.0", false, null)]
+	[TestCase("0.1.0.0", "0.1.3.0", false, "runs only programs it compiled itself")]
+	[TestCase("0.1.4.0", "0.1.3.0", false, "was made by Keysharp 0.1.4.0, which is newer than this runtime, Keysharp 0.1.3.0")]
+	[TestCase("0.0.0.19", "0.0.0.19", true, null)]
+	[TestCase("0.0.0.18", "0.0.0.19", true, "runs only projects transpiled by itself")]
+	[TestCase("0.0.0.20", "0.0.0.19", true, "newer than this runtime")]
+	[TestCase("0.0.0.19", "0.1.0.0", true, "made by Keysharp 0.0.0.19, and this runtime, Keysharp 0.1.0.0, runs only projects transpiled by Keysharp 0.1 releases up to its own")]
+	[TestCase("0.1.0.0", "0.1.3.0", true, null)]
+	[TestCase("0.1.2.5", "0.1.3.0", true, null)]
+	[TestCase("0.1.0", "0.1.0.0", true, null)]
+	[TestCase("0.1.3.1", "0.1.3.0", true, "was made by Keysharp 0.1.3.1, which is newer than this runtime, Keysharp 0.1.3.0")]
+	[TestCase("0.2.0.0", "0.1.3.0", true, "newer than this runtime")]
+	[TestCase("0.1.3.0", "0.2.0.0", true, "transpiled by Keysharp 0.2 releases up to its own")]
+	[TestCase("1.4.0.0", "2.4.0.0", true, "transpiled by Keysharp 2.4 releases up to its own")]
+	[TestCase("2.4.0.0", "2.4.7.0", true, null)]
+	[TestCase("not a version", "0.1.0.0", true, "names no valid Keysharp version")]
+	[Category("Module"), Category("Internal")]
+	public void CreatorRule(string creator, string runtime, bool transpiled, string problem)
+	{
+		var found = CompiledUnitFormat.CreatorProblem(creator, Version.Parse(runtime), transpiled);
+		if (problem == null)
+			Assert.That(found, Is.Null);
+		else
+			Assert.That(found, Does.Contain(problem));
 	}
 
 	private const string Directives = "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
@@ -1153,6 +1189,9 @@ public class CompiledUnitGraphTests : TestRunner
 		{
 			writer.Write(0x3355534b);
 			writer.Write(CompiledUnitFormat.Version);
+			var creator = Encoding.UTF8.GetBytes(CompiledUnitFormat.CreatorVersion);
+			writer.Write(creator.Length);
+			writer.Write(creator);
 			writer.Write((int)header.Length);
 			writer.Write(header.ToArray());
 		}
