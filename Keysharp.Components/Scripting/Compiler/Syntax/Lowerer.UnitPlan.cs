@@ -28,9 +28,8 @@ namespace Keysharp.Compilation.Syntax
 		/// <summary>For each unit, the sealed instances whose images its classes are compiled against: bases in .cks files
 		/// and the instances their chains pass through.</summary>
 		public int[][] CompiledBases { get; init; } = [];
-		/// <summary>The positions in <see cref="Units"/> of the units a run loads merged, in the groups the planner makes of them
-		/// (D18, D25), or none.</summary>
-		public int[][] Merging { get; init; } = [];
+		/// <summary>The positions in <see cref="Units"/> of the units a run loads merged, as the planner decides (D18), or none.</summary>
+		public int[] Merging { get; init; } = [];
 	}
 
 	/// <summary>
@@ -156,7 +155,7 @@ namespace Keysharp.Compilation.Syntax
 				execOrder, units, programUnit, groupFiles)
 			{
 				Sealed = sealedInstances,
-				Merging = MergingUnits(sourceGroups, units, programUnit, mainGroup),
+				Merging = MergingUnits(sourceGroups, units, programUnit),
 				CompiledBases = [.. units.Select(unit => unit.SelectMany(group => compiledBases[group]).Distinct().ToArray())],
 			};
 		}
@@ -205,69 +204,17 @@ namespace Keysharp.Compilation.Syntax
 			return ([program, .. components.Where(component => !Merges(component))], 0);
 		}
 
-		/// <summary>This request's merge groups, under the process's <see cref="Grouping"/>.</summary>
-		private int[][] MergingUnits(SourceUnitGroup[] groups, int[][] units, int programUnit, int mainGroup) =>
-			MergeGroups(groups, units, programUnit, mainGroup, MainScriptPath is { } main ? System.IO.Path.GetDirectoryName(main) : null, Grouping);
-
 		/// <summary>
-		/// How a run groups its merging units into merged assemblies (D25), a parameter of the one pipeline. Each unit's group
-		/// follows from a hash of its first file's path below the main script's folder, so an edit moves no file between groups,
-		/// and with <see cref="ApplicationApart"/> the main script's unit is in none and loads as its own assembly. One group
-		/// without the application apart is one image.
+		/// The units a run, a validation or a run-time import loads merged into one assembly (D18): on Windows, every unit
+		/// without inline C#, when there are two or more. A file with inline C# keeps its assembly, as C# accessibility
+		/// depends on it. Elsewhere loading costs little whatever the layout, so merging could only add its own cost, and
+		/// compiled output is one unit already.
 		/// </summary>
-		internal sealed record MergeGrouping(int Groups, bool ApplicationApart)
-		{
-			internal static readonly MergeGrouping OneImage = new(1, false);
-
-			/// <summary>"3" for three groups, "app+8" for the application apart beside eight, or null for any other text.</summary>
-			internal static MergeGrouping Parse(string text)
-			{
-				if (string.IsNullOrWhiteSpace(text)) return null;
-				text = text.Trim();
-				var apart = text.StartsWith("app+", StringComparison.OrdinalIgnoreCase);
-				return int.TryParse(apart ? text[4..] : text, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count is >= 1 and <= 64
-					? new(count, apart) : null;
-			}
-		}
-
-		/// <summary>The grouping a run's merged assemblies follow. KEYSHARP_MERGE_GROUPS sets it for measuring the groupings
-		/// against each other (D25); tests set it directly.</summary>
-		internal static MergeGrouping Grouping { get; set; } = MergeGrouping.Parse(Environment.GetEnvironmentVariable("KEYSHARP_MERGE_GROUPS")) ?? MergeGrouping.OneImage;
-
-		/// <summary>
-		/// The units a run, a validation or a run-time import loads merged (D18), in the groups <paramref name="grouping"/>
-		/// makes of them, each in plan order: on Windows, the units without inline C#, where a group has two or more. A file
-		/// with inline C# keeps its assembly, as C# accessibility depends on it. Elsewhere loading costs little whatever the
-		/// layout, so merging could only add its own cost, and compiled output is one unit already.
-		/// </summary>
-		internal static int[][] MergeGroups(SourceUnitGroup[] groups, int[][] units, int programUnit, int mainGroup, string mainDirectory, MergeGrouping grouping)
+		private static int[] MergingUnits(SourceUnitGroup[] groups, int[][] units, int programUnit)
 		{
 			if (programUnit >= 0 || !(CompiledUnitLoader.MergingOverride ?? OperatingSystem.IsWindows())) return [];
-			var members = new List<int>[grouping.Groups];
-			for (var unit = 0; unit < units.Length; unit++)
-			{
-				var merges = true;
-				foreach (var group in units[unit])
-					merges &= !groups[group].HasInline && !(grouping.ApplicationApart && group == mainGroup);
-				if (!merges) continue;
-				var member = grouping.Groups == 1 ? 0 : (int)(FileIdentityHash(groups[units[unit][0]].Path, mainDirectory) % (uint)grouping.Groups);
-				(members[member] ??= []).Add(unit);
-			}
-			var merging = new List<int[]>();
-			foreach (var member in members)
-				if (member is { Count: > 1 }) merging.Add([.. member]);
-			return [.. merging];
-		}
-
-		// FNV-1a of a file's path below the main script's folder, or of its full path outside it, without regard to case or the
-		// separator, which no edit of a file's text changes.
-		internal static uint FileIdentityHash(string path, string mainDirectory)
-		{
-			var identity = path == null ? "*" : mainDirectory == null ? path : System.IO.Path.GetRelativePath(mainDirectory, path);
-			var hash = 2166136261u;
-			foreach (var c in identity)
-				hash = (hash ^ (c == '\\' ? '/' : char.ToUpperInvariant(c))) * 16777619u;
-			return hash;
+			int[] merging = [.. Enumerable.Range(0, units.Length).Where(unit => units[unit].All(group => !groups[group].HasInline))];
+			return merging.Length > 1 ? merging : [];
 		}
 
 		/// <summary>The most one assembly holds of a table's rows and of string literals, whose offsets an instruction holds in
@@ -275,41 +222,38 @@ namespace Keysharp.Compilation.Syntax
 		internal const int AssemblyLimit = 0xFFFFFF;
 
 		/// <summary>
-		/// The assemblies each group of merging units loads as, the groups in turn and each group's units in their order: the
-		/// next unit starts another assembly before it would take the current one past a limit of one assembly, its string
-		/// literals or a table's rows, each counted as the units' sum. <paramref name="sizes"/> gives each unit's string literal
-		/// heap and its rows by table. An assembly of one unit is no merged assembly, and loads as its unit.
+		/// Groups the merging units, in their order, into the assemblies they load as: the next unit starts another assembly
+		/// before it would take the current one past a limit of one assembly, its string literals or a table's rows, each
+		/// counted as the units' sum. <paramref name="sizes"/> gives each unit's string literal heap and its rows by table.
+		/// A group of one is no merged assembly, and loads as its unit.
 		/// </summary>
-		internal static int[][] MergedAssemblies(int[][] merging, Func<int, (int Strings, int[] Rows)> sizes)
+		internal static int[][] MergedAssemblies(int[] merging, Func<int, (int Strings, int[] Rows)> sizes)
 		{
 			var assemblies = new List<int[]>();
-			foreach (var group in merging)
+			var current = new List<int>();
+			long strings = 0;
+			long[] rows = null;
+			foreach (var unit in merging)
 			{
-				var current = new List<int>();
-				long strings = 0;
-				long[] rows = null;
-				foreach (var unit in group)
+				var (unitStrings, unitRows) = sizes(unit);
+				rows ??= new long[unitRows.Length];
+				var fits = strings + unitStrings <= AssemblyLimit;
+				for (var table = 0; fits && table < unitRows.Length; table++)
+					fits = rows[table] + unitRows[table] <= AssemblyLimit;
+				if (!fits && current.Count != 0)
 				{
-					var (unitStrings, unitRows) = sizes(unit);
-					rows ??= new long[unitRows.Length];
-					var fits = strings + unitStrings <= AssemblyLimit;
-					for (var table = 0; fits && table < unitRows.Length; table++)
-						fits = rows[table] + unitRows[table] <= AssemblyLimit;
-					if (!fits && current.Count != 0)
-					{
-						if (current.Count > 1) assemblies.Add([.. current]);
-						current.Clear();
-						strings = 0;
-						Array.Clear(rows);
-					}
-					current.Add(unit);
-					strings += unitStrings;
-					for (var table = 0; table < unitRows.Length; table++)
-						rows[table] += unitRows[table];
+					assemblies.Add([.. current]);
+					current.Clear();
+					strings = 0;
+					Array.Clear(rows);
 				}
-				if (current.Count > 1) assemblies.Add([.. current]);
+				current.Add(unit);
+				strings += unitStrings;
+				for (var table = 0; table < unitRows.Length; table++)
+					rows[table] += unitRows[table];
 			}
-			return [.. assemblies];
+			if (current.Count != 0) assemblies.Add([.. current]);
+			return [.. assemblies.Where(assembly => assembly.Length > 1)];
 		}
 
 		/// <summary>
