@@ -248,10 +248,10 @@
                      "feature":  "/Debug (DBGp debugger)",
                      "syntax":  "Keysharp.exe /Debug[=host:port] Script.ahk; Keysharp.exe --attach[=host:port] <PID|WinTitle>",
                      "windows":  "partial",
-                     "linux_x11":  "unknown",
+                     "linux_x11":  "partial",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Runs source scripts under a DBGp client, with line and exception breakpoints, stepping, pause, call stack and editable variables. --attach connects an instrumented script already running with /Debug. Expression evaluation, compiled scripts and RealThread stepping are not supported.",
+                     "notes":  "Runs source scripts under a DBGp client, with line and exception breakpoints, stepping, pause, call stack and editable variables. --attach connects an instrumented script already running with /Debug. Expression evaluation, compiled scripts and RealThread stepping are not supported. Automated protocol, stepping, runtime-import and PID-attach checks pass on Windows and Linux X11; Wayland and macOS verification is pending.",
                      "tested-by":  "DebuggerTests; DebuggerProtocolTests; DaemonCompilationTests.ExistingDaemonAndLocalFallback"
                  },
                  {
@@ -1604,7 +1604,7 @@
                      "feature":  "A_DebuggerName",
                      "syntax":  "",
                      "windows":  "full",
-                     "linux_x11":  "unknown",
+                     "linux_x11":  "full",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
                      "notes":  "The name the attached DBGp debugger gave itself, or blank when none is attached. Read-only.",

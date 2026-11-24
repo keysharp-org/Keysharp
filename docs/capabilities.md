@@ -79,7 +79,7 @@ Status legend:
 | // | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Integer division operator |
 | //= | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Compound assignment operator |
 | /= | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Compound assignment operator |
-| /Debug (DBGp debugger) | 🟡 Partial | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | Runs source scripts under a DBGp client, with line and exception breakpoints, stepping, pause, call stack and editable variables. --attach connects an instrumented script already running with /Debug. Expression evaluation, compiled scripts and RealThread stepping are not supported. |
+| /Debug (DBGp debugger) | 🟡 Partial | 🟡 Partial | ⚪ Unknown | ⚪ Unknown | Runs source scripts under a DBGp client, with line and exception breakpoints, stepping, pause, call stack and editable variables. --attach connects an instrumented script already running with /Debug. Expression evaluation, compiled scripts and RealThread stepping are not supported. Automated protocol, stepping, runtime-import and PID-attach checks pass on Windows and Linux X11; Wayland and macOS verification is pending. |
 | 1, 2, 3 | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Comma operator evaluates expressions left-to-right and returns the last value. |
 | := | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Assignment operator |
 | < | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Comparison operator |
@@ -133,7 +133,7 @@ Status legend:
 | A_DD | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The two digit day of month from 1 - 31. Same as A_Mday. |
 | A_DDD | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The current day of the week's abbreviated name in the user's current culture language. |
 | A_DDDD | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The current day of the week's full name in the user's current culture language. |
-| A_DebuggerName | 🟢 Full | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | The name the attached DBGp debugger gave itself, or blank when none is attached. Read-only. |
+| A_DebuggerName | 🟢 Full | 🟢 Full | ⚪ Unknown | ⚪ Unknown | The name the attached DBGp debugger gave itself, or blank when none is attached. Read-only. |
 | A_DefaultHotstringCaseSensitive | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Gets/sets default option used for newly created hotstrings. Uses the calling module's default options. |
 | A_DefaultHotstringConformToCase | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Gets/sets default option used for newly created hotstrings. Uses the calling module's default options. |
 | A_DefaultHotstringDetectWhenInsideWord | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Gets/sets default option used for newly created hotstrings. Uses the calling module's default options. |

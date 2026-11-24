@@ -503,7 +503,7 @@ Controlling another application needs **Automation** permission, granted per tar
 	* The engine evaluates no expressions. vscode-autohotkey-debug evaluates variable paths, conditions, hit counts and log points itself.
 	* A runtime import's breakpoints become available when its source is loaded. Inline C# code runs until it returns to a script statement.
 	* Compiled scripts and stopping in `RealThread` code are not supported. A script started without `/Debug` has no checkpoints to stop at, so `--attach` refuses it.
-* The debugger is verified on Windows. Linux and macOS verification is pending.
+* Automated debugger protocol, stepping, runtime-import and PID-attach checks pass on Windows and Linux X11. Wayland and macOS verification is pending.
 
 ## Differences
 
