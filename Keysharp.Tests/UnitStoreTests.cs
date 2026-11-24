@@ -241,8 +241,9 @@ public class UnitStoreTests : TestRunner
 
 	/// <summary>
 	/// A native library a single-file executable carries is written to the store with its group, replacing a damaged file, and
-	/// loaded from the file that was checked, which stays open so that nothing can write, rename or delete it (D13 on Windows).
-	/// Where the store has no folder to trust nothing is loaded, with an error that says why.
+	/// loaded from the file that was checked, which stays open so that nothing can write, rename or delete it (D13 on Windows),
+	/// in a folder of its level. A load refreshes a group's last use, and trimming takes groups least recently used first, past
+	/// one that a process holds. Where the store has no folder to trust nothing is loaded, with an error that says why.
 	/// </summary>
 	[Test]
 	public void NativeLibrariesAreCheckedAndHeldWhileLoaded()
@@ -255,11 +256,16 @@ public class UnitStoreTests : TestRunner
 		if (!File.Exists(source))
 			Assert.Ignore($"no native library at {source}");
 		var library = File.ReadAllBytes(source);
-		// A name of its own, so that no module of the test host's is found in its place.
-		var name = "ks-native-" + Guid.NewGuid().ToString("N") + Path.GetExtension(source);
+		// Names of their own, so that no module of the test host's is found in their place.
+		string Unique() => "ks-native-" + Guid.NewGuid().ToString("N") + Path.GetExtension(source);
+		string FolderOf((string, byte[])[] group) => Path.Combine([CompiledStore.Folder, .. CompiledStore.NativeGroupPath(
+			CompiledStore.NativeGroupFolder(group.Select(file => (file.Item1, System.Security.Cryptography.SHA256.HashData(file.Item2)))))]);
+		var name = Unique();
 		(string, byte[])[] group = [(name, library), ("companion.txt", "companion"u8.ToArray())];
-		var folder = Path.Combine(CompiledStore.Folder, CompiledStore.NativeFolder,
-			CompiledStore.NativeGroupFolder(group.Select(file => (file.Item1, System.Security.Cryptography.SHA256.HashData(file.Item2)))));
+		var folder = FolderOf(group);
+#if WINDOWS
+		Assert.That(folder, Does.Contain(Path.Combine(CompiledStore.NativeFolder, CompiledStore.Level.ToString())), "each level keeps its own");
+#endif
 		_ = Directory.CreateDirectory(folder);
 		var file = Path.Combine(folder, name);
 		File.WriteAllBytes(file, library[..^1]);
@@ -275,6 +281,26 @@ public class UnitStoreTests : TestRunner
 		using (var read = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
 			Assert.That(CompileDaemonSecurity.GetLabelLevel(read), Is.EqualTo(CompiledStore.Level), "labelled with the writer's level");
 #endif
+
+		// A group kept from before is used as it is, and its load refreshes its last use.
+		var kept = Unique();
+		(string, byte[])[] keptGroup = [(kept, library)];
+		var keptFolder = FolderOf(keptGroup);
+		_ = Directory.CreateDirectory(keptFolder);
+		File.WriteAllBytes(Path.Combine(keptFolder, kept), library);
+		Directory.SetLastWriteTimeUtc(keptFolder, DateTime.UtcNow.AddDays(-3));
+		Assert.That(CompiledStore.LoadNative(keptGroup, kept), Is.Not.EqualTo(nint.Zero));
+		Assert.That(Directory.GetLastWriteTimeUtc(keptFolder), Is.GreaterThan(DateTime.UtcNow.AddHours(-1)), "a load refreshes the last use");
+
+		// Trimming counts groups toward the bound, least recently used first, and keeps a group whose files a process holds.
+		var unused = Path.Combine(Path.GetDirectoryName(folder), new string('A', 64));
+		_ = Directory.CreateDirectory(unused);
+		File.WriteAllBytes(Path.Combine(unused, "old.dll"), new byte[1000]);
+		Directory.SetLastWriteTimeUtc(unused, DateTime.UtcNow.AddDays(-30));
+		CompiledStore.Limit = 1;
+		CompiledStore.Trim();
+		Assert.That(Directory.Exists(unused), Is.False, "an unused group is trimmed");
+		Assert.That(File.Exists(file) && File.Exists(Path.Combine(keptFolder, kept)), Is.True, "a held group stays");
 
 		var previous = CompiledStore.Folder;
 		try

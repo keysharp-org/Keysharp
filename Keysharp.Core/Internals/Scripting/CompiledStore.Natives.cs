@@ -7,11 +7,13 @@ namespace Keysharp.Internals.Scripting;
 /// <summary>
 /// Native libraries that a single-file executable carries, which have to be files to load. A group of them, those that load
 /// each other from their own folder, is kept below the store's folder in a folder named by a hash of the whole group, each
-/// file under its own name. A file is an entry as D13 has it: labelled with its writer's level when it is created, used only
-/// at that level or below, checked against the content it was written from through the handle that is then kept open, so
-/// that nothing can write, rename or delete it while the process may load it, and replaced only where it is labelled below
-/// the writer or damaged. On Windows the library a load returns must be that file. Where the store has no folder to trust,
-/// as above medium integrity when the local application data is not the user's own, nothing is loaded and the error says why.
+/// file under its own name; on Windows below a folder of the writer's integrity level, so that each level keeps its own and a
+/// process never has to replace a file that a lower one holds. A file is an entry as D13 has it: labelled with its writer's
+/// level when it is created, used only at that level or below, checked against the content it was written from through the
+/// handle that is then kept open, so that nothing can write, rename or delete it while the process may load it, and replaced
+/// only where it is labelled below the writer or damaged. On Windows the library a load returns must be that file. A group
+/// counts toward the store's bound as one entry, last used when its folder was. Where the store has no folder to trust, as
+/// above medium integrity when the local application data is not the user's own, nothing is loaded and the error says why.
 /// </summary>
 internal static partial class CompiledStore
 {
@@ -28,21 +30,20 @@ internal static partial class CompiledStore
 	internal static nint LoadNative(IReadOnlyList<(string Name, byte[] Content)> group, string name)
 	{
 		var files = group.Select(file => (file.Name, file.Content, Hash: SHA256.HashData(file.Content))).OrderBy(file => file.Name, StringComparer.Ordinal).ToArray();
-		var folder = NativeGroupFolder(files.Select(file => (file.Name, file.Hash)));
+		var id = NativeGroupFolder(files.Select(file => (file.Name, file.Hash)));
 		lock (nativeLock)
 		{
-			if (loadedNatives.TryGetValue(folder + "/" + name, out var loaded))
+			if (loadedNatives.TryGetValue(id + "/" + name, out var loaded))
 				return loaded;
 			if (Folder == null)
 				throw NativeRefusal(name, "this process does not trust the per-user cache folder, as above medium integrity when the local application data folder is not inside the user's own profile");
-			var path = Path.Combine(Folder, NativeFolder, folder, name);
-			var handle = ProvideNatives(folder, files, name, path);
-			loadedNatives[folder + "/" + name] = handle;
+			var handle = ProvideNatives(NativeGroupPath(id), files, name);
+			loadedNatives[id + "/" + name] = handle;
 			return handle;
 		}
 	}
 
-	/// <summary>The name of a group's folder below <see cref="NativeFolder"/>: a hash of each file's name and content hash.</summary>
+	/// <summary>The name of a group's folder: a hash of each file's name and content hash.</summary>
 	internal static string NativeGroupFolder(IEnumerable<(string Name, byte[] Hash)> files)
 	{
 		var id = new StringBuilder();
@@ -50,6 +51,35 @@ internal static partial class CompiledStore
 			_ = id.Append(name).Append('\0').Append(Convert.ToHexString(hash)).Append('\0');
 		return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id.ToString())));
 	}
+
+	/// <summary>The folders from the store's folder down to the group <paramref name="id"/> of this process.</summary>
+	internal static string[] NativeGroupPath(string id) =>
+#if WINDOWS
+		[NativeFolder, Level?.ToString(CultureInfo.InvariantCulture) ?? "unknown", id];
+#else
+		[NativeFolder, id];
+#endif
+
+	// The groups kept below the store's folder, of every level, with their size and last use, none through a link.
+	private static List<(string[] Path, long Length, DateTime Used)> NativeGroups(DirectoryInfo store)
+	{
+		var groups = new List<(string[] Path, long Length, DateTime Used)>();
+		var natives = new DirectoryInfo(Path.Combine(store.FullName, NativeFolder));
+		if (!natives.Exists || IsLink(natives))
+			return groups;
+#if WINDOWS
+		var parents = natives.EnumerateDirectories().Where(level => !IsLink(level)).Select(level => (Folder: level, Path: new[] { NativeFolder, level.Name }));
+#else
+		(DirectoryInfo Folder, string[] Path)[] parents = [(natives, [NativeFolder])];
+#endif
+		foreach (var (parent, path) in parents)
+			foreach (var group in parent.EnumerateDirectories())
+				if (!IsLink(group))
+					groups.Add(([.. path, group.Name], group.EnumerateFiles().Where(file => !IsLink(file)).Sum(file => file.Length), LastUse(group)));
+		return groups;
+	}
+
+	private static bool IsLink(FileSystemInfo item) => (item.Attributes & FileAttributes.ReparsePoint) != 0;
 
 	// Read through the handle, which stays open and keeps its position for whoever reads it next.
 	private static byte[] ContentHash(Microsoft.Win32.SafeHandles.SafeFileHandle file)
@@ -66,41 +96,61 @@ internal static partial class CompiledStore
 		new($"The native library {name}, which this program carries, was not loaded: {reason}.");
 
 #if WINDOWS
-	private static nint ProvideNatives(string id, (string Name, byte[] Content, byte[] Hash)[] files, string name, string path)
+	private static nint ProvideNatives(string[] groupPath, (string Name, byte[] Content, byte[] Hash)[] files, string name)
 	{
+		var path = Path.Combine([Folder, .. groupPath, name]);
 		if (Level is not { } level)
 			throw NativeRefusal(name, "this process's integrity level cannot be read");
 		string account;
 		using (var identity = WindowsIdentity.GetCurrent())
 			account = identity.User?.Value;
-		using var store = account == null ? null : OpenFolder(create: true, account);
-		using var natives = store == null ? null : OpenSubfolder(store, NativeFolder, account);
-		using var group = natives == null ? null : OpenSubfolder(natives, id, account);
-		if (group == null)
-			throw NativeRefusal(name, $"its folder below {Folder} cannot be opened or created");
-		SafeFileHandle wanted = null;
-		foreach (var file in files)
+		var folders = new List<SafeFileHandle>();
+		try
 		{
-			var held = OpenNative(group, file.Name, file.Hash, level);
-			if (held == null)
+			var current = account == null ? null : OpenFolder(create: true, account);
+			foreach (var segment in groupPath)
 			{
-				WriteNative(group, file.Name, file.Content, file.Hash, level, account);
-				held = OpenNative(group, file.Name, file.Hash, level);
+				if (current == null)
+					break;
+				folders.Add(current);
+				current = OpenSubfolder(current, segment, account);
 			}
-			if (held == null)
-				throw NativeRefusal(name, $"{Path.Combine(Path.GetDirectoryName(path), file.Name)} cannot be written, or is labelled below this process or damaged and cannot be replaced");
-			heldNatives.Add(held);
-			if (file.Name == name)
-				wanted = held;
+			if (current == null)
+				throw NativeRefusal(name, $"its folder below {Folder} cannot be opened or created");
+			using var group = current;
+			SafeFileHandle wanted = null;
+			foreach (var file in files)
+			{
+				var held = OpenNative(group, file.Name, file.Hash, level);
+				if (held == null)
+				{
+					WriteNative(group, file.Name, file.Content, file.Hash, level, account);
+					held = OpenNative(group, file.Name, file.Hash, level);
+				}
+				if (held == null)
+					throw NativeRefusal(name, $"{Path.Combine(Path.GetDirectoryName(path), file.Name)} cannot be written, or is labelled below this process or damaged and cannot be replaced");
+				heldNatives.Add(held);
+				if (file.Name == name)
+					wanted = held;
+			}
+			var handle = NativeLibrary.Load(path);
+			// The file the loader mapped is the one checked and held: a library loaded from anywhere else is not used.
+			if (!SameFile(handle, wanted))
+			{
+				NativeLibrary.Free(handle);
+				throw NativeRefusal(name, $"the library loaded from {path} is not the file that was checked");
+			}
+			// The group's last use, as a hit refreshes an entry's; a process below its label cannot change it, which costs nothing.
+			if (GetFileInformationByHandle(group, out var information)
+					&& (ulong)DateTime.UtcNow.ToFileTimeUtc() - (ulong)information.LastWriteTime > (ulong)RefreshInterval.Ticks)
+				Refresh(folders[^1], groupPath[^1], directory: true);
+			return handle;
 		}
-		var handle = NativeLibrary.Load(path);
-		// The file the loader mapped is the one checked and held: a library loaded from anywhere else is not used.
-		if (!SameFile(handle, wanted))
+		finally
 		{
-			NativeLibrary.Free(handle);
-			throw NativeRefusal(name, $"the library loaded from {path} is not the file that was checked");
+			foreach (var folder in folders)
+				folder.Dispose();
 		}
-		return handle;
 	}
 
 	private static SafeFileHandle OpenSubfolder(SafeFileHandle parent, string name, string account)
@@ -155,6 +205,61 @@ internal static partial class CompiledStore
 		_ = Dispose(file);
 	}
 
+	/// <summary>
+	/// Deletes a group whose files no process holds, each folder and file opened from the one above without following a link.
+	/// A group a process holds, or one labelled above this process, is left whole and stays counted.
+	/// </summary>
+	private static bool DeleteNativeGroup(SafeFileHandle store, string[] groupPath)
+	{
+		var folders = new List<SafeFileHandle>();
+		var files = new List<SafeFileHandle>();
+		try
+		{
+			var current = store;
+			foreach (var segment in groupPath[..^1])
+			{
+				current = OpenIn(current, segment, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null, folder: true);
+				if (current == null)
+					return false;
+				folders.Add(current);
+				if (!IsFolder(current))
+					return false;
+			}
+			var group = OpenIn(current, groupPath[^1], ListDirectory | Traverse | ReadAttributes | Delete | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null, folder: true);
+			if (group == null)
+				return false;
+			folders.Add(group);
+			if (!IsFolder(group))
+				return false;
+			// Every file is opened for deletion before any is deleted: a held file refuses, which keeps the group whole.
+			foreach (var name in Directory.EnumerateFiles(Path.Combine([Folder, .. groupPath])).Select(Path.GetFileName))
+			{
+				var file = OpenIn(group, name, Delete | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null);
+				if (file == null)
+					return false;
+				files.Add(file);
+			}
+			foreach (var file in files)
+				if (!Dispose(file))
+					return false;
+			foreach (var file in files)
+				file.Dispose();
+			files.Clear();
+			return Dispose(group);
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+		{
+			return false;
+		}
+		finally
+		{
+			foreach (var file in files)
+				file.Dispose();
+			for (var i = folders.Count - 1; i >= 0; i--)
+				folders[i].Dispose();
+		}
+	}
+
 	// Whether the module is mapped from the file the handle is open on, by volume and file index.
 	private static bool SameFile(nint module, SafeFileHandle file)
 	{
@@ -173,12 +278,14 @@ internal static partial class CompiledStore
 #else
 	// The folders are this user's own and closed to others (design 3.5), so a file that matches its content when checked is
 	// what is loaded, short of this user's own processes.
-	private static nint ProvideNatives(string id, (string Name, byte[] Content, byte[] Hash)[] files, string name, string path)
+	private static nint ProvideNatives(string[] groupPath, (string Name, byte[] Content, byte[] Hash)[] files, string name)
 	{
-		var group = Path.GetDirectoryName(path);
-		if (!IsOwnFolder(create: true) || !CompileDaemonSecurity.TryEnsurePrivateFolder(Path.GetDirectoryName(group))
-				|| !CompileDaemonSecurity.TryEnsurePrivateFolder(group))
-			throw NativeRefusal(name, $"{group} is not this user's own folder, closed to others");
+		var group = Path.Combine([Folder, .. groupPath]);
+		if (!IsOwnFolder(create: true))
+			throw NativeRefusal(name, $"{Folder} is not this user's own folder, closed to others");
+		for (var depth = 1; depth <= groupPath.Length; depth++)
+			if (!CompileDaemonSecurity.TryEnsurePrivateFolder(Path.Combine([Folder, .. groupPath[..depth]])))
+				throw NativeRefusal(name, $"{group} is not this user's own folder, closed to others");
 		foreach (var file in files)
 		{
 			var target = Path.Combine(group, file.Name);
@@ -200,13 +307,41 @@ internal static partial class CompiledStore
 			if (!Matches(target, file.Hash))
 				throw NativeRefusal(name, $"{target} cannot be written");
 		}
-		return NativeLibrary.Load(path);
+		var handle = NativeLibrary.Load(Path.Combine(group, name));
+		try
+		{
+			if (DateTime.UtcNow - LastUse(new DirectoryInfo(group)) > RefreshInterval)
+				Directory.SetLastWriteTimeUtc(group, DateTime.UtcNow);
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+		{
+		}
+		return handle;
 	}
 
 	private static bool Matches(string path, byte[] hash)
 	{
 		using var file = CompileDaemonSecurity.OpenRecord(path);
 		return file != null && ContentHash(file).AsSpan().SequenceEqual(hash);
+	}
+
+	// A loaded library keeps its mapping when its file is deleted, so nothing here holds a group.
+	private static bool DeleteNativeGroup(PrivateFolder store, string[] groupPath)
+	{
+		try
+		{
+			var group = new DirectoryInfo(Path.Combine([Folder, .. groupPath]));
+			if (!group.Exists || IsLink(group))
+				return false;
+			foreach (var file in group.EnumerateFiles())
+				file.Delete();
+			group.Delete();
+			return true;
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+		{
+			return false;
+		}
 	}
 #endif
 }

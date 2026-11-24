@@ -246,7 +246,7 @@ internal static partial class CompiledStore
 	}
 
 	// A file's last use, its write time. A time out of range is damage, which makes the file the least recently used.
-	private static DateTime LastUse(FileInfo file)
+	private static DateTime LastUse(FileSystemInfo file)
 	{
 		try
 		{
@@ -287,15 +287,18 @@ internal static partial class CompiledStore
 			if (IsKey(file.Name)) entries.Add((file.Name, file.Length, LastUse(file)));
 			else if (file.Name.EndsWith(".tmp", StringComparison.Ordinal) && DateTime.UtcNow - LastUse(file) > TimeSpan.FromHours(1)) stale.Add(file.Name);
 		}
-		var total = entries.Sum(entry => entry.Length);
+		// A group of native libraries counts as one entry, last used when its folder was (CompiledStore.Natives.cs).
+		var groups = NativeGroups(info);
+		var total = entries.Sum(entry => entry.Length) + groups.Sum(group => group.Length);
 		if (total <= Limit && stale.Count == 0) return;
 		using var folder = OpenFolder(create: false);
 		if (folder == null) return;
 		foreach (var name in stale) _ = DeleteIn(folder, name);
-		foreach (var (name, length, _) in entries.OrderBy(entry => entry.Used))
+		foreach (var (name, path, length, _) in entries.Select(entry => (entry.Name, (string[])null, entry.Length, entry.Used))
+			.Concat(groups.Select(group => ((string)null, group.Path, group.Length, group.Used))).OrderBy(item => item.Item4))
 		{
 			if (total <= Limit) break;
-			if (DeleteIn(folder, name)) total -= length;
+			if (path == null ? DeleteIn(folder, name) : DeleteNativeGroup(folder, path)) total -= length;
 		}
 	}
 
@@ -332,9 +335,9 @@ internal static partial class CompiledStore
 	}
 
 	// The last use is the entry's write time. A process below the entry's label cannot change it, which costs nothing.
-	private static unsafe void Refresh(SafeFileHandle folder, string key)
+	private static unsafe void Refresh(SafeFileHandle folder, string key, bool directory = false)
 	{
-		using var file = OpenIn(folder, key, WriteAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null);
+		using var file = OpenIn(folder, key, WriteAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null, folder: directory);
 		if (file == null) return;
 		var basic = new FileBasicInfo { LastWriteTime = DateTime.UtcNow.ToFileTimeUtc() };
 		_ = SetFileInformationByHandle(file, BasicInformation, &basic, sizeof(FileBasicInfo));
