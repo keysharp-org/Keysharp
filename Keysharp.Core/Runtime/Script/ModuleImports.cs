@@ -73,6 +73,7 @@ internal sealed class ModuleImports
 						IncludeDirectory = ScriptDirectory,
 						Defines = ScriptExecutionState.LaunchContext?.Defines ?? [],
 						Output = ScriptCompilationOutput.InMemory,
+						DebugInstrumentation = Debugging.DebugSession.IsInstrumented(script),
 						Import = new()
 						{
 							MainModule = MainModule,

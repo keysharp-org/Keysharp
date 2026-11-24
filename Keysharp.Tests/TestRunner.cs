@@ -173,11 +173,11 @@ public abstract class TestRunner
 
 	protected string RunFuncWrappedScript(string source, string name, bool execute, bool exeout, int? exitCode = null) => RunScript(WrapInFunc(File.ReadAllText(source)), name, execute, exeout, exitCode);
 
-	protected string RunScript(string source, string name, bool execute, bool exeout, int? exitCode = null)
+	protected string RunScript(string source, string name, bool execute, bool exeout, int? exitCode = null, bool debugInstrumentation = false)
 	{
 		ResetScriptState();
 		s.SetName(name);
-		var ch = new CompilerHelper();
+		var ch = new CompilerHelper { DebugInstrumentation = debugInstrumentation };
 		//Source handed over as text has no directory of its own, so `#Include <assert>` and friends resolve
 		//against Code/ the same way they do when the file itself is compiled.
 		var (arr, code, compilation) = ch.CompileCodeToByteArray(source, name, includeDirOverride: path);

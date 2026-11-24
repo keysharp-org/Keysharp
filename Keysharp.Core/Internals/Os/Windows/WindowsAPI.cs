@@ -612,6 +612,9 @@ namespace Keysharp.Internals.Os.Windows
 		[LibraryImport(user32, EntryPoint = "MsgWaitForMultipleObjectsEx")]
 		internal static partial uint MsgWaitForMultipleObjectsEx(uint count, ref nint handles, uint milliseconds, uint wakeMask, uint flags);
 
+		[LibraryImport(kernel32, SetLastError = true)]
+		internal static partial uint WaitForSingleObject(nint handle, uint milliseconds);
+
 		[LibraryImport(user32, EntryPoint = "MonitorFromRect")]
 		internal static partial nint MonitorFromRect(ref RECT rect, uint flags);
 

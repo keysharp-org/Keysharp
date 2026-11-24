@@ -11,6 +11,7 @@ namespace Keysharp.Compilation
 	[PublicHiddenFromUser]
 	public class CompilerHelper
 	{
+		internal bool DebugInstrumentation { get; init; }
 		public static readonly string[] requiredManagedDependencies = new[]
 		{
 			"Keysharp.Core.dll",
@@ -756,6 +757,7 @@ namespace Keysharp.Compilation
 					var lowerer = new Syntax.Lowerer
 					{
 						Import = import,
+						DebugInstrumentation = DebugInstrumentation,
 						InlineReferenceProvider = packages =>
 						{
 							packagesPrepared = true;

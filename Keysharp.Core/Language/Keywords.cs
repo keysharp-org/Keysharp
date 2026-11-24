@@ -80,6 +80,8 @@ namespace Keysharp.Language
 		public const string MainModuleName = "__Main";
 		public const string UserDeclaredClassesContainerName = "UserDeclaredClasses";
 		public const string AutoExecSectionName = "AutoExecSection";
+		public const string CheckpointsClassName = "__KSCheckpoints";
+		public const string CheckpointsFieldName = "Locations";
 
 		public const string MainScriptVariableName = "MainScript";
 

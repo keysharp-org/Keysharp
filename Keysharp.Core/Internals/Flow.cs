@@ -99,7 +99,10 @@ namespace Keysharp.Internals
 			_ => (string)Errors.ErrorOccurred($"Unknown exit reason \"{reason}\". Expected Critical, Destroy, None, Error, Logoff, Shutdown, Close, Menu, Exit, Reload or Single.", DefaultErrorString)
 		};
 
-		internal static bool ExitAppInternal(Script script, Keysharp.Builtins.Flow.ExitReasons exitReason, object exitCode = null, bool useThrow = true)
+		/// <param name="runExitHandlers">False for an exit no OnExit callback hears of or can refuse, as a debugger's stop,
+		/// which AutoHotkey ends the script with TerminateApp for.</param>
+		internal static bool ExitAppInternal(Script script, Keysharp.Builtins.Flow.ExitReasons exitReason, object exitCode = null, bool useThrow = true,
+			bool runExitHandlers = true)
 		{
 			if (script == null || script.IsDisposed)
 				return false;
@@ -126,7 +129,7 @@ namespace Keysharp.Internals
 			// non-zero (veto) return without force-exiting.
 			object result = null;
 
-			if (!fd.exitHandlersRunning)
+			if (runExitHandlers && !fd.exitHandlersRunning)
 			{
 				fd.exitHandlersRunning = true;
 

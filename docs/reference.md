@@ -487,6 +487,24 @@ Controlling another application needs **Automation** permission, granted per tar
 
 `ComObjConnect()` maps to distributed notifications. These carry less than D-Bus signals or COM connection points do: no scripting definition describes them, they are not scoped to a particular object, and many applications publish none. A notification whose name begins with the target's bundle id calls the matching handler, so `com.example.App.stateChanged` calls `Prefix_stateChanged(name, payload, comObj)`. The naming convention is not a rule — Music still posts under `com.apple.iTunes` — so an application that changed its bundle id publishes names this does not match.
 
+## Debugging scripts
+
+`Keysharp.exe /Debug[=host:port] Script.ahk` runs a script from source under a DBGp client such as [vscode-autohotkey-debug](https://github.com/zero-plusplus/vscode-autohotkey-debug), as AutoHotkey's `/Debug` does. [Interactive Debugging](https://keysharp-org.github.io/KeysharpDocs/Scripts.htm#idebug) describes the setup and what a client can do. For vscode-autohotkey-debug, set `runtime` in the launch configuration to `Keysharp.exe`.
+
+* `/Debug` compiles the script with a checkpoint before each statement and function return, and publishes every function's variables. A normal run's code is unchanged.
+* `Keysharp.exe --attach[=host:port] <PID|WinTitle>` connects a script already running with `/Debug` to a debugger, in place of AutoHotkey's `AHK_ATTACH_DEBUGGER` message, which Keysharp does not handle. The target is the script's process ID, or a WinTitle that one of its windows matches, hidden windows included. The script connects when it has no debugger, as after its IDE detached, disconnected or was not listening at startup, and stops at its next statement. vscode-autohotkey-debug's attach configuration cannot be used: it lists running scripts by their `ahk_class AutoHotkey` windows, which Keysharp's windows are not, and cancels when it finds none.
+* Frames and variables are read only while the script is stopped, on its own thread. While stopped the script runs nothing, so timers, hotkeys and other callbacks wait, and its windows do not repaint.
+* The engine reports `A_AhkVersion` as its language version; Keysharp's own version is in its init packet.
+* Differences from AutoHotkey:
+	* A `break` is answered before the continuation it interrupts. vscode-autohotkey-debug needs that order, because Keysharp does not inspect a running script as AutoHotkey does.
+	* Pause takes effect at the next statement, or at once while the script waits for events, as in `Sleep`. A built-in that blocks without waiting for events, such as a long `DllCall`, delays it until it returns.
+	* Each loop iteration stops at the loop's line before its test.
+	* Values are read without running script code, so a property with a getter is not shown.
+	* The engine evaluates no expressions. vscode-autohotkey-debug evaluates variable paths, conditions, hit counts and log points itself.
+	* A runtime import's breakpoints become available when its source is loaded. Inline C# code runs until it returns to a script statement.
+	* Compiled scripts and stopping in `RealThread` code are not supported. A script started without `/Debug` has no checkpoints to stop at, so `--attach` refuses it.
+* The debugger is verified on Windows. Linux and macOS verification is pending.
+
 ## Differences
 
 ### Behaviors and Functionality
@@ -1426,6 +1444,10 @@ Controlling another application needs **Automation** permission, granted per tar
 		  Compiles but does not run the script. Can be used to check for load-time errors.
 		- `--validate-syntax`
 		  Parses without lowering, compiling, or loading Roslyn. `--syntax-only` and `--parse-only` are aliases.
+		- `/Debug[=host:port]`, `--debug[=host:port]`
+		  Runs a script from source under a DBGp debugger, connecting to it at `host:port` (default `localhost:9000`) before the first line runs. See [Debugging scripts](#debugging-scripts).
+		- `--attach[=host:port] <PID|WinTitle>`
+		  Connects a script already running with `/Debug` to a debugger, by its process ID or a WinTitle matching one of its windows.
 		- `--with-parser`, `--with-compiler`, `--with-component <parser|compiler>`
 		  Includes the selected optional first-party deployment unit in a `.cks` or executable. Compiler use by `Ks.RunScript` or `Ks.CompileScript`, and parser use by `Ks.ValidateScript`, is detected and included automatically. The generic form accepts unit IDs, not capability aliases.
 		- `--without-parser`, `--without-compiler`, `--without-component <parser|compiler>`
@@ -1530,7 +1552,6 @@ CLR objects and types expose `OnEvent(EventName, Callback, AddRemove := 1)` with
 		+ A paused and suspended script shows the pause icon; there is no combined icon.
 		+ A paused thread holds off only the timers of its own real thread.
 	+ The `/script` command line switch for compiled scripts does not apply and is therefore not implemented.
-	* The `/Debug` command line switch is not implemented.
 	+ A script without `#SingleInstance` acts as `Prompt`, as in AutoHotkey. `Prompt` acts as `Off` when no desktop is available. An instance is a script running from the same path. Reopening that document in Finder on macOS applies the same policy. Windows looks for a main window with the script's default title. For scripts run by Keysharp.exe, that title contains the full script path and the Keysharp version. A headless launch can also find a previous instance without a main window through its `Script` socket. A desktop launch can run alongside a previous instance that has no main window. Linux and macOS use the `Script` socket. The replaced instance exits with the `OnExit` reason `"Single"`, as in AutoHotkey.
 * Gui specific:
 	+ Miscellaneous behavior:

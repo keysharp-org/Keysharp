@@ -495,6 +495,28 @@ namespace Keysharp.Runtime
 
 		internal bool TryGetMember(Type module, string key, out ScriptVar v) => TryGetModuleVar(module, key, out v);
 
+		/// <summary>A module's own variables and their values, read from their fields, as a debugger lists them.</summary>
+		internal IEnumerable<(string Name, object Value)> ModuleVariableValues(Type module)
+		{
+			if ((module ??= defaultModuleType) == null)
+				yield break;
+
+			foreach (var (name, variable) in GetModule(module).OriginalFields)
+				if (variable.TryReadField(out var value))
+					yield return (name, value);
+		}
+
+		/// <summary>A variable a module's code names, when a field stores it, read without running any accessor.</summary>
+		internal bool TryReadModuleVariable(Type module, string key, out object value)
+		{
+			value = null;
+			return TryGetModuleVar(module, key, out var v) && v.TryReadField(out value);
+		}
+
+		/// <summary>Assigns a variable a module's code names, when a field stores it, without running any accessor.</summary>
+		internal bool TryWriteModuleVariable(Type module, string key, object value) =>
+			TryGetModuleVar(module, key, out var v) && v.TryWriteField(value);
+
 		internal bool TryGetBuiltinVar(string key, out ScriptVar v)
 		{
 			v = script.ReflectionsData.flatPublicStaticProperties.TryGetValue(key, out var prop) ? ScriptVar.Builtin(prop) : default;

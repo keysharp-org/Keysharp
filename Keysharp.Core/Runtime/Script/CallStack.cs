@@ -210,6 +210,7 @@ namespace Keysharp.Runtime
 			var frame = all[depth];
 			frame.Function = function;
 			frame.Location = 0;
+			frame.DebugColumn = 0;
 			Depth = depth + 1;
 			return depth;
 		}
@@ -266,6 +267,9 @@ namespace Keysharp.Runtime
 					return;
 				}
 		}
+
+		/// <summary>The frame at <paramref name="index"/>, counted from the bottom of the stack, for a debugger stopped on this thread.</summary>
+		internal Frame FrameAt(int index) => frames[index];
 
 		/// <summary>The current module, which starts as the script's default module the first time it is read.</summary>
 		internal ModuleData ModuleOrDefault(Script script)
@@ -533,6 +537,7 @@ namespace Keysharp.Runtime
 
 			/// <summary>Where the function is running, which generated code writes before each statement it runs.</summary>
 			public int Location;
+			internal int DebugColumn;
 
 			internal FuncScope Scope;
 			internal string Description;

@@ -11,5 +11,8 @@ namespace Keysharp.Internals.Scripting
 		internal static string[] LaunchArgs { get; set; }
 		// The launcher's switches, which the script it runs reads, such as /force and /restart.
 		internal static string[] KeysharpArgs { get; set; } = [];
+		private static string debugAddress;
+		internal static string DebugAddress { get => Volatile.Read(ref debugAddress); set => Volatile.Write(ref debugAddress, value); }
+		internal static string TakeDebugAddress() => Interlocked.Exchange(ref debugAddress, null);
 	}
 }

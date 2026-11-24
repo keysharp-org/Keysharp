@@ -10,8 +10,8 @@ namespace Keysharp.Internals.Scripting
 	/// </summary>
 	internal sealed partial class ScriptEndpoint : IDisposable
 	{
-		internal const byte Info = 1, Text = 2, Binary = 3, Exit = 4;
-		internal const byte Empty = 0, Accepted = 1;
+		internal const byte Info = 1, Text = 2, Binary = 3, Exit = 4, Debug = 5;
+		internal const byte Empty = 0, Accepted = 1, Refused = 2;
 		/// <summary>The largest message, in bytes.</summary>
 		internal const int MaxPayload = 64 << 20;
 		internal const byte Version = 3;
@@ -234,6 +234,25 @@ namespace Keysharp.Internals.Scripting
 							break;
 						}
 
+						case Debug:
+						{
+							using var reader = new BinaryReader(new MemoryStream(request, 10, request.Length - 10), Encoding.UTF8);
+							var address = reader.ReadString();
+							var window = reader.ReadString();
+							var (status, message) = await Keysharp.Runtime.Debugging.DebugSession.AttachAsync(script, address, window)
+								.WaitAsync(stopping.Token).ConfigureAwait(false);
+							using var buffer = new MemoryStream();
+
+							using (var writer = new BinaryWriter(buffer, Encoding.UTF8, true))
+							{
+								writer.Write(status);
+								writer.Write(message ?? "");
+							}
+
+							reply = buffer.ToArray();
+							break;
+						}
+
 						case Exit when request.Length == 15:
 							reason = (ExitReasons)request[10];
 							reloadToken = BinaryPrimitives.ReadInt32LittleEndian(request.AsSpan(11));
@@ -384,6 +403,32 @@ namespace Keysharp.Internals.Scripting
 			request[10] = (byte)reason;
 			BinaryPrimitives.WriteInt32LittleEndian(request.AsSpan(11), reloadToken);
 			return request;
+		}
+
+		/// <summary>A request that the script connect to the debugger at <paramref name="address"/>, when it owns a window
+		/// matching <paramref name="window"/> or that is empty.</summary>
+		internal static byte[] AttachRequest(long expectedProcessStartTicks, string address, string window)
+		{
+			using var buffer = new MemoryStream();
+
+			using (var writer = new BinaryWriter(buffer, Encoding.UTF8, true))
+			{
+				writer.Write(Version);
+				writer.Write(Debug);
+				writer.Write(expectedProcessStartTicks);
+				writer.Write(address ?? "");
+				writer.Write(window ?? "");
+			}
+
+			return buffer.ToArray();
+		}
+
+		internal static (byte Status, string Message) DecodeAttachReply(byte[] reply)
+		{
+			using var reader = new BinaryReader(new MemoryStream(reply), Encoding.UTF8);
+			var status = reader.ReadByte();
+			var message = reader.ReadString();
+			return (status, message.Length == 0 ? null : message);
 		}
 
 		/// <summary>Sends one request once the original process lifetime listens, or throws when it ends first.</summary>

@@ -94,9 +94,6 @@ namespace Keysharp.Internals
 			}
 
 #if WINDOWS
-			[LibraryImport("kernel32.dll", SetLastError = true)]
-			private static partial uint WaitForSingleObject(nint handle, uint milliseconds);
-
 			internal static bool Exists(int pid)
 			{
 				if (pid <= 0)
@@ -115,7 +112,7 @@ namespace Keysharp.Internals
 
 				try
 				{
-					return WaitForSingleObject(handle, 0) == 258; // WAIT_TIMEOUT: the process has not exited.
+					return Os.Windows.WindowsAPI.WaitForSingleObject(handle, 0) == 258; // WAIT_TIMEOUT: the process has not exited.
 				}
 				finally
 				{

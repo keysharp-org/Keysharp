@@ -85,6 +85,7 @@ internal static class CompileDaemonClient
 			CompileDaemonProtocol.WriteStrings(writer, request.ExcludedComponents);
 			writer.Write(request.CodePage);
 			writer.Write(request.IncludeFile ?? "");
+			writer.Write(request.DebugInstrumentation);
 			CompileDaemonProtocol.WriteStrings(writer, System.Array.ConvertAll(CompileDaemonProtocol.CompileEnvironment,
 				name => Environment.GetEnvironmentVariable(name) ?? ""));
 			writer.Flush();

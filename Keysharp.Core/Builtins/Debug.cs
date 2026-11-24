@@ -289,6 +289,10 @@ namespace Keysharp.Builtins
 			if (text == null)
 				return DefaultObject;
 
+			// The IDE asked for it alone with its stderr command.
+			if (Script.TheScript?.debugger?.OutputDebug(text) == true)
+				return DefaultObject;
+
 			// As AHK's OutputDebug. A managed debugger does not see OutputDebugString, so it is given the text directly.
 			if (Debugger.IsLogging())
 				Debugger.Log(0, null, text);

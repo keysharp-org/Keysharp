@@ -20,6 +20,7 @@ namespace Keysharp.Internals.Scripting
 		Install,
 		Uninstall,
 		CloseInstances,
+		Attach,
 	}
 
 	internal sealed class CliCommand
@@ -48,6 +49,9 @@ namespace Keysharp.Internals.Scripting
 		internal bool Validate;
 		internal bool SyntaxOnly;
 		internal bool Transpile;
+		// Null without /Debug or --attach, empty for the default debugger address.
+		internal string DebugAddress;
+		internal string AttachTarget;
 
 		internal string AssemblyType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
 		internal string AssemblyMethod = "Main";
@@ -60,7 +64,8 @@ namespace Keysharp.Internals.Scripting
 												   or CliCommandKind.Package
 												   or CliCommandKind.Install
 												   or CliCommandKind.Uninstall
-												   or CliCommandKind.CloseInstances;
+												   or CliCommandKind.CloseInstances
+												   or CliCommandKind.Attach;
 
 		internal static CliCommand Error(string text) => new() { Kind = CliCommandKind.Error, ErrorText = text };
 		internal static CliCommand Simple(CliCommandKind kind, Assembly asm, string exeDir) => new() { Kind = kind, EntryAssembly = asm, ExeDir = exeDir };
@@ -79,6 +84,7 @@ namespace Keysharp.Internals.Scripting
 			IncludeFile = IncludeFile,
 			Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
 			EmitGeneratedCode = Transpile,
+			DebugInstrumentation = DebugAddress != null,
 			AllowPackageRestore = !Validate,
 		};
 	}
@@ -115,6 +121,7 @@ namespace Keysharp.Internals.Scripting
 			var codePage = 0;
 			string includeFile = null;
 			var syntaxOnly = false;
+			string debugAddress = null;
 			var compileAsm = false;
 			var compileDestPath = "";
 			var defines = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -157,6 +164,36 @@ namespace Keysharp.Internals.Scripting
 				if (opt.StartsWith("errorstdout=", StringComparison.OrdinalIgnoreCase))
 					continue;
 
+				if (opt.StartsWith("debug=", StringComparison.OrdinalIgnoreCase))
+				{
+					debugAddress = option["debug=".Length..];
+
+					if (!Keysharp.Runtime.Debugging.DebugSession.TryParseAddress(debugAddress, out _, out _))
+						return CliCommand.Error($"/Debug={debugAddress} is not a valid host:port.");
+
+					continue;
+				}
+
+				if (opt == "attach" || opt.StartsWith("attach=", StringComparison.Ordinal))
+				{
+					var attachAddress = opt == "attach" ? "" : option["attach=".Length..];
+
+					if (!Keysharp.Runtime.Debugging.DebugSession.TryParseAddress(attachAddress, out _, out _))
+						return CliCommand.Error($"--attach={attachAddress} is not a valid host:port.");
+
+					if (i + 2 != args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+						return CliCommand.Error("--attach takes one target: the PID of a script running with --debug, or a WinTitle one of its windows matches.");
+
+					return new CliCommand
+					{
+						Kind = CliCommandKind.Attach,
+						EntryAssembly = asm,
+						ExeDir = exeDir,
+						DebugAddress = attachAddress,
+						AttachTarget = args[i + 1],
+					};
+				}
+
 				if (IsCodePageSwitch(opt))
 				{
 					_ = int.TryParse(opt.AsSpan(2), out codePage);
@@ -169,8 +206,11 @@ namespace Keysharp.Internals.Scripting
 					case "f":
 					case "restart":
 					case "r":
-					case "debug":
 					case "errorstdout":
+						break;
+
+					case "debug":
+						debugAddress = "";
 						break;
 
 					case "version":
@@ -361,6 +401,8 @@ namespace Keysharp.Internals.Scripting
 
 			if (loadAsm && string.IsNullOrEmpty(scriptName))
 				return CliCommand.Error("No assembly was specified.");
+			if (loadAsm && debugAddress != null)
+				return CliCommand.Error("/Debug can only debug a script run from its source, not a compiled script.");
 
 			if (loadAsm)
 				return new CliCommand
@@ -402,6 +444,9 @@ namespace Keysharp.Internals.Scripting
 			if (includeComponents.Overlaps(excludeComponents))
 				return CliCommand.Error("A scripting component cannot be both included and excluded.");
 
+			if (debugAddress != null && (compileAsm || compileExe || transpile || syntaxOnly))
+				return CliCommand.Error("/Debug runs a script under a debugger, so it cannot be combined with --compile, --transpile or --validate-syntax.");
+
 			// A compile runs nothing, so its trailing arguments were inert; read them as further scripts to
 			// share one warm compiler. Stopping at the first switch keeps a trailing one inert as before.
 			// Validation waits for CompileToAssemblies: a parse-time error has no Script, so it cannot see
@@ -436,6 +481,7 @@ namespace Keysharp.Internals.Scripting
 				FromStdin = fromstdin,
 				Validate = validate,
 				SyntaxOnly = syntaxOnly,
+				DebugAddress = debugAddress,
 				Transpile = transpile,
 			};
 		}
@@ -697,6 +743,7 @@ namespace Keysharp.Internals.Scripting
 			ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
 			ScriptExecutionState.LaunchContext = ProgramLaunchContext.From(command.CreateCompileRequest());
 			ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
+			ScriptExecutionState.DebugAddress = command.Validate ? null : command.DebugAddress;
 			var start = DateTime.UtcNow;
 
 			// Resolve embedded components before the temporary Script replaces the compiled host's identity.
@@ -845,7 +892,11 @@ namespace Keysharp.Internals.Scripting
 			  --cpN                   Read script files using codepage N.
 			  --include <file>        Include a file before the main script.
 			  --define:NAME[,NAME]    Predefine #if symbols (repeatable). Also reaches imported modules.
-			  --debug                 Reserve the AutoHotkey debugging-client switch.
+			  --debug[=host:port]     Run a source script under a DBGp debugger such as an IDE, connecting to it
+			                          first (default localhost:9000). /Debug[=host:port] is AutoHotkey's spelling.
+			  --attach[=host:port] <PID|WinTitle>
+			                          Connect a script already running with --debug to the debugger, by its PID
+			                          or a WinTitle one of its windows matches (hidden windows included).
 			  --iLib <ignored>        Deprecated alias for --validate.
 
 			Compile:
@@ -918,6 +969,7 @@ namespace Keysharp.Internals.Scripting
 					|| candidate.Equals("errorstdout", StringComparison.OrdinalIgnoreCase)
 					|| candidate.StartsWith("errorstdout=", StringComparison.OrdinalIgnoreCase)
 					|| candidate.Equals("debug", StringComparison.OrdinalIgnoreCase)
+					|| candidate.StartsWith("debug=", StringComparison.OrdinalIgnoreCase)
 					|| candidate.Equals("validate", StringComparison.OrdinalIgnoreCase)
 					|| candidate.Equals("ilib", StringComparison.OrdinalIgnoreCase)
 					|| candidate.Equals("include", StringComparison.OrdinalIgnoreCase)

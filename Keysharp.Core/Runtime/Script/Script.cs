@@ -512,6 +512,9 @@ namespace Keysharp.Runtime
 		/// <summary>Per-script engine for <c>Script.OnMessage</c> subscriptions, fed by <see cref="endpoint"/>.</summary>
 		internal ScriptMessageManager ScriptMessageManager { get; }
 
+		/// <summary>The IDE session <c>/Debug</c> or <c>--attach</c> opened, which may have ended since, or null.</summary>
+		internal Keysharp.Runtime.Debugging.DebugSession debugger;
+
 		/// <summary>The socket other scripts contact while the script runs.</summary>
 		private ScriptEndpoint endpoint;
 
@@ -1310,6 +1313,11 @@ namespace Keysharp.Runtime
 
 			endpoint ??= ScriptEndpoint.Start(this);
 
+			// As AutoHotkey, a debugger is connected and given control before the first line of the auto-execute section.
+			if (ScriptExecutionState.TakeDebugAddress() is { } debugAddress
+				&& Keysharp.Runtime.Debugging.DebugSession.Launch(this, debugAddress) is { } session && !session.Start())
+				return;
+
 			var autoExecResult = false;
 			var executionResult = EventScheduler.TryExecuteThreadLaunch(0, false, false, tv =>
 			{
@@ -1655,6 +1663,9 @@ namespace Keysharp.Runtime
 			// resolve through it and plenty of them run after teardown (an ExitApp unwind, a __Delete, a late UI
 			// callback); handing those null makes every one a NullReferenceException. They already guard on
 			// hasExited/IsDisposed, so a retired script is the right answer, and a replacement overwrites it anyway.
+
+			// First, so the IDE hears that the script stopped before anything below can hang.
+			Teardown(() => debugger?.Close());
 
 			// Also done by ExitAppInternal, but a Script can be disposed directly (tests, embedding) and the
 			// dialog registries are process-static -- an abandoned entry there would outlive this engine.

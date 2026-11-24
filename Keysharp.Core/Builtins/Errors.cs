@@ -26,7 +26,17 @@ namespace Keysharp.Builtins
 
 		// No default for thrown: an optional third parameter would let ErrorOccurred(err, mode) bind to ErrorOccurred<T>.
 		[StackTraceHidden]
-		internal static bool ErrorOccurred(Error err, ErrorMode mode, object thrown)
+		internal static bool ErrorOccurred(Error err, ErrorMode mode, object thrown) => Report(err, mode, thrown, raised: true);
+
+		/// <summary>
+		/// Reports an error which was raised inside a try and passed it uncaught, as <see cref="ErrorOccurred(Error, ErrorMode, object)"/>
+		/// would have had no try enclosed it. A debugger already stopped for it where it was raised.
+		/// </summary>
+		[StackTraceHidden]
+		internal static bool ErrorPassedTry(Error err, object thrown) => Report(err, ErrorMode.Exit, thrown, raised: false);
+
+		[StackTraceHidden]
+		private static bool Report(Error err, ErrorMode mode, object thrown, bool raised)
 		{
 			var script = Script.TheScript;
 
@@ -35,6 +45,11 @@ namespace Keysharp.Builtins
 
 			if (script.SuppressErrorOccurred != 0)
 				return false;
+
+			// A debugger asked to stop for errors does so where one is raised, before anything reports it or the stack unwinds.
+			// As AutoHotkey's, it counts the error as caught under any try with a catch, whatever classes the catch names.
+			if (raised && script.debugger is { } debugger && !err.Reported)
+				debugger.OnError(Threads.Current.insideTry);
 
 			var exitThread = true;
 

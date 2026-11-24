@@ -49,6 +49,23 @@ public class DaemonCompilationTests
 			}
 			Assert.That(ready.ExitCode, Is.Zero, ready.Output + ready.Error + (daemonError.IsCompletedSuccessfully ? daemonError.Result : ""));
 			Assert.That(daemon.HasExited, Is.False, "The isolated daemon exited during startup.");
+			var probe = Path.Combine(directory, "debug-probe.ahk");
+			File.WriteAllText(probe, Directives + """
+				#CSharp
+				public static object DebugShape() => typeof(Keysharp.CompiledMain.Program)
+					.GetNestedType("__KSCheckpoints", System.Reflection.BindingFlags.NonPublic) != null
+					&& !System.Linq.Enumerable.Any(System.AppDomain.CurrentDomain.GetAssemblies(),
+						assembly => assembly.GetName().Name == "Keysharp.Components.Scripting.Compiler") ? "debug-pass" : "debug-fail";
+				#EndCSharp
+				FileAppend(DebugShape(), "*")
+				""");
+			var closed = new TcpListener(IPAddress.Loopback, 0);
+			closed.Start();
+			var port = ((IPEndPoint)closed.LocalEndpoint).Port;
+			closed.Stop();
+			var debug = Run(launcher, directory, "1", false, "--errorstdout", "--debug=127.0.0.1:" + port, probe);
+			Assert.That(debug.ExitCode, Is.Zero, debug.Error);
+			Assert.That(debug.Output, Is.EqualTo("debug-pass"), "the daemon must add checkpoints while the launcher remains lean: " + debug.Error);
 
 			void CheckParent(string enabled, bool expectLocal)
 			{

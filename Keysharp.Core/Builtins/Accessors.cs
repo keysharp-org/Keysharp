@@ -42,6 +42,11 @@ namespace Keysharp.Builtins
 #endif
 
 		/// <summary>
+		/// The name the attached debugger gave itself, or an empty string when none is attached.
+		/// </summary>
+		public static string A_DebuggerName => Script.TheScript?.debugger?.DebuggerName ?? "";
+
+		/// <summary>
 		/// Hard-coded AutoHotkey version which Keysharp should support
 		/// </summary>
 		public static string A_AhkVersion => "2.1-alpha.39";

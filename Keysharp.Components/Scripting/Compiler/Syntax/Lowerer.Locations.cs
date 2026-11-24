@@ -35,6 +35,8 @@ namespace Keysharp.Compilation.Syntax
 
 		private bool _locationOverflowReported;
 		private bool _stamped;
+		internal bool DebugInstrumentation { get; set; }
+		private readonly HashSet<int> _checkpoints = [];
 
 		/// <summary>The text of each file a script run from source was compiled from, by file index; null for compiled output.</summary>
 		public IReadOnlyList<string> SourceTexts => _output != ScriptCompilationOutput.InMemory ? null : [.. _sourceFiles.Values];
@@ -79,7 +81,43 @@ namespace Keysharp.Compilation.Syntax
 			return Assign(Member(Id(FrameLocal), "Location"), IntLit(Location(node)));
 		}
 
-		private StatementSyntax Stamp(Node node) => ExprStmt(SetLocation(node)).WithAdditionalAnnotations(LocationAnnotation);
+		private StatementSyntax Stamp(Node node)
+		{
+			if (!DebugInstrumentation) return ExprStmt(SetLocation(node)).WithAdditionalAnnotations(LocationAnnotation);
+			_stamped = true;
+			var location = Location(node);
+			_checkpoints.Add(location);
+			return ExprStmt(Inv(Access("Keysharp.Runtime.DebugCheckpoint.Hit"), Id(FrameLocal), IntLit(location), IntLit(node.Column)))
+				.WithAdditionalAnnotations(LocationAnnotation);
+		}
+
+		private ClassDeclarationSyntax WithCheckpoints(ClassDeclarationSyntax program)
+		{
+			if (!DebugInstrumentation) return program;
+			var type = ArrayOf(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.IntKeyword)));
+			var array = SyntaxFactory.ArrayCreationExpression(type).WithInitializer(SyntaxFactory.InitializerExpression(
+				SyntaxKind.ArrayInitializerExpression, SyntaxFactory.SeparatedList(_checkpoints.Order().Select(location => (ExpressionSyntax)IntLit(location)))));
+			return program.AddMembers(SyntaxFactory.ClassDeclaration(Keywords.CheckpointsClassName)
+				.AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok).AddMembers(
+					SyntaxFactory.FieldDeclaration(SyntaxFactory.VariableDeclaration(type).AddVariables(
+						SyntaxFactory.VariableDeclarator(Keywords.CheckpointsFieldName).WithInitializer(SyntaxFactory.EqualsValueClause(array))))
+					.AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword))));
+		}
+
+		private sealed class LeaveRewriter : CSharpSyntaxRewriter
+		{
+			internal static readonly LeaveRewriter Instance = new();
+			public override SyntaxNode VisitReturnStatement(ReturnStatementSyntax node)
+			{
+				if (node.Expression is null or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression or (int)SyntaxKind.DefaultLiteralExpression })
+					return SyntaxFactory.Block(ExprStmt(Inv(Access("Keysharp.Runtime.DebugCheckpoint.Leave"), Id(FrameLocal))), node);
+				return node.WithExpression(Inv(Access("Keysharp.Runtime.DebugCheckpoint.Leave"), Id(FrameLocal), node.Expression));
+			}
+			public override SyntaxNode VisitLocalFunctionStatement(LocalFunctionStatementSyntax node) => node;
+			public override SyntaxNode VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node) => node;
+			public override SyntaxNode VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node) => node;
+			public override SyntaxNode VisitAnonymousMethodExpression(AnonymousMethodExpressionSyntax node) => node;
+		}
 
 		// A case value evaluated at run time records its own location, as the switch's is left behind by then.
 		// `(KS_frame.Location = location) >= int.MinValue && test` does so without changing the test's result.
@@ -95,8 +133,8 @@ namespace Keysharp.Compilation.Syntax
 			if (LowerStmt(s) is not { } lowered)
 				return;
 
-			if (s is not (Block or LabelStmt or FunctionDecl or DirectiveStmt or BreakStmt or ContinueStmt or GotoStmt { Expression: null or LiteralExpr }
-				or ReturnStmt { Value: null }))
+			if (s is not (Block or LabelStmt or FunctionDecl or DirectiveStmt)
+				&& (DebugInstrumentation || s is not (BreakStmt or ContinueStmt or GotoStmt { Expression: null or LiteralExpr } or ReturnStmt { Value: null })))
 				body.Add(Stamp(s));
 
 			body.Add(lowered);

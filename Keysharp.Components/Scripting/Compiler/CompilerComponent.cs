@@ -22,7 +22,7 @@ public sealed class CompilerComponent : IScriptCompiler
 			throw new ArgumentException("A scripting component cannot be both included and excluded.", nameof(request));
 
 		using var context = CompilationContext.CreateIfNeeded();
-		var helper = new CompilerHelper();
+		var helper = new CompilerHelper { DebugInstrumentation = request.DebugInstrumentation };
 		var runtimeDirectory = string.IsNullOrWhiteSpace(request.RuntimeDirectory)
 			? AppContext.BaseDirectory
 			: request.RuntimeDirectory;

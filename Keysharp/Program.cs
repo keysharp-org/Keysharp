@@ -57,6 +57,7 @@ public static class Program
 					ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
 					ScriptExecutionState.LaunchContext = ProgramLaunchContext.From(command.CreateCompileRequest());
 					ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
+					ScriptExecutionState.DebugAddress = command.Validate ? null : command.DebugAddress;
 
 					if (command.Validate)
 					{
@@ -81,6 +82,7 @@ public static class Program
 			CliCommandKind.CompileExe => CompileToExe(command),
 			CliCommandKind.Daemon => HandleDaemon(command.DaemonArgs),
 			CliCommandKind.Package => HandlePackage(command),
+			CliCommandKind.Attach => Keysharp.Runtime.Debugging.DebugSession.RequestAttach(command.AttachTarget, command.DebugAddress),
 #if WINDOWS
 			CliCommandKind.Install => WindowsHelper.InstallToPath(command.ExeDir, command.ScriptArgs),
 			CliCommandKind.Uninstall => WindowsHelper.RemoveFromPath(command.ExeDir, command.ScriptArgs),

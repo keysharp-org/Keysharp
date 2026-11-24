@@ -136,6 +136,7 @@ internal static class CompileServer
 			ExcludedComponents = ReadStrings(reader),
 			CodePage = reader.ReadInt32(),
 			IncludeFile = reader.ReadString(),
+			DebugInstrumentation = reader.ReadBoolean(),
 			RuntimeDirectory = exeDir,
 			Output = ScriptCompilationOutput.InMemory,
 			// A shared background process does no network I/O for a caller it cannot see: an unrestored

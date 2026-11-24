@@ -74,7 +74,7 @@ namespace Keysharp.Runtime
 		public static void ReportPassed(KeysharpException ex)
 		{
 			if (ex.DiagnosticError is { } err)
-				_ = Errors.ErrorOccurred(err, ErrorMode.Exit, ex.ThrownValue);
+				_ = Errors.ErrorPassedTry(err, ex.ThrownValue);
 		}
 
 		/// <summary>

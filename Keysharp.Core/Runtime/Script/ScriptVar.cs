@@ -48,6 +48,24 @@ namespace Keysharp.Runtime
 		internal static ScriptVar FromTarget(object target) =>
 			target is MethodPropertyHolder mph ? Of(mph) : target is PropertyInfo prop ? Builtin(prop) : default;
 
+		/// <summary>The value of a variable stored in a field, read without running any accessor; false for anything else.</summary>
+		internal bool TryReadField(out object value)
+		{
+			var stored = holder?.fi is { IsStatic: true, IsInitOnly: false, IsLiteral: false };
+			value = stored ? holder.fi.GetValue(null) : null;
+			return stored;
+		}
+
+		/// <summary>Assigns a variable stored in a field without running any accessor; false for anything else.</summary>
+		internal bool TryWriteField(object value)
+		{
+			if (holder?.fi is not { IsStatic: true, IsInitOnly: false, IsLiteral: false } field)
+				return false;
+
+			field.SetValue(null, value);
+			return true;
+		}
+
 		internal object Get() => storage switch
 		{
 			MethodPropertyHolder member => member.CallFunc(null, null),

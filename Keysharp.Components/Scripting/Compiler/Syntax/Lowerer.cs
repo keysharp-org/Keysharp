@@ -5839,8 +5839,11 @@ namespace Keysharp.Compilation.Syntax
 				declared.Add(scope.Find(n));
 				stmts.Add(DeclareVariable(scope, n, Null));
 			}
-			if (_derefScope != null)
-				stmts.Add(LocalDecl(Ty("Keysharp.Runtime.FuncScope"), "KS_scope", NewScope(_currentThisFuncName, _derefScope == true)));
+			if (_derefScope != null || DebugInstrumentation)
+			{
+				var publishedScope = NewScope(_currentThisFuncName, _derefScope == true || DebugInstrumentation);
+				stmts.Add(LocalDecl(Ty("Keysharp.Runtime.FuncScope"), "KS_scope", DebugInstrumentation ? Op("EnterScope", publishedScope) : publishedScope));
+			}
 			var setupEnd = stmts.Count;
 			foreach (var f in fieldList)
 			{
@@ -5866,6 +5869,8 @@ namespace Keysharp.Compilation.Syntax
 			declared.Add(Receiver());
 			WrapBodyWithKeepAlive(stmts, declared, _scopeKeptTemps, execStart, execEnd);
 			InitializeParameters(stmts, [Receiver()]);
+			if (_stamped && DebugInstrumentation)
+				for (var i = 0; i < stmts.Count; i++) stmts[i] = (StatementSyntax)LeaveRewriter.Instance.Visit(stmts[i]);
 			if (_stamped) stmts.Insert(0, LocationDecl);
 			var block = Settle(SyntaxFactory.Block(stmts));
 			_settlement = savedSettlement;
@@ -6445,10 +6450,10 @@ namespace Keysharp.Compilation.Syntax
 
 			// A function calling ListVars publishes its scope too, and so does one calling RegExMatch/RegExReplace when it
 			// reaches closures a callout could resolve by name.
-			if (_derefScope != null || scope.HasListVars
+			if (_derefScope != null || scope.HasListVars || DebugInstrumentation
 				|| (scope.HasRegex && scope.Visible().Any(v => v.Storage == VarStorage.Closure && scope.Reaches(v))))
 			{
-				body.Insert(scopeAt++, LocalDecl(Ty("Keysharp.Runtime.FuncScope"), "KS_scope", Op("EnterScope", NewScope(thisFuncName ?? "", _derefScope == true))));
+				body.Insert(scopeAt++, LocalDecl(Ty("Keysharp.Runtime.FuncScope"), "KS_scope", Op("EnterScope", NewScope(thisFuncName ?? "", _derefScope == true || DebugInstrumentation))));
 				setupEnd++;
 			}
 
@@ -6467,6 +6472,8 @@ namespace Keysharp.Compilation.Syntax
 			WrapBodyWithKeepAlive(body, declared, _scopeKeptTemps, execStart, execEnd);
 			InitializeParameters(body, paramLowers.Select(scope.Find));
 			if (_inMethod && !capturing) InitializeParameters(body, [Receiver()]);
+			if (_stamped && DebugInstrumentation)
+				for (var i = 0; i < body.Count; i++) body[i] = (StatementSyntax)LeaveRewriter.Instance.Visit(body[i]);
 			if (_stamped) body.Insert(0, LocationDecl);
 			var block = SyntaxFactory.Block(body);
 			if (scope.Parent == null) block = Settle(block);
@@ -7016,8 +7023,8 @@ namespace Keysharp.Compilation.Syntax
 			programMembers.Add(BuildOuterAuto(execOrder));
 
 			InlineSources = BuildInlineSources();
-			var programClass = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok).WithMembers(SyntaxFactory.List(programMembers))
-				.AddAttributeLists(SourceFilesAttribute());
+			var programClass = WithCheckpoints(SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok).WithMembers(SyntaxFactory.List(programMembers))
+				.AddAttributeLists(SourceFilesAttribute()));
 			if (_inlineBlocks != null) programClass = programClass.AddModifiers(PartialTok);
 			var ns = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(ProgramNamespace)).AddMembers(programClass);
 			// No using directives: generated code qualifies framework names in full from global:: (see Access).

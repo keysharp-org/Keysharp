@@ -231,6 +231,8 @@ public sealed class ScriptCompileRequest
 	/// <summary>Directory where an Assembly output will be written, for resolving included file paths at runtime.</summary>
 	public string OutputDirectory { get; init; }
 	public bool EmitGeneratedCode { get; init; }
+	/// <summary>Adds statement checkpoints and writable function scopes for a run under a debugger.</summary>
+	public bool DebugInstrumentation { get; init; }
 	public bool AllowPackageRestore { get; init; } = true;
 }
 

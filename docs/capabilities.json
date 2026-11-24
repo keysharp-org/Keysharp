@@ -245,6 +245,17 @@
                  },
                  {
                      "category":  "Environment/System",
+                     "feature":  "/Debug (DBGp debugger)",
+                     "syntax":  "Keysharp.exe /Debug[=host:port] Script.ahk; Keysharp.exe --attach[=host:port] <PID|WinTitle>",
+                     "windows":  "partial",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "Runs source scripts under a DBGp client, with line and exception breakpoints, stepping, pause, call stack and editable variables. --attach connects an instrumented script already running with /Debug. Expression evaluation, compiled scripts and RealThread stepping are not supported.",
+                     "tested-by":  "DebuggerTests; DebuggerProtocolTests; DaemonCompilationTests.ExistingDaemonAndLocalFallback"
+                 },
+                 {
+                     "category":  "Environment/System",
                      "feature":  "#HotIf",
                      "syntax":  "",
                      "windows":  "full",
@@ -1586,6 +1597,17 @@
                      "macos":  "full",
                      "notes":  "The current day of the week\u0027s full name in the user\u0027s current culture language.",
                      "tested-by":  "props-date-time.ahk"
+                 },
+                 {
+                     "category":  "Environment/System",
+                     "feature":  "A_DebuggerName",
+                     "syntax":  "",
+                     "windows":  "full",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "The name the attached DBGp debugger gave itself, or blank when none is attached. Read-only.",
+                     "tested-by":  "DebuggerTests.LaunchAndExit; DebuggerTests.ChangingVariables"
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -9317,8 +9339,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The OutputDebug function sends a string to the debugger (if any) for display, and appends it to the debug tab of the script's main window.",
-                     "tested-by":  "Gui/guitest.ks"
+                     "notes":  "Sends text to a debugger and appends it to the script's debug tab. An attached DBGp client can request a copy or receive the text exclusively through its stderr command.",
+                     "tested-by":  "Gui/guitest.ks; DebuggerTests.StopWhileRunning; DebuggerTests.BreakWhileIdle"
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
