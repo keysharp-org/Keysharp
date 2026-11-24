@@ -169,6 +169,28 @@ public static partial class CompiledUnitFormat
 		Extends = ReadAddress(reader),
 	};
 
+	/// <summary>Modules' whole interfaces, their export names included, as the compiler hashes and keeps them.</summary>
+	internal static byte[] WriteModules(ImmutableArray<CompiledModuleInterface> modules)
+	{
+		using var stream = new MemoryStream();
+		using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+			WriteImmutable(writer, modules, static (moduleWriter, module) =>
+			{
+				WriteModule(moduleWriter, module);
+				if (module != null) WriteImmutable(moduleWriter, module.Names, WriteName);
+			});
+		return stream.ToArray();
+	}
+
+	internal static ImmutableArray<CompiledModuleInterface> ReadModules(byte[] bytes)
+	{
+		using var reader = BlockReader(bytes);
+		var modules = ReadImmutable(reader, static moduleReader => ReadModule(moduleReader) is { } module
+			? module with { Names = ReadImmutable(moduleReader, ReadName) } : null);
+		EndBlock(reader, "module interfaces");
+		return modules;
+	}
+
 	private static void WriteInterfaces(BinaryWriter writer, UnitDescriptor descriptor)
 	{
 		if (descriptor == null || descriptor.Modules.IsDefault) return;

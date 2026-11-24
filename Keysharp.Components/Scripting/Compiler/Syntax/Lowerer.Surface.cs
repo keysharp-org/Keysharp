@@ -382,14 +382,27 @@ namespace Keysharp.Compilation.Syntax
 			{
 				var number = AsSource(module);
 				var nodes = Parser.SiteOrder(module.Elements);
-				var blocks = nodes.OfType<CSharpDirective>().ToList();
-				var reopened = module.ModuleBindings.Where(program._reopenImports.Contains).SelectMany(import => NamedImports(import.Named)
-					.Select(item => new SurfaceImport(item.Alias, Source(program.ImportSource(import)), item.Name, false))).ToArray();
-				var imports = nodes.OfType<ImportDirective>().Select(import => Source(program.ImportSource(import), ImportReach(import, number))).ToArray();
+				// Loops rather than LINQ over value types, which a first compile in a process would have to JIT. Sources are numbered
+				// as they are met: reopened names first, then imports.
+				var reopened = new List<SurfaceImport>();
+				foreach (var import in module.ModuleBindings)
+					if (program._reopenImports.Contains(import))
+						foreach (var (name, alias) in NamedImports(import.Named))
+							reopened.Add(new SurfaceImport(alias, Source(program.ImportSource(import)), name, false));
+				var blocks = new List<CSharpDirective>();
+				var importList = new List<SurfaceSource>();
+				var appAllowed = false;
+				foreach (var node in nodes)
+					switch (node)
+					{
+						case CSharpDirective block: blocks.Add(block); break;
+						case ImportDirective import: importList.Add(Source(program.ImportSource(import), ImportReach(import, number))); break;
+						case DirectiveStmt directive: appAllowed |= string.Equals(directive.Name, "app", StringComparison.OrdinalIgnoreCase); break;
+					}
 
 				var bindings = new List<SurfaceBinding>();
 				var named = new List<SurfaceImport>();
-				var others = new List<(string Name, MemberBinding Target, ModuleImport Import)>();
+				var others = new List<string>();
 				foreach (var (name, target) in module.Bindings)
 				{
 					var isOwn = module.OwnBindings.ContainsKey(name);
@@ -402,36 +415,43 @@ namespace Keysharp.Compilation.Syntax
 						bindings.Add(new(name, isOwn, Target(target, module)));
 					}
 					else if (import != null || isOwn || vocabulary.ContainsKey(name))
-						others.Add((name, target, import));
+						others.Add(name);
 				}
-				foreach (var (name, target, import) in others.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal))
+				others.Sort(static (x, y) => StringComparer.OrdinalIgnoreCase.Compare(x, y) is var order and not 0 ? order : StringComparer.Ordinal.Compare(x, y));
+				foreach (var name in others)
 				{
+					var target = module.Bindings[name];
+					module.NamedBindings.TryGetValue(name, out var import);
 					if (import != null)
 						named.Add(new(import.Bound.Name, Source(import.Bound.Source), import.Bound.Member, import.Directive.ReExport));
 					var isOwn = module.OwnBindings.ContainsKey(name);
 					bindings.Add(new(isOwn || import != null ? name : vocabulary[name], isOwn, Target(target, module)));
 				}
+				var modes = new ImmutableArray<bool>[module.Stream.Count];
+				for (var i = 0; i < modes.Length; i++) modes[i] = module.Stream[i].Modes;
+				var exportedVariables = new List<string>();
+				foreach (var (name, kind) in module.Exports)
+					if (kind == ExportK.Variable && module.OwnBindings.ContainsKey(name)) exportedVariables.Add(name);
 
 				return new SurfaceOwnModule
 				{
 					Module = number,
 					DeclaredName = module.Enclosing != null && module != module.Group.Root && module.ClassName != module.DeclaredName ? module.DeclaredName : null,
 					BackCompat = IsBackCompat(module.Compat ?? module.Group.Root.Compat),
-					StatementModes = [.. module.Stream.Select(entry => entry.Modes)],
+					StatementModes = ImmutableCollectionsMarshal.AsImmutableArray(modes),
 					// Only a module with #App is told whether it is the application's, so a file without one is the same unit as the
 					// program's file and as an import (R9).
-					AppAllowed = program._mainGroup != null && module == program._mainGroup.Root && !program.IsImport
-						&& nodes.OfType<DirectiveStmt>().Any(directive => string.Equals(directive.Name, "app", StringComparison.OrdinalIgnoreCase)),
+					AppAllowed = program._mainGroup != null && module == program._mainGroup.Root && !program.IsImport && appAllowed,
 					Variables = Canonical(module, module.DirectVariables),
-					ExportedVariables = Canonical(module, module.Exports.Where(export => export.Value == ExportK.Variable
-						&& module.OwnBindings.ContainsKey(export.Key)).Select(export => export.Key)),
+					ExportedVariables = Canonical(module, exportedVariables),
 					Bindings = [.. bindings],
 					NamedImports = [.. named],
-					Imports = [.. imports],
+					Imports = [.. importList],
 					ReopenedNames = [.. reopened],
-					InlineFacts = [.. blocks.SelectMany(block => InlineDeclarationNodes(program.Parsed(block).Members)).Select(program.InlineFacts)],
+					InlineFacts = blocks.Count == 0 ? []
+						: [.. blocks.SelectMany(block => InlineDeclarationNodes(program.Parsed(block).Members)).Select(program.InlineFacts)],
 					FileName = blocks.Count == 0 ? null : program.ModuleFileName(module),
-					BlockSymbols = [.. blocks.Select(block => NamedSymbols(block.Defines, [block.Code]))],
+					BlockSymbols = blocks.Count == 0 ? [] : [.. blocks.Select(block => NamedSymbols(block.Defines, [block.Code]))],
 					Symbols = blocks.Count == 0 ? [] : NamedSymbols(program._inlineDefines, blocks.Select(block => block.Code)),
 				};
 			}

@@ -31,13 +31,27 @@ namespace Keysharp.Compilation.Syntax
 		{
 			var active = _errorStdOutActive;
 
-			foreach (var directive in directives.OrderBy(directive => directive.SourceOrder))
+			foreach (var directive in InSourceOrder(directives))
 				if (StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "ErrorStdOut"))
 					_errorStdOutActive = true;
 				else if (IsCanonicalManifestDirective(directive))
 					ApplyManifestDirectiveOnce(directive);
 
 			_errorStdOutActive = active;
+		}
+
+		// A stable sort by source order of the few directives of a module, which spares a first compile in a process the JIT of
+		// LINQ's ordering over a long key.
+		private static List<DirectiveStmt> InSourceOrder(List<DirectiveStmt> directives)
+		{
+			var ordered = new List<DirectiveStmt>(directives.Count);
+			foreach (var directive in directives)
+			{
+				var at = ordered.Count;
+				while (at > 0 && ordered[at - 1].SourceOrder > directive.SourceOrder) at--;
+				ordered.Insert(at, directive);
+			}
+			return ordered;
 		}
 
 		// An #ErrorStdOut at any depth applies to what follows it in source order.
@@ -49,8 +63,10 @@ namespace Keysharp.Compilation.Syntax
 			var directives = new List<DirectiveStmt>();
 			foreach (var stmt in body ?? emptyStmts)
 				CollectStatements(stmt, directives);
-			return directives.Where(directive => StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "ErrorStdOut"))
-				.Select(directive => directive.SourceOrder).DefaultIfEmpty(long.MaxValue).Min();
+			var first = long.MaxValue;
+			foreach (var directive in directives)
+				if (StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "ErrorStdOut")) first = Math.Min(first, directive.SourceOrder);
+			return first;
 		}
 
 		private static bool IsCanonicalManifestDirective(DirectiveStmt directive) =>

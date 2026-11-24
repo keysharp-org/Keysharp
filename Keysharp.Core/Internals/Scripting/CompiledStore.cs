@@ -107,7 +107,7 @@ internal static partial class CompiledStore
 	}
 
 	/// <summary>The version of a unit's entry, which starts with the unit's image, as <see cref="ReadUnitImage"/> reads it.</summary>
-	internal const int UnitEntryVersion = 1;
+	internal const int UnitEntryVersion = 2;
 
 	/// <summary>The image of the unit whose entry is kept under <paramref name="key"/>, or null.</summary>
 	internal static byte[] ReadUnitImage(string key)

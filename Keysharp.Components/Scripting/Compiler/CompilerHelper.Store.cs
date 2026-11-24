@@ -17,18 +17,39 @@ public partial class CompilerHelper
 		var kept = new Dictionary<int, LoweredUnit>();
 		if (!compilation.ReusesUnits) return kept;
 		var plan = compilation.UnitPlan;
-		var inputs = compilation.LoweringInputs.Select((input, index) => (input, index)).ToDictionary(entry => entry.input.Root, StringComparer.Ordinal);
-		foreach (var unit in links.Units.Skip(plan.Sealed.Length))
+		var inputs = compilation.LoweringInputs;
+		var inputIndexes = new Dictionary<string, int>(inputs.Count, StringComparer.Ordinal);
+		for (var index = 0; index < inputs.Count; index++)
+			inputIndexes[inputs[index].Root] = index;
+		var units = new List<PlannedUnit>();
+		var unitFiles = new List<int[]>();
+		for (var position = plan.Sealed.Length; position < links.Units.Length; position++)
 		{
+			var unit = links.Units[position];
 			if (unit.IsProgram) continue;
-			var files = unit.Groups.Select(group => inputs.GetValueOrDefault(plan.Groups[group].Root)).ToArray();
-			if (files.Any(file => file.input == null)
-				|| CompiledStore.Read(unit.Key) is not { } content
-				|| UnitEntry.Decode(content, [.. files.Select(file => file.input.Streams.Count)]) is not { } entry)
-				continue;
-			unit.Entry = entry;
-			for (var i = 0; i < files.Length; i++)
-				kept[files[i].index] = entry.Files[i];
+			var files = new int[unit.Groups.Length];
+			var complete = true;
+			for (var i = 0; i < files.Length && complete; i++)
+				complete = inputIndexes.TryGetValue(plan.Groups[unit.Groups[i]].Root, out files[i]);
+			if (!complete) continue;
+			units.Add(unit);
+			unitFiles.Add(files);
+		}
+		// A lookup waits mostly on the file system, as a miss does as long as a hit, so the units are looked up in parallel.
+		var entries = new UnitEntry[units.Count];
+		Parallel.For(0, units.Count, index =>
+		{
+			var files = unitFiles[index];
+			var counts = new int[files.Length];
+			for (var i = 0; i < files.Length; i++) counts[i] = inputs[files[i]].Streams.Count;
+			entries[index] = CompiledStore.Read(units[index].Key) is { } content ? UnitEntry.Decode(content, counts) : null;
+		});
+		for (var index = 0; index < units.Count; index++)
+		{
+			if (entries[index] is not { } entry) continue;
+			units[index].Entry = entry;
+			for (var i = 0; i < unitFiles[index].Length; i++)
+				kept[unitFiles[index][i]] = entry.Files[i];
 		}
 		return kept;
 	}
@@ -103,7 +124,7 @@ public partial class CompilerHelper
 				writer.Write(Image);
 				writer.Write(Files.Length);
 				foreach (var file in Files) WriteLowered(writer, file);
-				var interfaces = inlineInterfaces.IsDefaultOrEmpty ? [] : JsonSerializer.SerializeToUtf8Bytes(inlineInterfaces, unitInterfaceJsonOptions);
+				var interfaces = inlineInterfaces.IsDefaultOrEmpty ? [] : CompiledUnitFormat.WriteModules(inlineInterfaces);
 				writer.Write(interfaces.Length);
 				writer.Write(interfaces);
 				Strings(writer, InlineWarnings);
@@ -126,11 +147,11 @@ public partial class CompilerHelper
 					if ((files[i] = ReadLowered(reader)).Modules.Length != modules[i]) return null;
 				var interfaces = reader.ReadBytes(reader.ReadInt32());
 				var entry = new UnitEntry(image, files, interfaces.Length == 0 ? []
-					: JsonSerializer.Deserialize<ImmutableArray<CompiledModuleInterface>>(interfaces, unitInterfaceJsonOptions), Strings(reader));
+					: CompiledUnitFormat.ReadModules(interfaces), Strings(reader));
 				return reader.BaseStream.Position == reader.BaseStream.Length && image.Length != 0 ? entry : null;
 			}
 			catch (Exception error) when (error is EndOfStreamException or IOException or ArgumentException or InvalidDataException
-				or JsonException or NotSupportedException or OverflowException or TypeLoadException or FileLoadException)
+				or NotSupportedException or OverflowException or TypeLoadException or FileLoadException)
 			{
 				return null;
 			}
@@ -174,8 +195,11 @@ public partial class CompilerHelper
 				Strings(writer, [.. module.Providers]);
 			}
 			writer.Write(unit.Scopes.Count);
-			foreach (var (top, scope) in unit.Scopes.OrderBy(entry => entry.Key))
+			var tops = new List<int>(unit.Scopes.Keys);
+			tops.Sort();
+			foreach (var top in tops)
 			{
+				var scope = unit.Scopes[top];
 				writer.Write(top);
 				writer.Write(scope.Sites.Count);
 				foreach (var site in scope.Sites) Site(writer, site);

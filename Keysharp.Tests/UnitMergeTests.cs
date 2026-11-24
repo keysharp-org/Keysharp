@@ -253,8 +253,77 @@ public partial class UnitMergeTests : TestRunner
 	{
 		var sizes = new Dictionary<int, (int, int[])> { [0] = (6_000_000, [1, 2]), [1] = (6_000_000, [1, 2]), [2] = (6_000_000, [1, 2]),
 			[3] = (100, [Lowerer.AssemblyLimit - 5, 2]), [4] = (100, [10, 2]), [5] = (100, [1, 2]) };
-		Assert.That(Lowerer.MergedAssemblies([0, 1, 2, 3, 4, 5], unit => sizes[unit]), Is.EqualTo(new[] { new[] { 0, 1 }, new[] { 2, 3 }, new[] { 4, 5 } }));
-		Assert.That(Lowerer.MergedAssemblies([0, 1], unit => (Lowerer.AssemblyLimit, [1])), Is.Empty, "a unit alone at the limit merges with nothing");
+		Assert.That(Lowerer.MergedAssemblies([[0, 1, 2, 3, 4, 5]], unit => sizes[unit]), Is.EqualTo(new[] { new[] { 0, 1 }, new[] { 2, 3 }, new[] { 4, 5 } }));
+		Assert.That(Lowerer.MergedAssemblies([[0, 1]], unit => (Lowerer.AssemblyLimit, [1])), Is.Empty, "a unit alone at the limit merges with nothing");
+		Assert.That(Lowerer.MergedAssemblies([[0, 1, 2], [3, 5], [4]], unit => sizes[unit]), Is.EqualTo(new[] { new[] { 0, 1 }, new[] { 3, 5 } }),
+			"each group is split on its own, and a group of one merges with nothing");
+	}
+
+	// D25's merge groups, a parameter of the planner: membership follows each unit's file below the main script's folder, so
+	// no other unit and no text decides it; the application apart loads as its own assembly; one group is one image.
+	[Test]
+	public void MergeGroupsFollowFileIdentity()
+	{
+		var dir = Path.Combine(root, "app");
+		var groups = Enumerable.Range(0, 40).Select(index => new SourceUnitGroup(index,
+			Path.Combine(dir, index == 0 ? "main.ahk" : Path.Combine("lib", $"L{index}.ahk")), "M" + index, [], [], index == 7)).ToArray();
+		int[][] units = [.. groups.Select(group => new[] { group.Index })];
+		var previous = CompiledUnitLoader.MergingOverride;
+		CompiledUnitLoader.MergingOverride = true;
+		try
+		{
+			Assert.That(Lowerer.MergeGroups(groups, units, -1, 0, dir, Lowerer.MergeGrouping.OneImage),
+				Is.EqualTo(new[] { Enumerable.Range(0, 40).Where(unit => unit != 7).ToArray() }), "one image holds every unit without inline C#");
+			Assert.That(Lowerer.MergeGroups(groups, units, 0, 0, dir, new(8, false)), Is.Empty, "compiled output merges nothing");
+			var eight = Lowerer.MergeGroups(groups, units, -1, 0, dir, new(8, false));
+			Assert.That(eight.Length, Is.InRange(2, 8));
+			Assert.That(eight.SelectMany(group => group).Order(), Is.EqualTo(Enumerable.Range(0, 40).Where(unit => unit != 7)), "each merging unit is in one group");
+			Assert.That(eight.All(group => group.SequenceEqual(group.Order())), Is.True, "a group keeps the plan's order");
+			var apart = Lowerer.MergeGroups(groups, units, -1, 0, dir, new(8, true));
+			Assert.That(apart.SelectMany(group => group), Does.Not.Contain(0), "the application's unit is in no group");
+			Assert.That(apart.SelectMany(group => group).Order(), Is.EqualTo(eight.Where(group => group.Count(unit => unit != 0) > 1)
+				.SelectMany(group => group.Where(unit => unit != 0)).Order()), "the application apart moves no other unit");
+
+			// A unit's group is its file's: the same files in another folder, spelled otherwise, keep theirs.
+			var moved = Path.Combine(root, "elsewhere");
+			for (var unit = 0; unit < groups.Length; unit++)
+			{
+				var respelled = Path.Combine(moved, Path.GetRelativePath(dir, groups[unit].Path).ToUpperInvariant().Replace(Path.DirectorySeparatorChar, '/'));
+				Assert.That(Lowerer.FileIdentityHash(respelled, moved), Is.EqualTo(Lowerer.FileIdentityHash(groups[unit].Path, dir)), groups[unit].Path);
+			}
+			Assert.That(Lowerer.MergeGrouping.Parse("app+8"), Is.EqualTo(new Lowerer.MergeGrouping(8, true)));
+			Assert.That(Lowerer.MergeGrouping.Parse("3"), Is.EqualTo(new Lowerer.MergeGrouping(3, false)));
+			Assert.That(Lowerer.MergeGrouping.Parse("eight"), Is.Null);
+		}
+		finally { CompiledUnitLoader.MergingOverride = previous; }
+	}
+
+	// A grouped run gives the output of one image, from more than one merged image, and the application apart is merged
+	// into none of them.
+	[Test]
+	public void GroupedRunGivesOneOutput()
+	{
+		if (!OperatingSystem.IsWindows())
+			Assert.Ignore("Only Windows merges.");
+		var files = Enumerable.Range(0, 12).Select(index => ($"lib/L{index}.ahk",
+			$"#Import \"L{(index + 1) % 12}.ahk\" as Next\nV{index}() => {index}\nNext{index}() => Next.V{(index + 1) % 12}()\n")).ToList();
+		files.Add(("main.ahk", Directives + string.Concat(Enumerable.Range(0, 12).Select(index => $"#Import \"lib/L{index}.ahk\" as A{index}\n"))
+			+ "s := 0\n" + string.Concat(Enumerable.Range(0, 12).Select(index => $"s += A{index}.V{index}() + A{index}.Next{index}()\n")) + "FileAppend(s, \"*\")\n"));
+		var main = Write([.. files]);
+		var oneImage = Run(main, merging: true);
+		Assert.That(oneImage, Is.EqualTo("132"));
+		var previous = Lowerer.Grouping;
+		try
+		{
+			Lowerer.Grouping = new(3, true);
+			var graph = Compile(main, merging: true).CompiledGraph;
+			Assert.That(graph.Merged, Has.Length.GreaterThanOrEqualTo(2));
+			Assert.That(graph.Merged.SelectMany(image => image.Instances).Select(instance => Path.GetFileName(InstanceFile(graph, instance))), Does.Not.Contain("main.ahk"));
+			_ = AssertMergedImagesAreEquivalent(graph);
+			Assert.That(Run(main, merging: true, out var assemblies, out var instances), Is.EqualTo(oneImage));
+			Assert.That(assemblies, Is.EqualTo(instances - graph.Merged.Sum(image => image.Instances.Length) + graph.Merged.Length));
+		}
+		finally { Lowerer.Grouping = previous; }
 	}
 
 	// D13 with low against medium: a medium process takes no entry labelled low and replaces it; a low process takes one

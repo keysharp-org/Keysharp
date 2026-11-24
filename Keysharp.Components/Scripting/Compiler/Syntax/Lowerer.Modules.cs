@@ -207,8 +207,17 @@ namespace Keysharp.Compilation.Syntax
 			var setting = new List<(DirectiveStmt Directive, int Inclusion, ModuleInfo Module)>();
 			void ApplySettings()
 			{
-				foreach (var (directive, inclusion, module) in setting.OrderBy(entry => entry.Directive.SourceOrder))
+				// A stable insertion sort of a statement's few directives, where LINQ's ordering would be JIT compiled.
+				for (var i = 1; i < setting.Count; i++)
 				{
+					var entry = setting[i];
+					var at = i;
+					for (; at > 0 && setting[at - 1].Directive.SourceOrder > entry.Directive.SourceOrder; at--) setting[at] = setting[at - 1];
+					setting[at] = entry;
+				}
+				for (var i = 0; i < setting.Count; i++)
+				{
+					var (directive, inclusion, module) = setting[i];
 					if (!directive.SetsModuleMode)
 					{
 						ApplyWarnDirective(directive, module);

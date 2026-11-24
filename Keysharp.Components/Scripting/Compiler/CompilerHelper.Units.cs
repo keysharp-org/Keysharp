@@ -7,11 +7,6 @@ namespace Keysharp.Compilation;
 
 public partial class CompilerHelper
 {
-	// The CodeId hashes the interface before the shapes inline C# declares are read, which leaves their parts unset.
-	private static readonly JsonSerializerOptions unitInterfaceJsonOptions = new()
-	{
-		MaxDepth = 256, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault,
-	};
 	private const string BootstrapClassName = "Bootstrap";
 	// Stands for a stub's namespace in the text the CodeId hashes, which the vocabulary names only after it.
 	private const string StubNamespaceMark = "\u0001";
@@ -49,6 +44,8 @@ public partial class CompilerHelper
 		internal (string Name, string SourceFile)[] ScopeFiles = [];
 		internal IReadOnlyList<MetadataReference> References;
 		internal MetadataReference[] SlotReferences = [];
+		// Makes the tree and the slot references, as the unit's emission starts.
+		internal Action Prepare;
 		internal string AssemblyName;
 		internal string Namespace;
 		internal string Header;
@@ -129,8 +126,10 @@ public partial class CompilerHelper
 			}
 		}
 
-		var inputs = (compilation.LoweringInputs ?? []).ToDictionary(input => input.Root, StringComparer.Ordinal);
-		var surfaces = inputs.ToDictionary(entry => entry.Key, entry => (Input: entry.Value, Surface: UnitSurface.Decode(entry.Value.Surface)), StringComparer.Ordinal);
+		var inputs = new Dictionary<string, LoweringInput>(StringComparer.Ordinal);
+		foreach (var input in compilation.LoweringInputs ?? []) inputs[input.Root] = input;
+		// Decoded when a stub needs one.
+		var surfaces = new Dictionary<string, UnitSurface>(StringComparer.Ordinal);
 		for (var position = 0; position < plan.Units.Length; position++)
 		{
 			var unit = units[sealedCount + position];
@@ -186,13 +185,19 @@ public partial class CompilerHelper
 		for (var position = 0; position < plan.Units.Length; position++)
 		{
 			var unit = units[sealedCount + position];
-			unit.SlotOf = unit.Slots.Select((instance, slot) => (instance, slot)).ToDictionary(entry => entry.instance, entry => entry.slot);
-			unit.Widths = [.. unit.Slots.Select(instance => instance < sealedCount ? SealedWidth(instance)
-				: instance == sealedCount + plan.ProgramUnit ? programWidth : UnitNames.Width)];
+			unit.SlotOf = new Dictionary<int, int>(unit.Slots.Count);
+			unit.Widths = new int[unit.Slots.Count];
+			for (var slot = 0; slot < unit.Slots.Count; slot++)
+			{
+				var instance = unit.Slots[slot];
+				unit.SlotOf[instance] = slot;
+				unit.Widths[slot] = instance < sealedCount ? SealedWidth(instance) : instance == sealedCount + plan.ProgramUnit ? programWidth : UnitNames.Width;
+			}
 			// What each slot is compiled against: a class of a .cks the unit extends is compiled against that file's image, every
 			// other slot against a stub made from the surfaces of the unit's files.
-			unit.CompiledSlots = [.. plan.CompiledBases[position].Select(instance => unit.SlotOf[instance])];
-			unit.Stubs = StubTexts(unit, unit.CompiledSlots, unit.SlotOf, units, places, surfaces);
+			unit.CompiledSlots = [];
+			foreach (var instance in plan.CompiledBases[position]) unit.CompiledSlots.Add(unit.SlotOf[instance]);
+			unit.Stubs = StubTexts(unit, unit.CompiledSlots, unit.SlotOf, units, places, inputs, surfaces);
 
 			using var key = new UnitKeyWriter();
 			key.Add(buildKey);
@@ -324,7 +329,8 @@ public partial class CompilerHelper
 				using (var key = new UnitKeyWriter())
 				{
 					key.Add(unit.Key);
-					key.AddBytes(JsonSerializer.SerializeToUtf8Bytes(modules, unitInterfaceJsonOptions));
+					// The interfaces as they are before the shapes inline C# declares are read, which leaves those parts unset.
+					key.AddBytes(CompiledUnitFormat.WriteModules(modules));
 					key.Add(unit.Slots.Count.ToString(CultureInfo.InvariantCulture));
 					if (unit.IsProgram)
 					{
@@ -376,31 +382,39 @@ public partial class CompilerHelper
 				unit.AssemblyName = UnitNames.AssemblyPlaceholder(vocabulary, 0, unit.IsProgram && !compilation.ExportsProject ? links.ProgramWidth : UnitNames.Width);
 				NameSyntax Target((int Slot, string Path) target) => SyntaxFactory.ParseName("global::"
 					+ (target.Slot < 0 ? ns : UnitNames.NamespacePlaceholder(vocabulary, target.Slot + 1)) + "." + target.Path.Replace('+', '.'));
-				unit.Tree = CreateUnitTree(ns, topClasses, scopes.Select(scope => (scope.Top, scope.Name, scope.Offset, scope.Targets.Select(Target).ToArray())).ToList(),
-					hasOperators, operatorScopes, unit.IsProgram && !compilation.ExportsProject ? compilation : null);
 				unit.Inline = [.. ownInline.Select(tree => tree.WithRootAndOptions(InUnitNamespace(tree.GetCompilationUnitRoot(), ns), tree.Options))];
 				unit.InlineFiles = [.. ownInlineSources.Select(entry => SourceFile(plan, entry.inline.Module))];
 				unit.ScopeFiles = [.. scopes.Select(scope => (scope.Name, SourceFile(plan, scope.Top)))];
 				// Inline C# is compiled against the broader framework and package references; other code only needs the curated set.
 				unit.References = ownInline.Length != 0 ? compilation.ReferenceSnapshot : libraryReferences;
-				// Only the slots the code can name are compiled against: no other is in the key.
-				unit.SlotReferences = [.. Enumerable.Range(0, unit.KeyedSlots).Select(slot => unit.CompiledSlots.Contains(slot)
-					? CompiledBaseReference(units, unit.Slots[slot], slotOf, vocabulary, slot, unit.Widths)
-					: CSharpCompilation.Create(UnitNames.AssemblyPlaceholder(vocabulary, slot + 1, unit.Widths[slot]),
-						[SyntaxFactory.ParseSyntaxTree(unit.Stubs[slot].Replace(StubNamespaceMark, UnitNames.NamespacePlaceholder(vocabulary, slot + 1)), parseOptions)],
-						libraryReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).ToMetadataReference())];
+				// The unit's tree and what it compiles against are made where it is emitted, in parallel with the other units.
+				unit.Prepare = () =>
+				{
+					unit.Tree = CreateUnitTree(ns, topClasses, scopes.Select(scope => (scope.Top, scope.Name, scope.Offset, scope.Targets.Select(Target).ToArray())).ToList(),
+						hasOperators, operatorScopes, unit.IsProgram && !compilation.ExportsProject ? compilation : null);
+					// Only the slots the code can name are compiled against: no other is in the key.
+					unit.SlotReferences = new MetadataReference[unit.KeyedSlots];
+					for (var slot = 0; slot < unit.KeyedSlots; slot++)
+						unit.SlotReferences[slot] = unit.CompiledSlots.Contains(slot)
+							? CompiledBaseReference(units, unit.Slots[slot], slotOf, vocabulary, slot, unit.Widths)
+							: CSharpCompilation.Create(UnitNames.AssemblyPlaceholder(vocabulary, slot + 1, unit.Widths[slot]),
+								[SyntaxFactory.ParseSyntaxTree(unit.Stubs[slot].Replace(StubNamespaceMark, UnitNames.NamespacePlaceholder(vocabulary, slot + 1)), parseOptions)],
+								libraryReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).ToMetadataReference();
+				};
 				emitted.Add(unit);
 			}
 			compilation.DescribeModules = null;
 
 			// Every unit but the program's is emitted in parallel: none needs another's image. The program's own carries them.
-			var failures = new System.Collections.Concurrent.ConcurrentBag<(PlannedUnit Unit, Exception Error)>();
-			Parallel.ForEach(emitted.Where(unit => !unit.IsProgram || compilation.ExportsProject), unit =>
+			var parallel = emitted.Where(unit => !unit.IsProgram || compilation.ExportsProject).ToArray();
+			var failures = new Exception[parallel.Length];
+			Parallel.For(0, parallel.Length, index =>
 			{
-				try { EmitUnit(unit, null); }
-				catch (Exception error) { failures.Add((unit, error)); }
+				try { EmitUnit(parallel[index], null); }
+				catch (Exception error) { failures[index] = error; }
 			});
-			if (failures.OrderBy(failure => failure.Unit.Index).FirstOrDefault() is { Error: { } first })
+			// The first failing unit in the plan's order, as emitting them one by one would report.
+			if (failures.FirstOrDefault(error => error != null) is { } first)
 				System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
 			foreach (var unit in emitted.Where(unit => !unit.IsProgram || compilation.ExportsProject))
 				Complete(compilation, unit, images);
@@ -443,14 +457,23 @@ public partial class CompilerHelper
 		if (!compilation.ReusesUnits || compilation.Links is not { } links) return;
 		var plan = compilation.UnitPlan;
 		var inputs = compilation.LoweringInputs.ToDictionary(input => input.Root, StringComparer.Ordinal);
+		var units = new List<PlannedUnit>();
+		var unitFiles = new List<LoweredUnit[]>();
 		foreach (var unit in links.Units.Skip(plan.Sealed.Length))
 		{
 			if (unit.Entry != null || unit.IsProgram || unit.Image == null) continue;
 			var files = unit.Groups.Select(group => inputs.GetValueOrDefault(plan.Groups[group].Root)?.Code).ToArray();
 			if (files.Any(file => file == null)) continue;
-			var entry = new UnitEntry(unit.Image, files, unit.Inline.Length == 0 ? [] : unit.Descriptor.Modules, unit.InlineWarnings);
-			CompiledStore.Write(unit.Key, entry.Encode(), persist: unit.Groups.All(group => IsFile(plan.Groups[group].Path)));
+			units.Add(unit);
+			unitFiles.Add(files);
 		}
+		// Each entry is a file of its own, whose creation waits mostly on the file system, so they are written in parallel.
+		Parallel.For(0, units.Count, index =>
+		{
+			var unit = units[index];
+			var content = new UnitEntry(unit.Image, unitFiles[index], unit.Inline.Length == 0 ? [] : unit.Descriptor.Modules, unit.InlineWarnings).Encode();
+			CompiledStore.Write(unit.Key, content, persist: unit.Groups.All(group => IsFile(plan.Groups[group].Path)));
+		});
 		CompiledStore.TrimIfDue();
 	}
 
@@ -546,7 +569,7 @@ public partial class CompilerHelper
 		var sites = codeSites.ToList();
 		var local = new Dictionary<int, int>();
 		for (var i = 1; i < sites.Count; i++) local.TryAdd(sites[i], i);
-		var holdsApplication = unit.Groups.Contains(plan.MainGroup);
+		var holdsApplication = Array.IndexOf(unit.Groups, plan.MainGroup) >= 0;
 		var warnings = new List<SourceWarning>();
 		for (var i = 0; i < source.Warnings.Length; i++)
 		{
@@ -560,16 +583,31 @@ public partial class CompilerHelper
 			}
 			warnings.Add(warning with { Site = warning.Site == 0 ? 0 : local[warning.Site] });
 		}
+		// Loops rather than LINQ over value types, which a first compile in a process would have to JIT.
 		var fileLocal = new Dictionary<int, int>();
-		var files = new List<int>();
-		foreach (var file in unit.Groups.Select(group => plan.GroupFiles[group]).Concat(sites.Skip(1).Select(site => source.Sites[site].FileIndex)))
-			if (file >= 0 && fileLocal.TryAdd(file, files.Count)) files.Add(file);
+		var files = new List<SourceFile>();
+		var groupFiles = 0;
+		void AddFile(int file)
+		{
+			if (file >= 0 && fileLocal.TryAdd(file, files.Count)) files.Add(source.Files[file]);
+		}
+		foreach (var group in unit.Groups)
+		{
+			AddFile(plan.GroupFiles[group]);
+			if (plan.GroupFiles[group] >= 0) groupFiles++;
+		}
+		for (var i = 1; i < sites.Count; i++) AddFile(source.Sites[sites[i]].FileIndex);
+		var unitSites = new SourceSite[sites.Count];
+		for (var i = 1; i < unitSites.Length; i++)
+			unitSites[i] = source.Sites[sites[i]] with { FileIndex = fileLocal[source.Sites[sites[i]].FileIndex] };
+		var groupFileIndexes = new int[groupFiles];
+		for (var i = 0; i < groupFileIndexes.Length; i++) groupFileIndexes[i] = i;
 		var typeNames = unit.Modules.ToDictionary(module => Keywords.MainClassName + "+" + module.Replace('.', '+'), module => places[module].TypeName, StringComparer.Ordinal);
 		return source with
 		{
-			Files = [.. files.Select(file => source.Files[file])],
-			GroupFiles = [.. Enumerable.Range(0, unit.Groups.Count(group => plan.GroupFiles[group] >= 0))],
-			Sites = [.. sites.Select((site, index) => index == 0 ? default : source.Sites[site] with { FileIndex = fileLocal[source.Sites[site].FileIndex] })],
+			Files = [.. files],
+			GroupFiles = groupFileIndexes,
+			Sites = unitSites,
 			Warnings = [.. warnings],
 			WarningSettings = [.. source.WarningSettings.Where(settings => typeNames.ContainsKey(settings.TypeName))
 				.Select(settings => settings with { TypeName = typeNames[settings.TypeName] }).OrderBy(settings => settings.TypeName, StringComparer.Ordinal)],
@@ -683,20 +721,23 @@ public partial class CompilerHelper
 	/// namespace is <see cref="StubNamespaceMark"/>. Nothing of another unit's code or image goes into it.
 	/// </summary>
 	private static string[] StubTexts(PlannedUnit unit, HashSet<int> compiledSlots, IReadOnlyDictionary<int, int> slotOf, PlannedUnit[] units,
-		IReadOnlyDictionary<string, ModulePlace> places, IReadOnlyDictionary<string, (LoweringInput Input, UnitSurface Surface)> surfaces)
+		IReadOnlyDictionary<string, ModulePlace> places, Dictionary<string, LoweringInput> inputs, Dictionary<string, UnitSurface> surfaces)
 	{
-		var stubs = unit.Slots.Select(_ => new StubType(Keywords.MainClassName, null, false)).ToArray();
+		var stubs = new StubType[unit.Slots.Count];
+		for (var slot = 0; slot < stubs.Length; slot++) stubs[slot] = new StubType(Keywords.MainClassName, null, false);
+		// Without a slot to stub, no surface needs reading.
+		if (compiledSlots.Count == stubs.Length) return new string[stubs.Length];
 		foreach (var top in unit.TopLevelTypeNames.Keys)
 		{
-			if (!surfaces.TryGetValue(top, out var entry)) continue;
-			var surface = entry.Surface;
+			if (!inputs.TryGetValue(top, out var input)) continue;
+			if (!surfaces.TryGetValue(top, out var surface)) surfaces.Add(top, surface = UnitSurface.Decode(input.Surface));
 			// A module of the surface as a stub type of the slot holding it, or null when it is the unit's own.
 			StubType ModuleType(int module)
 			{
 				var path = surface.Modules[module].Path;
 				var dot = path.IndexOf('.');
 				var topNumber = Lowerer.TopModuleNumber(path);
-				var place = places[entry.Input.Tops[topNumber]];
+				var place = places[input.Tops[topNumber]];
 				if (place.Instance == unit.Index) return null;
 				// A module the surface names but the unit binds nothing of is no slot, and its code names none of it.
 				if (!slotOf.TryGetValue(place.Instance, out var slot)) return null;
@@ -809,6 +850,8 @@ public partial class CompilerHelper
 	private void EmitUnit(PlannedUnit unit, IReadOnlyDictionary<string, byte[]> resources)
 	{
 		var started = Stopwatch.GetTimestamp();
+		unit.Prepare?.Invoke();
+		unit.Prepare = null;
 		var generated = unit.Tree;
 		var tree = SyntaxFactory.SyntaxTree(generated.WithLeadingTrivia(SyntaxFactory.ParseLeadingTrivia("#pragma warning disable CS0108\n")
 			.AddRange(generated.GetLeadingTrivia())), new CSharpParseOptions(LanguageVersion.LatestMajor, DocumentationMode.None, SourceCodeKind.Regular));
@@ -1037,18 +1080,24 @@ public partial class CompilerHelper
 					SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(attribute.Value))))))))
 			.WithTarget(SyntaxFactory.AttributeTargetSpecifier(SyntaxFactory.Token(SyntaxKind.AssemblyKeyword)))));
 
+	// Hashed in one call at the end: an incremental hash opens an algorithm provider, which a process's first key pays for.
 	private sealed class UnitKeyWriter : IDisposable
 	{
-		private readonly IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+		private readonly MemoryStream data = new(1024);
 		internal void Add(string text)
 		{
 			Span<byte> length = stackalloc byte[4];
 			System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(length, text?.Length ?? -1);
-			hash.AppendData(length);
-			if (text != null) hash.AppendData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(text.AsSpan()));
+			data.Write(length);
+			if (text != null) data.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(text.AsSpan()));
 		}
 		internal void AddBytes(byte[] bytes) => Add(Convert.ToHexString(SHA256.HashData(bytes)));
-		internal string Finish() => Convert.ToHexString(hash.GetHashAndReset());
-		public void Dispose() => hash.Dispose();
+		internal string Finish()
+		{
+			var key = Convert.ToHexString(SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length)));
+			data.SetLength(0);
+			return key;
+		}
+		public void Dispose() => data.Dispose();
 	}
 }

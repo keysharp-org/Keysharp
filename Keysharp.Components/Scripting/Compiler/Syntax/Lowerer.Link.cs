@@ -64,6 +64,23 @@ namespace Keysharp.Compilation.Syntax
 				for (var number = 0; number < inputs[unit].Own.Length; number++)
 					places.Add(inputs[unit].Own[number], (unit, number));
 
+			// Lowering is a function of a unit's bytes, so with more than one core units lower in parallel. What each gives, or the
+			// exception it raised, is taken in load order below, as lowering them one by one would.
+			var lowered = new LoweredUnit[inputs.Length];
+			var failures = new System.Runtime.ExceptionServices.ExceptionDispatchInfo[inputs.Length];
+			if (Environment.ProcessorCount > 1 && inputs.Length - reused.Count > 1)
+				Parallel.For(0, inputs.Length, index =>
+				{
+					if (reused.ContainsKey(index)) return;
+					try { lowered[index] = UnitLowering.Lower(inputs[index].Streams, inputs[index].Surface); }
+					catch (Exception error) { failures[index] = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
+				});
+			LoweredUnit Lowered(int index)
+			{
+				failures[index]?.Throw();
+				return lowered[index] ?? UnitLowering.Lower(inputs[index].Streams, inputs[index].Surface);
+			}
+
 			var linked = new LinkedUnit[inputs.Length];
 			var classes = new Dictionary<ModuleInfo, ClassDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 			var inline = new List<(ModuleInfo Module, LinkedUnit Unit, int Number, LoweredModule Code)>();
@@ -74,7 +91,7 @@ namespace Keysharp.Compilation.Syntax
 				var unit = linked[index] ??= new LinkedUnit
 				{
 					Input = inputs[index],
-					Code = reused.GetValueOrDefault(index) ?? UnitLowering.Lower(inputs[index].Streams, inputs[index].Surface),
+					Code = reused.GetValueOrDefault(index) ?? Lowered(index),
 				};
 				var code = unit.Code.Modules[number];
 				// A site is an ordinal in both parses of the module, which the streams must give alike.
