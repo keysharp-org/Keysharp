@@ -3799,7 +3799,7 @@ namespace Keysharp.Compilation.Syntax
 				case "a_linenumber" when !IsScopeVariable("a_linenumber"): return Num(n.Line.ToString());
 				case "a_linefile" when !IsScopeVariable("a_linefile"):
 					if (string.IsNullOrEmpty(n.File) || SourcePathComparer.Equals(n.File, _scriptPath)
-						|| _output is ScriptCompilationOutput.Executable or ScriptCompilationOutput.MinimalExecutable)
+						|| _output == ScriptCompilationOutput.Executable)
 						return Access("Keysharp.Builtins.Accessors.A_ScriptFullPath");
 					return _output == ScriptCompilationOutput.Assembly ? AssemblyLineFile(n.File) : Str(n.File);
 				// AutoHotkey evaluates a parameter default in the CALLER's frame, so A_ThisFunc there names

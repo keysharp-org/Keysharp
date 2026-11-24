@@ -563,19 +563,12 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// True if the current executing assembly is a compiled script, false otherwise;
 		/// </summary>
-		public static bool A_IsCompiled => !isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && string.IsNullOrEmpty(assembly.Location));
+		public static bool A_IsCompiled => !isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && assembly != Assembly.GetEntryAssembly() && string.IsNullOrEmpty(assembly.Location));
 
 		// Whether this process runs the scripts it is handed rather than being a compiled script's own executable.
-		private static readonly bool isScriptHost = Path.GetFileName(
-#if WINDOWS
-				Application.ExecutablePath
-#else
-				Environment.ProcessPath ?? string.Empty
-#endif
-			).ToLowerInvariant() is "keysharp.dll" or "keysharp.exe" or "keysharp"
-				or "keyview.dll" or "keyview.exe" or "keyview"
-				or "testhost.exe" or "testhost.dll" or "testhost"
-				or "dotnet" or "dotnet.exe";
+		private static readonly bool isScriptHost = Assembly.GetEntryAssembly() is { } entry
+			&& (entry.GetType("Keysharp.Main.Program") != null || entry.GetType("Keyview.Program") != null
+				|| entry.GetName().Name == "testhost");
 
 		/// <summary>
 		/// 1 if the current thread is marked as critical, else 0.
@@ -1168,7 +1161,7 @@ namespace Keysharp.Builtins
 				var script = Script.TheScript;
 
 				if (A_IsCompiled)
-					return Path.GetDirectoryName(GetAssembly().Location);
+					return Path.GetDirectoryName(A_AhkPath);
 				else if (script.scriptPath == "*")
 					return A_WorkingDir as string;
 				else
@@ -1955,7 +1948,7 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The full path of Keysharp.Core.dll, the assembly holding the engine and its built-in library.
 		/// </summary>
-		public static string A_KsCorePath => Assembly.GetAssembly(typeof(Accessors)).Location;
+		public static string A_KsCorePath => DeploymentPaths.PathOf(typeof(Accessors).Assembly);
 
 #if WINDOWS
 		/// <summary>

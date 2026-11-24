@@ -92,7 +92,7 @@ namespace Keysharp.Builtins
 				{
 					try
 					{
-						using var stream = File.OpenRead(path);
+						using var stream = DeploymentPaths.OpenRead(path);
 						using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
 						if (!pe.HasMetadata)
 						{
@@ -170,7 +170,7 @@ namespace Keysharp.Builtins
 
 			try
 			{
-				_ = AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
+				_ = NuGetPackageLoader.LoadPackageAssembly(AssemblyLoadContext.Default, path);
 				return true;
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }

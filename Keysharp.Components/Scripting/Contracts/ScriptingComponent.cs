@@ -177,7 +177,6 @@ public enum ScriptCompilationOutput
 	InMemory,
 	Assembly,
 	Executable,
-	MinimalExecutable,
 }
 
 public enum ScriptDiagnosticSeverity

@@ -34,7 +34,6 @@ global using global::Keysharp.Runtime;
 #endif
 
 //Third party/UI
-global using global::Microsoft.NET.HostModel.AppHost;
 #if WINDOWS
 	global using global::Microsoft.Win32;
 	global using global::Microsoft.Win32.SafeHandles;

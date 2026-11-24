@@ -421,7 +421,7 @@ Some general notes about Keysharp's implementation of the [AutoHotkey v2 specifi
 	+ The C# program code is compiled into an in-memory executable.
 	+ The executable is ran in memory as a new process.
 	+ Optionally output the generated C# code to a .cs file for debugging purposes with the `--transpile` option, without running the script. The output leaves out the location stamps the compiler adds before each statement for `Error.Stack` and the `global::` that roots framework names; Keyview's Full code view shows the code exactly as compiled.
-	+ Optionally output the generated executable to an .exe file for running standalone in the future with the `--compile exe` option, without running the script.
+	+ Optionally output the generated executable to an .exe file for running standalone in the future with the `--compile:exe` option, without running the script.
 
 * Keysharp supports `.ahk` and `.ks` source files and `.cks` compiled scripts. Installers associate supported files with Keysharp and provide an editing action through Keyview where supported.
 
@@ -541,7 +541,7 @@ Controlling another application needs **Automation** permission, granted per tar
 * On Linux and macOS, `DriveGetSerial()` derives the serial from the file system UUID and raises `OSError` if unavailable.
 * `DriveEject()` and `DriveRetract()` default to Linux's `eject` device or the first macOS optical drive. Eject, retract and label failures raise `OSError`; macOS `DriveLock()` and `DriveUnlock()` raise `UnsupportedError`.
 * An `Error` records where it came from when it is constructed, as AutoHotkey v2.1 records it: `What`, `File`, `Line` and `Stack` follow the same rules, and `Stack` has the same form. Keysharp keeps the call stack this needs itself, so it does not depend on debug information or on what the .NET JIT compiler inlines.
-	+ A script run from its source quotes the code of each line in `Stack` and in the error dialog, as AutoHotkey does. Compiled output, from `--compile exe` or `--compile asm`, does not carry the source, so its `Stack` gives each frame's file, line and function without the code.
+	+ A script run from its source quotes the code of each line in `Stack` and in the error dialog, as AutoHotkey does. Compiled output, from `--compile:exe` or `--compile asm`, does not carry the source, so its `Stack` gives each frame's file, line and function without the code.
 	+ Compiled output never records a full path. It names each file in error diagnostics by where it resolved: `./Name.ahk` for a file in the script's folder or below it, such as `./Lib/Name.ahk`, `<UserLib>/Name.ahk` and `<StdLib>/Name.ahk` for the user and standard libraries, and `<External>/Name.ahk` for any other file. If two files would have the same name, the later one gains a number before its extension, such as `<External>/Name (2).ahk`. In a `.cks`, `A_LineFile` on an included line resolves the included file's path relative to the `.cks` output directory at compile time, then relative to the `.cks` directory at runtime. Moving the `.cks` without the same relative source layout changes that value. If the included file is on another drive and cannot have a relative path, `A_LineFile` is `A_ScriptFullPath`. Main-script lines in a `.cks`, and every line in a standalone compiled executable, report `A_ScriptFullPath` instead.
 	+ A thread appears in `Stack` under the name AutoHotkey gives it, such as the hotkey's name, `Timer`, `Callback`, `Gui` or `Menu`. Threads AutoHotkey has no equivalent of appear as `Event`, `WinEvent`, `Com`, `Clr` or `RealThread`.
 	+ A member of a script's `#CSharp` code appears in `Stack` as a built-in function does, at the line which called it.
@@ -627,7 +627,7 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `.\Keysharp.exe .\test.ahk | more`
 	+ `.\Keysharp.exe .\test.ahk | more > out.txt`
 * `#Warn Experimental` emits a compiler warning once per resolved experimental class import: `Image`, `Audio`, `Monitor`, `Clr` or `Overlay`. Off by default; `#Warn All` enables it. Dynamic object access is not checked. These APIs may change or be removed without deprecation.
-* The `#App { ConsoleApp: true }` key is Keysharp-only, and is the equivalent of Ahk2Exe's `;@Ahk2Exe-ConsoleApp`. It makes `--compile exe` produce a console application rather than the default GUI one, which is what a command-line script needs:
+* The `#App { ConsoleApp: true }` key is Keysharp-only, and is the equivalent of Ahk2Exe's `;@Ahk2Exe-ConsoleApp`. It makes `--compile:exe` produce a console application rather than the default GUI one, which is what a command-line script needs:
 	+ A shell waits for the program to exit and reports its exit code, and its standard streams are the terminal's, so `FileAppend(text, "*")` prints and `FileOpen("*", "r")` reads typed input without any redirection.
 	+ On Windows this is the executable's PE subsystem field, which the shell reads before the process starts. It belongs to the generated host shape in `#App` because runtime code cannot substitute for it.
 	+ Without it the executable stays a GUI one, so a double-clicked script never flashes a console window. That is also the trade-off: a console-subsystem executable launched from Explorer gets a console window of its own.
@@ -881,7 +881,7 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `A_DefaultHotstringSendRaw` returns the default hotstring raw sending mode.
 	+ `A_DirSeparator` returns the directory separator character which is `\` on Windows and `/` elsewhere.
 	+ `A_GuiTheme` gets/sets the application-wide GUI theme. Accepted values are `Classic`, `System`, and `Dark`. `System` selects the operating-system theme; Eto follows later system-theme changes, while WinForms resolves the setting when it is applied. On Linux and macOS, `Classic` selects Eto's light theme.
-	+ `A_KsCorePath` provides the full path to the Keysharp.Core.dll file.
+	+ `A_KsCorePath` provides the full path to Keysharp.Core.dll. In a single-file executable it names a virtual location beside the executable, which Keysharp icon functions can read although no file exists there.
 	+ `A_LoopRegValue` which makes it easy to get a registry value when using `Loop Reg`.
 	+ `A_MaxThreads` returns the value `n` specified with `#MaxThreads n`.
 	+ `A_NoTrayIcon` returns whether the tray icon is hidden, including when its startup state was selected by `#NoTrayIcon` or `#TrayIcon`.
@@ -1411,11 +1411,10 @@ Controlling another application needs **Automation** permission, granted per tar
 		  Displays Keysharp version.
 		- `--transpile`
 		  Outputs the generated .cs file shown in Keyview without running the script. A script using `#CSharp` also gets a `Scriptname.inline.cs` tooling view of its inline units.
-		- `--compile exe [--dest <path>] <script>`
-		  Outputs a standalone executable that still requires .NET 10 (`.exe` on Windows, no extension on Linux and macOS). `--dest` accepts a file or folder. Runtime and package dependencies are copied beside the output. The script is not run.
-		- `--compile exe-min [--dest <path>] <script>`
-		  Like `exe`, but embeds package files in Scriptname.dll. The script is not run.
-		  Both executable modes need a .NET apphost template matching the running Keysharp process's platform, normally supplied by the .NET 10 SDK. The operating system and CPU architecture must match, as must glibc or musl on Linux. Portable and custom SDK installations are supported through `DOTNET_ROOT_<ARCH>` (such as `DOTNET_ROOT_ARM64`) or `DOTNET_ROOT`; matching host packs, the running .NET installation and standard installation locations are also searched.
+		- `--compile:exe [--dest <path>] <script>`
+		  Outputs one executable for the current operating system and architecture, requiring the .NET 10 runtime (the Desktop Runtime on Windows). On macOS a GUI script becomes a `.app` bundle and a console script becomes a bare executable. `--dest` accepts a file or folder. The script is not run. Building requires a matching .NET 10 SDK and a framework-dependent Keysharp installation; `DOTNET_ROOT_<ARCH>` and `DOTNET_ROOT` support custom SDK installations.
+		  The executable carries its runtime, required scripting components, package assets and any statically required package provider. Managed code is loaded from inside the executable. Native libraries are written only when first needed, under `deployment/natives` in the per-user cache folder (`%LOCALAPPDATA%/Keysharp/Cache` on Windows, `$XDG_CACHE_HOME/Keysharp` or `~/.cache/Keysharp` on Linux, and `~/Library/Caches/org.keysharp.Keysharp` on macOS). Native groups are checked against the executable and bounded to 1 GiB, with loaded groups retained. Windows files carry the writer's integrity label and remain held against modification while loaded; their imports search only the native group's folder and System32. An elevated Windows process refuses a cache folder outside its own profile. Linux and macOS require privately owned native folders. Managed dependencies which locate files through their assembly's `Location` need adaptation because bundled assemblies have no file location.
+		  A GUI `.app` takes its bundle identity from `#App DesktopEntry`, its display name, version, copyright and icon from the corresponding `#App` keys, and otherwise derives a bundle identity from its name. The macOS bundle has not yet been built or run on macOS.
 		- `--compile <script>`
 		  Outputs a `.cks` assembly and its package assets. The script is not run. On Windows, a `.cks` cannot be overwritten while it runs; close the script before compiling over it.
 		- `--compile asm [--dest <path|*>] <script>`

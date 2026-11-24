@@ -821,7 +821,7 @@ public partial class ModuleTests : TestRunner
 		var code = PrettyPrinter.Print(Lowered(source).Unit);
 		if (compile)
 		{
-			var (bytes, text, _) = new CompilerHelper().CompileCodeToByteArray(source, "module_generated", null, false, true, ScriptCompilationOutput.InMemory, sourceIsFile: false);
+			var (bytes, text, _) = new CompilerHelper().CompileCodeToByteArray(source, "module_generated", null, true, ScriptCompilationOutput.InMemory, sourceIsFile: false);
 			Assert.That(bytes, Is.Not.Null, text);
 		}
 		foreach (var line in code.Split('\n'))

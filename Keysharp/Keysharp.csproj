@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
 		<TargetFramework>net10.0-windows</TargetFramework>
 		<UseWindowsForms>true</UseWindowsForms>
@@ -96,10 +96,6 @@
 
 	<ItemGroup>
 		<EmbeddedResource Include="..\assets\Keysharp.ico" Link="Keysharp.ico" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
-	</ItemGroup>
-
-	<ItemGroup>
-	  <PackageReference Include="Microsoft.NET.HostModel" Version="3.1.16" />
 	</ItemGroup>
 
 	<ItemGroup>

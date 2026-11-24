@@ -1,3 +1,5 @@
+using Keysharp.Internals.Os;
+
 [assembly: InternalsVisibleTo("Keysharp.Tests")]
 
 namespace Keysharp.Main;
@@ -6,7 +8,7 @@ namespace Keysharp.Main;
 /// The Keysharp launcher. Command-line parsing lives in <see cref="Runner.Parse"/> (in Keysharp.Core, so
 /// it is shared with a compiled script's "/script" path). This launcher only adds the
 /// two things that must stay out of Keysharp.Core: hosting the compile daemon, and building an executable
-/// (which needs the Microsoft.NET.HostModel package). Runner returns those as deferred results for us to
+/// (which uses the installed .NET SDK). Runner returns those as deferred results for us to
 /// carry out here.
 /// </summary>
 public static class Program
@@ -88,120 +90,145 @@ public static class Program
 		};
 	}
 
-	// Builds an executable from a script. Deferred to us by Runner because HostWriter.CreateAppHost
-	// requires the Microsoft.NET.HostModel package, which Keysharp.Core deliberately does not reference.
+	// Executable packaging uses the installed SDK without adding its build tooling to the runtime.
 	private static int CompileToExe(CliCommand r)
 	{
-		var asm = Assembly.GetExecutingAssembly();
-		var exePath = Path.GetFullPath(asm.Location);
-
-		if (exePath.IsNullOrEmpty())
-			exePath = Environment.ProcessPath;
-
-		var exeDir = Path.GetFullPath(Path.GetDirectoryName(exePath));
-		var namenoext = r.NameNoExt;
-		var scriptdir = r.ScriptDir;
-		var path = r.OutPath;
-
-		if (r.DestPath.Length != 0)
-		{
-			if (r.DestPath == "*")
-				return Runner.Message("--dest * is only valid with --compile asm.", true);
-
-			(path, scriptdir, namenoext) = ResolveCompileExeOutput(r.DestPath, namenoext);
-		}
-
-		// The parser resolves built-ins through Script.TheScript, so a parse-context Script is needed for
-		// the compile; dispose it once the assembly bytes are produced.
-		byte[] arr;
-		Keysharp.Components.Scripting.IScriptCompiler compiler;
-		Keysharp.Components.Scripting.IScriptCompilationResult exeCompilation;
-
+		var launcher = typeof(Program).Assembly.GetName().Name;
+		var runtimeConfig = Path.Combine(AppContext.BaseDirectory, launcher + ".runtimeconfig.json");
+		if (r.DestPath == "*") return Runner.Message("--dest * is only valid with --compile.", true);
+		var sdk = SdkHost.Find();
+		if (sdk == null) return Runner.Message($"Building an executable needs a .NET {Script.dotNetMajorVersion} SDK for {RuntimeInformation.RuntimeIdentifier}.", true);
+		var (outputDir, name) = r.DestPath.Length == 0 ? (r.ScriptDir, r.NameNoExt) : ResolveCompileExeOutput(r.DestPath, r.NameNoExt);
+#if WINDOWS
+		var hostName = name + ".exe";
+#else
+		var hostName = name;
+#endif
+		var finalPath = Path.Combine(outputDir, hostName);
+		if (!r.FromStdin && string.Equals(Path.GetFullPath(r.ScriptName), finalPath,
+			OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+			return Runner.Message("The executable would replace its source script. Name another output with --dest.", true);
+		IScriptCompiler compiler;
+		IScriptCompilationResult compilation;
 		using (Runner.NewCompileScript(r))
 		{
-			if (!ScriptingComponentRegistry.TryGetCompiler(out compiler, out var componentFailure))
-				return Runner.Message(componentFailure, true);
-
-			exeCompilation = compiler.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest
+			if (!ScriptingComponentRegistry.TryGetCompiler(out compiler, out var failure)) return Runner.Message(failure, true);
+			compilation = compiler.Compile(new ScriptCompileRequest
 			{
-				SourceText = r.FromStdin ? r.ScriptName : null,
-				ScriptPath = r.FromStdin ? null : r.ScriptName,
-				CompilationName = namenoext,
-				RuntimeDirectory = exeDir,
-				Defines = r.Defines,
-				AdditionalComponents = r.IncludeComponents,
-				ExcludedComponents = r.ExcludeComponents,
-				CodePage = r.CodePage,
-				IncludeFile = r.IncludeFile,
-				Output = r.MinimalExe
-					? Keysharp.Components.Scripting.ScriptCompilationOutput.MinimalExecutable
-					: Keysharp.Components.Scripting.ScriptCompilationOutput.Executable,
+				SourceText = r.FromStdin ? r.ScriptName : null, ScriptPath = r.FromStdin ? null : r.ScriptName,
+				CompilationName = name, RuntimeDirectory = AppContext.BaseDirectory, OutputDirectory = outputDir,
+				Defines = r.Defines, AdditionalComponents = r.IncludeComponents, ExcludedComponents = r.ExcludeComponents,
+				CodePage = r.CodePage, IncludeFile = r.IncludeFile, Output = ScriptCompilationOutput.Executable,
 			});
-			arr = exeCompilation.AssemblyBytes;
 		}
-
-		if (arr == null)
-			return Runner.Message(exeCompilation.ErrorText, true, exeCompilation.ErrorStdOut);
-
-		// #Warning from the compiled script; on the failure path above it is already inside the error text.
-		if (!string.IsNullOrEmpty(exeCompilation?.WarningText))
-			Console.Error.WriteLine(exeCompilation.WarningText);
-
-		var finalPath = "";
-
+		if (!compilation.Success) return Runner.ReportCompileFailure(r, compilation.ErrorText, compilation.ErrorStdOut);
+#if OSX
+		if (compilation.ConsoleApp && Path.TrimEndingDirectorySeparator(r.DestPath).EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+			return Runner.Message("--dest names an application bundle, but #App { ConsoleApp: true } builds a bare executable.", true);
+#endif
+		if (!string.IsNullOrEmpty(compilation.WarningText)) Console.Error.WriteLine(compilation.WarningText);
+		string staging = null;
 		try
 		{
-			var appHostPath = AppHostLocator.Find();
-
-			if (appHostPath == null)
-				return Runner.Message($"Could not find a .NET {Script.dotNetMajorVersion} apphost template for {RuntimeInformation.RuntimeIdentifier}. Install the matching .NET SDK, or set DOTNET_ROOT to its installation directory.", true);
-
-			var outputRuntimeConfigPath = Path.ChangeExtension(path, "runtimeconfig.json");
-			var currentRuntimeConfigPath = Path.ChangeExtension(exePath, "runtimeconfig.json");
-			var outputDllPath = path + ".dll";
-			File.WriteAllBytes(outputDllPath, arr);
-			File.Copy(currentRuntimeConfigPath, outputRuntimeConfigPath, true);
-			var outputDepsConfigPath = Path.ChangeExtension(path, "deps.json");
-			var currentDepsConfigPath = Path.ChangeExtension(exePath, "deps.json");
-			File.Copy(currentDepsConfigPath, outputDepsConfigPath, true);
-#if LINUX || OSX
-			finalPath = path;
-			HostWriter.CreateAppHost(
-				appHostSourceFilePath: appHostPath,
-				appHostDestinationFilePath: finalPath,
-				appBinaryFilePath: $"{namenoext}.dll",
-				windowsGraphicalUserInterface: false,
-				assemblyToCopyResorcesFrom: outputDllPath);
+			if (IsSelfContained(File.ReadAllText(runtimeConfig)))
+				return Runner.Message("Building a framework-dependent executable needs a framework-dependent Keysharp installation.", true);
+			_ = Directory.CreateDirectory(outputDir);
+			staging = Directory.CreateDirectory(Path.Combine(outputDir, ".keysharp-exe-" + Guid.NewGuid().ToString("N"))).FullName;
+			if (compiler.DeploySupportFiles(compilation, staging) is { } deploymentError) return Runner.Message(deploymentError, true);
+			var support = Directory.GetFiles(staging, "*", SearchOption.AllDirectories)
+				.Select(path => new ScriptSupportFile(path, Path.GetRelativePath(staging, path))).ToArray();
+			var dll = Path.Combine(staging, name + ".dll");
+			File.WriteAllBytes(dll, compilation.AssemblyBytes);
+			var programName = AssemblyName.GetAssemblyName(dll).Name;
+			if (support.Any(file => file.RelativePath.Equals(name + ".dll", StringComparison.OrdinalIgnoreCase)
+				|| Path.GetExtension(file.Source).Equals(".dll", StringComparison.OrdinalIgnoreCase)
+				&& Path.GetFileNameWithoutExtension(file.Source).Equals(programName, StringComparison.OrdinalIgnoreCase)))
+				return Runner.Message($"The script's name {programName} conflicts with an assembly its executable needs.", true);
+			var carried = support.Where(file => DeploymentPaths.IsPayloadFile(file.RelativePath, file.Source)).ToHashSet();
+			var payload = Path.Combine(staging, DeploymentPaths.PayloadName + ".dll");
+			var payloadFiles = compilation.RequiredComponents.Contains(ScriptingComponentIds.Compiler, StringComparer.OrdinalIgnoreCase)
+				? carried.Append(new ScriptSupportFile(dll, DeploymentPaths.ProgramCopy)) : carried;
+			DeploymentPaths.WritePayload(payload, payloadFiles);
+			var dependencies = Path.Combine(staging, name + ".deps.json");
+			File.WriteAllText(dependencies, ApplicationDependencies(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, launcher + ".deps.json")), launcher, name));
+			var files = support.Where(file => !carried.Contains(file)).Concat(new ScriptSupportFile[]
+			{
+				new(dll, name + ".dll"), new(runtimeConfig, name + ".runtimeconfig.json"),
+				new(dependencies, name + ".deps.json"), new(payload, DeploymentPaths.PayloadName + ".dll"),
+			}).ToArray();
+			var host = Path.Combine(staging, "apphost");
+			sdk.CreateAppHost(host, name + ".dll", OperatingSystem.IsWindows() && !compilation.ConsoleApp, dll);
 #if OSX
-			if (MacHelper.AdHocSign(finalPath) is { } signError)
-				return Runner.Message(signError, true);
-
+			if (!compilation.ConsoleApp)
+				return MacAppBundle.Build(sdk, host, name, Path.Combine(outputDir, name + ".app"), compilation.AssemblyBytes, files) is { } bundleError
+					? Runner.Message(bundleError, true) : 0;
 #endif
-#elif WINDOWS
-			finalPath = $"{path}.exe";
-			// `#App { ConsoleApp: true }` inverts this: it is the PE subsystem field, and it is what makes a shell
-			// wait for the process and hand it the terminal's stdin/stdout. Windows reads it before the process
-			// starts, so it can only be chosen here, at build time - nothing the script does at runtime can change
-			// either behaviour. GUI stays the default so a double-clicked script never flashes a console window.
-			HostWriter.CreateAppHost(
-				appHostSourceFilePath: appHostPath,
-				appHostDestinationFilePath: finalPath,
-				appBinaryFilePath: $"{namenoext}.dll",
-				windowsGraphicalUserInterface: !exeCompilation.ConsoleApp,
-				assemblyToCopyResorcesFrom: outputDllPath);
-#endif
-
-			if (compiler.DeploySupportFiles(exeCompilation, scriptdir) is { } deploymentError)
-				return Runner.Message(deploymentError, true);
+			var finished = Directory.CreateDirectory(Path.Combine(staging, "output")).FullName;
+			sdk.Bundle(host, hostName, name, finished, files);
+			File.Move(Path.Combine(finished, hostName), finalPath, overwrite: true);
+			return 0;
 		}
-		catch (Exception writeex)
+		catch (Exception error) { return Runner.Message($"Writing executable to {finalPath} failed: {error.Message}", true); }
+		finally
 		{
-			return Runner.Message($"Writing executable to {finalPath} failed: {writeex.Message}", true);
+			if (staging != null)
+				try { Directory.Delete(staging, true); }
+				catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Console.Error.WriteLine(error.Message); }
 		}
-
-		return 0;
 	}
 
+	internal static bool IsSelfContained(string runtimeConfig) =>
+		System.Text.Json.Nodes.JsonNode.Parse(runtimeConfig)?["runtimeOptions"]?["includedFrameworks"] != null;
+
+	internal static (string OutputDir, string Name) ResolveCompileExeOutput(string dest, string scriptNameNoExt)
+	{
+#if WINDOWS
+		const string extension = ".exe";
+		const bool namesBundle = false;
+#elif OSX
+		const string extension = ".app";
+		var namesBundle = Path.TrimEndingDirectorySeparator(dest).EndsWith(extension, StringComparison.OrdinalIgnoreCase);
+#else
+		const string extension = null;
+		const bool namesBundle = false;
+#endif
+		var full = Path.GetFullPath(dest);
+		if (!namesBundle && (Directory.Exists(full) || Path.EndsInDirectorySeparator(dest)))
+			return (Path.TrimEndingDirectorySeparator(full), scriptNameNoExt);
+		full = Path.TrimEndingDirectorySeparator(full);
+		var name = Path.GetFileName(full);
+		if (extension != null && name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+			name = name[..^extension.Length];
+		return (Path.GetDirectoryName(full), name.Length == 0 ? scriptNameNoExt : name);
+	}
+
+	private static string ApplicationDependencies(string json, string launcher, string name)
+	{
+		var manifest = System.Text.Json.Nodes.JsonNode.Parse(json);
+		foreach (var library in manifest["libraries"].AsObject().Where(entry => entry.Key.StartsWith(launcher + "/", StringComparison.Ordinal)).ToArray())
+		{
+			manifest["libraries"].AsObject().Remove(library.Key);
+			manifest["libraries"][name + library.Key[launcher.Length..]] = library.Value.DeepClone();
+		}
+		foreach (var target in manifest["targets"].AsObject())
+		{
+			var libraries = target.Value.AsObject();
+			foreach (var library in libraries.Where(entry => entry.Key.StartsWith(launcher + "/", StringComparison.Ordinal)).ToArray())
+			{
+				libraries.Remove(library.Key);
+				libraries[name + library.Key[launcher.Length..]] = library.Value.DeepClone();
+			}
+			foreach (var library in libraries)
+			{
+				if (library.Key.StartsWith(name + "/", StringComparison.Ordinal))
+					library.Value["runtime"] = new System.Text.Json.Nodes.JsonObject { [name + ".dll"] = new System.Text.Json.Nodes.JsonObject() };
+				library.Value.AsObject().Remove("native");
+				if (library.Value["runtimeTargets"] is System.Text.Json.Nodes.JsonObject targets)
+					foreach (var asset in targets.Where(asset => asset.Value?["assetType"]?.GetValue<string>() == "native").Select(asset => asset.Key).ToArray()) targets.Remove(asset);
+			}
+		}
+		return manifest.ToJsonString();
+	}
 	private static int DaemonUsageError(string problem)
 	{
 		Console.Error.WriteLine($"{problem} Valid forms: --daemon, --daemon stop, --daemon ping <script>.");
@@ -325,33 +352,6 @@ public static class Program
 		{
 			return Runner.ReportCompileFailure(command, $"Loading the compiled script failed.\n\n{ex.GetType().Name}: {ex.Message}", false);
 		}
-	}
-
-	private static (string PathNoExtension, string OutputDir, string NameNoExt) ResolveCompileExeOutput(string outputPath, string scriptNameNoExt)
-	{
-		var fullPath = Path.GetFullPath(outputPath);
-		var isDirectory = Directory.Exists(fullPath) || outputPath.EndsWith(Path.DirectorySeparatorChar) || outputPath.EndsWith(Path.AltDirectorySeparatorChar);
-
-		if (isDirectory)
-		{
-			var outputDir = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-			_ = Directory.CreateDirectory(outputDir);
-			return (Path.Combine(outputDir, scriptNameNoExt), outputDir, scriptNameNoExt);
-		}
-
-		var outputDirForFile = Path.GetDirectoryName(fullPath);
-
-		if (outputDirForFile.IsNullOrEmpty())
-			outputDirForFile = Environment.CurrentDirectory;
-		else
-			_ = Directory.CreateDirectory(outputDirForFile);
-
-		var nameNoExt = Path.GetFileNameWithoutExtension(fullPath);
-
-		if (nameNoExt.IsNullOrEmpty())
-			nameNoExt = scriptNameNoExt;
-
-		return (Path.Combine(outputDirForFile, nameNoExt), outputDirForFile, nameNoExt);
 	}
 
 	/// <summary>

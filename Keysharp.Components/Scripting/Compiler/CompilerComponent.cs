@@ -26,9 +26,8 @@ public sealed class CompilerComponent : IScriptCompiler
 		var runtimeDirectory = string.IsNullOrWhiteSpace(request.RuntimeDirectory)
 			? AppContext.BaseDirectory
 			: request.RuntimeDirectory;
-		var minimal = request.Output == ScriptCompilationOutput.MinimalExecutable;
 		var (bytes, text, compilation) = helper.CompileCodeToByteArray(
-			hasPath ? request.ScriptPath : request.SourceText, request.CompilationName, runtimeDirectory, minimal,
+			hasPath ? request.ScriptPath : request.SourceText, request.CompilationName, runtimeDirectory,
 			request.EmitGeneratedCode, request.Output, request.Defines, request.AllowPackageRestore,
 			additionalComponents, request.IncludeDirectory, excludedComponents, hasPath, request.OutputDirectory, request.CodePage, request.IncludeFile);
 		return new CompilationResult(request, runtimeDirectory, bytes, text, compilation);
@@ -98,54 +97,54 @@ public sealed class CompilerComponent : IScriptCompiler
 			if (!Success || string.IsNullOrWhiteSpace(destination))
 				return null;
 
-			if (request.Output is ScriptCompilationOutput.Executable or ScriptCompilationOutput.MinimalExecutable)
+			if (request.Output == ScriptCompilationOutput.Executable)
 			{
 				var runtimeError = CopyRuntime(destination);
 				if (runtimeError != null)
 					return runtimeError;
 			}
 
-			if (request.Output != ScriptCompilationOutput.MinimalExecutable && compilation?.Packages?.CopyTo(destination) is { } packageError)
+			if (compilation?.Packages?.CopyTo(destination) is { } packageError)
 				return packageError;
 
-			if (request.Output == ScriptCompilationOutput.MinimalExecutable)
-				return null;
 
-			// Only a standalone executable carries the package provider beside it: a minimal executable embeds it,
-			// and a .cks runs under the Keysharp launcher, which already ships one -- copying it there would
-			// duplicate megabytes next to every compiled script. Scripting components below are NOT the same case:
-			// a .cks does need those deployed, since the launcher resolves them from beside the script.
-			if (request.Output == ScriptCompilationOutput.Executable && compilation.RequiredProviders is { Count: > 0 })
+			foreach (var provider in request.Output == ScriptCompilationOutput.Executable ? compilation.RequiredProviders : [])
 			{
-				if (!CompiledPackageProviderManifest.TryBuild(compilation.RequiredProviders, out var providers, out var providerFailure))
-					return providerFailure;
-				if (providers.CopyTo(destination) is { } providerCopyError)
-					return providerCopyError;
+				if (!PackageProviderRegistry.TryGetPayload(provider, out var payload)) return $"Package provider '{provider}' is missing.";
+				if (CopyPayload(destination, payload.Root, payload.Files, PackageProviderRegistry.RelativeDirectory(provider)) is { } failure) return failure;
 			}
-
-			if (compilation.RequiredComponents is { Count: > 0 })
+			foreach (var component in compilation.RequiredComponents)
 			{
-				if (!CompiledScriptingComponentManifest.TryBuild(compilation.RequiredComponents, out var components, out var componentFailure))
-					return componentFailure;
-				if (components.CopyTo(destination) is { } componentCopyError)
-					return componentCopyError;
+				if (!ScriptingComponentRegistry.TryGetPayload(component, out var payload)) return $"Scripting component '{component}' is missing.";
+				if (CopyPayload(destination, payload.Root, payload.Files, ScriptingComponentRegistry.RelativeDirectory(component)) is { } failure) return failure;
 			}
-
 			return null;
 		}
 
+		private static string CopyPayload(string destination, string root, IEnumerable<string> files, string relativeRoot)
+		{
+			try
+			{
+				foreach (var source in files)
+				{
+					var target = DeploymentPaths.SafePath(destination, Path.Combine(relativeRoot, Path.GetRelativePath(root, source)));
+					Directory.CreateDirectory(Path.GetDirectoryName(target));
+					if (!Path.GetFullPath(source).Equals(target, PathComparison)) File.Copy(source, target, true);
+				}
+				return null;
+			}
+			catch (Exception error) { return $"Copying deployment payload failed: {error.Message}"; }
+		}
 		private string CopyRuntime(string destination)
 		{
 			var sourceRoot = runtimeDirectory;
 
-			var dependencies = request.Output == ScriptCompilationOutput.MinimalExecutable
-				? new[] { "Keysharp.Core.dll" }
-				: CompilerHelper.requiredManagedDependencies.Concat(
-					CompilerHelper.requiredNativeDependencies.Select(CompilerHelper.GetRidNativeDependencyPath));
+			var dependencies = CompilerHelper.requiredManagedDependencies.Concat(
+				CompilerHelper.requiredNativeDependencies.Select(CompilerHelper.GetRidNativeDependencyPath));
 
 			try
 			{
-				if (request.Output != ScriptCompilationOutput.MinimalExecutable)
+				if (request.Output == ScriptCompilationOutput.Executable)
 				{
 					// Runtime dependencies include the GUI backend; the compiler's metadata references are a smaller set.
 					var manifest = Path.Combine(sourceRoot, "Keysharp.Core.deps.json");

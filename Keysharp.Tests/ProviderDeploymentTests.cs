@@ -28,46 +28,6 @@ public class ProviderDeploymentTests : TestRunner
 	[TearDown]
 	public void ClearProviders() => Keysharp.Internals.Os.PackageProviderRegistry.ResetForTests();
 
-	[Test]
-	public void FullArtifactCopiesOnlyRequiredProviders()
-	{
-		var root = NewProviderRoot(out var providerRoot);
-		var destination = Path.Combine(Path.GetTempPath(), "ks-provider-copy-" + Guid.NewGuid().ToString("N"));
-
-		try
-		{
-			Keysharp.Internals.Os.PackageProviderRegistry.AddSearchRoot(root);
-			Assert.IsTrue(Keysharp.Internals.Os.CompiledPackageProviderManifest.TryBuild(["fake"], out var manifest, out var buildError), buildError);
-			Assert.IsNull(manifest.CopyTo(destination));
-			var deployedRoot = Path.Combine(destination, "components", "packages", "fake");
-			Assert.That(File.ReadAllText(Path.Combine(deployedRoot, "fake.dll")), Is.EqualTo("provider-binary"));
-			Assert.That(File.ReadAllText(Path.Combine(deployedRoot, "data", "payload.bin")), Is.EqualTo("nested-payload"));
-			Assert.That(File.ReadAllText(Path.Combine(deployedRoot, "provider.json")),
-				Is.EqualTo(File.ReadAllText(Path.Combine(providerRoot, "provider.json"))));
-			Assert.That(Directory.Exists(Path.Combine(destination, "providers")),
-				Is.False,
-				"component deployment must not recreate the legacy providers subtree");
-
-			var declarativeOnly = Path.Combine(destination, "declarative-only");
-			Assert.That(Directory.Exists(Path.Combine(declarativeOnly, "components", "packages")),
-				Is.False,
-				"a compilation without imperative provider metadata must not deploy a provider");
-			Assert.That(Directory.Exists(Path.Combine(declarativeOnly, "providers")),
-				Is.False,
-				"a compilation without imperative provider metadata must not deploy a legacy provider subtree");
-		}
-		finally
-		{
-			try
-			{ Directory.Delete(root, true); }
-			catch { }
-
-			try
-			{ Directory.Delete(destination, true); }
-			catch { }
-		}
-	}
-
 	[Test, Category("Directives")]
 	public void InlineNamesFromPackageConstants()
 	{
@@ -129,72 +89,6 @@ public class ProviderDeploymentTests : TestRunner
 			Keysharp.Internals.Os.NuGetPackageLoader.ResetForTests();
 			try
 			{ Directory.Delete(root, true); }
-			catch { }
-		}
-	}
-
-	[Test]
-	public void MinimalArtifactAuthenticatesAndRepairsEmbeddedProvider()
-	{
-		var root = NewProviderRoot(out _);
-		var work = Path.Combine(Path.GetTempPath(), "ks-provider-embed-" + Guid.NewGuid().ToString("N"));
-		_ = Directory.CreateDirectory(work);
-		var script = Path.Combine(work, "embed.ks");
-		File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\nClr.LoadPackage(\"fake:demo\",, true)\n");
-		string extractedRoot = null;
-
-		try
-		{
-			Keysharp.Internals.Os.PackageProviderRegistry.AddSearchRoot(root);
-			var (bytes, error, compilation) = new CompilerHelper().CompileCodeToByteArray(script, "providerembed", minimalexeout: true);
-			Assert.That(bytes, Is.Not.Null, error);
-			Assert.That(compilation.RequiredProviders, Has.Member("fake"));
-
-			var assembly = Assembly.Load(bytes);
-			var manifest = Keysharp.Internals.Os.CompiledPackageProviderManifest.FromAssembly(assembly);
-			Assert.That(manifest, Is.Not.Null, "a minimal artifact with Clr.LoadPackage must carry its provider manifest");
-			Assert.That(manifest.Assets.Count(), Is.EqualTo(3), "descriptor, provider assembly, and nested payload must all be embedded");
-			Assert.IsTrue(manifest.Assets.All(asset =>
-				assembly.GetManifestResourceNames().Contains(Keysharp.Internals.Os.CompiledPackageProviderManifest.AssetResourceName(asset))));
-
-			using (var stream = assembly.GetManifestResourceStream(Keysharp.Internals.Os.CompiledPackageProviderManifest.ResourceName))
-			using (var reader = new StreamReader(stream))
-				Assert.That(reader.ReadToEnd().Contains(root, StringComparison.OrdinalIgnoreCase),
-					Is.False,
-					"the build machine's provider path must not be serialized into the artifact");
-
-			Keysharp.Internals.Os.PackageProviderRegistry.ResetForTests();
-			Assert.IsTrue(Keysharp.Internals.Os.CompiledPackageProviderManifest.TryPrepare(assembly, "fake", out var failure), failure);
-			Assert.IsTrue(Keysharp.Internals.Os.PackageProviderRegistry.TryGetPayload("fake", out var payload));
-			extractedRoot = Keysharp.Internals.Os.CompiledPackageProviderManifest.GetCacheDirectory(assembly, "fake");
-			var expectedProviderRoot = Path.Combine(extractedRoot, "components", "packages", "fake");
-			Assert.IsTrue(payload.Root.Equals(expectedProviderRoot, StringComparison.OrdinalIgnoreCase),
-				"embedded providers must retain the components/packages/<name> hierarchy in the per-user component cache");
-			Assert.That(Directory.Exists(Path.Combine(extractedRoot, "providers")),
-				Is.False,
-				"embedded extraction must not recreate the legacy providers subtree");
-
-			var nested = Path.Combine(payload.Root, "data", "payload.bin");
-			var descriptor = Path.Combine(payload.Root, "provider.json");
-			File.WriteAllText(nested, "tampered");
-			File.WriteAllText(descriptor, "tampered");
-			Assert.IsTrue(Keysharp.Internals.Os.CompiledPackageProviderManifest.TryPrepare(assembly, "fake", out failure), failure);
-			Assert.That(File.ReadAllText(nested), Is.EqualTo("nested-payload"), "an existing cache file must be hash-checked and repaired");
-			Assert.IsTrue(File.ReadAllText(descriptor).Contains("\"name\":\"fake\""),
-				"provider.json is part of the authenticated payload, not trusted as ambient cache state");
-		}
-		finally
-		{
-			try
-			{ Directory.Delete(root, true); }
-			catch { }
-
-			try
-			{ Directory.Delete(work, true); }
-			catch { }
-
-			try
-			{ if (extractedRoot != null) Directory.Delete(extractedRoot, true); }
 			catch { }
 		}
 	}

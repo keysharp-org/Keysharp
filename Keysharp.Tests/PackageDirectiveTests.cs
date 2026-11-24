@@ -148,141 +148,63 @@ public class PackageDirectiveTests : TestRunner
 	}
 
 	/// <summary>
-	/// Imperative package loading is the one compiled-script path which still needs a provider at runtime. A full
-	/// executable carries the provider as a loose subtree; exe-min authenticates an embedded copy and extracts it
-	/// lazily before the call. Neither form puts NuGet implementation assemblies in the application root.
+	/// Imperative package loading carries its provider inside the executable and loads it without extraction.
 	/// </summary>
-	[TestCase("exe"), TestCase("exe-min"), Category("NuGet"), NonParallelizable]
-	public void CompiledLoadPackageCarriesProvider(string mode)
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledLoadPackageCarriesProvider() => AssertSingleFileRun(nameof(CompiledLoadPackageCarriesProvider),
+		"#Import Ks { Clr }\nClr.LoadPackage(\"Newtonsoft.Json\", \"v13.0.3\")\n"
+		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([4, 5]), \"*\")\nExitApp()\n", "[4,5]");
+
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledPackages() => AssertSingleFileRun(nameof(CompiledPackages),
+		"#Package Newtonsoft.Json 13.0.3\n#Import Ks { Clr }\n"
+		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n", "[1,2,3]");
+
+	[Test, Category("NuGet"), NonParallelizable]
+	public void CompiledNativePackage()
 	{
-		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
-
-		if (!File.Exists(launcher))
-			Assert.Ignore($"launcher not built at {launcher}");
-
-		var dir = FixedTestDirectory(nameof(CompiledLoadPackageCarriesProvider), mode);
-
-		try
-		{
-			var script = Path.Combine(dir, "runtime-provider.ks");
-			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import Ks { Clr }\n"
-				+ "Clr.LoadPackage(\"Newtonsoft.Json\", \"v13.0.3\")\n"
-				+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([4, 5]), \"*\")\nExitApp()\n");
-			Assert.That(Run(launcher, $"--errorstdout --compile {mode} \"{script}\"", out _, out var compileError), Is.Zero,
-				"compile failed: " + compileError);
-
-			var exe = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
-			var assembly = Assembly.Load(File.ReadAllBytes(Path.ChangeExtension(script, ".dll")));
-			var resources = assembly.GetManifestResourceNames();
-			Assert.That(Directory.GetFiles(dir, "NuGet*.dll", SearchOption.TopDirectoryOnly).Any(),
-				Is.False,
-				"NuGet implementation assemblies belong under components/packages/nuget, never beside the application");
-
-			if (mode == "exe")
+		var decoy = Path.Combine(Environment.GetEnvironmentVariable("NUGET_PACKAGES") is { Length: > 0 } packages ? packages
+			: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages"),
+			"sqlitepclraw.lib.e_sqlite3", "2.1.10", "runtimes", RuntimeInformation.RuntimeIdentifier, "native", "e_sqlite3.dll");
+		var windows = OperatingSystem.IsWindows() && File.Exists(decoy);
+		AssertSingleFileRun(nameof(CompiledNativePackage),
+			"#Package SQLitePCLRaw.bundle_e_sqlite3 2.1.10\n#import \"Ks\" { Clr }\nClr.SQLitePCL.Batteries_V2.Init()\n"
+			+ "out := Clr.SQLitePCL.raw.sqlite3_libversion_number() > 3000000\n"
+			+ (windows ? "buf := Buffer(65536)\nlength := DllCall('GetModuleFileNameW', 'ptr', DllCall('GetModuleHandleW', 'str', 'e_sqlite3.dll', 'ptr'), 'ptr', buf, 'uint', 32768, 'uint')\n"
+				+ "out .= '|' (InStr(StrGet(buf, length), '\\deployment\\natives\\') > 0)\n" : "")
+			+ "FileAppend(out, \"*\")\nExitApp()\n", windows ? "1|1" : "1", windows ? (dir, start) =>
 			{
-				var providerRoot = Path.Combine(dir, "components", "packages", "nuget");
-				Assert.IsTrue(File.Exists(Path.Combine(providerRoot, "provider.json")));
-				Assert.IsTrue(File.Exists(Path.Combine(providerRoot, "NuGet.Commands.dll")));
-				Assert.That(resources.Contains(Keysharp.Internals.Os.CompiledPackageProviderManifest.ResourceName),
-					Is.False,
-					"the full form deploys its provider and must not duplicate it in the script assembly");
-			}
-			else
-			{
-				Assert.That(Directory.Exists(Path.Combine(dir, "components", "packages")),
-					Is.False,
-					"exe-min must not require a provider sidecar");
-				Assert.IsTrue(resources.Contains(Keysharp.Internals.Os.CompiledPackageProviderManifest.ResourceName));
-				Assert.IsTrue(resources.Any(name => name.StartsWith(
-					Keysharp.Internals.Os.CompiledPackageProviderManifest.AssetResourcePrefix, StringComparison.Ordinal)));
-			}
-
-			Assert.That(Directory.Exists(Path.Combine(dir, "providers")),
-				Is.False,
-				"compiled artifacts must not recreate the legacy providers subtree");
-
-			Assert.That(Run(exe, "", out var stdout, out var stderr), Is.Zero, stderr);
-			Assert.That(stdout.Trim(), Is.EqualTo("[4,5]"), "stderr: " + stderr);
-		}
-		finally
-		{
-			try
-			{ Directory.Delete(dir, true); }
-			catch { }
-		}
+				foreach (var folder in new[] { "cwd", "path" })
+					File.Copy(decoy, Path.Combine(Directory.CreateDirectory(Path.Combine(dir, folder)).FullName, "e_sqlite3.dll"));
+				start.WorkingDirectory = Path.Combine(dir, "cwd");
+				start.Environment["PATH"] = Path.Combine(dir, "path") + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+			} : null);
 	}
 
-	/// <summary>
-	/// Both executable forms run from the graph pinned on the build machine. The full form deploys every package
-	/// asset under its package/version-scoped path; the minimal form embeds and extracts the same paths.
-	/// </summary>
-	[TestCase("exe"), TestCase("exe-min"), Category("NuGet")]
-	public void CompiledPackages(string mode)
+	private static void AssertSingleFileRun(string name, string body, string expected, Action<string, ProcessStartInfo> setUp = null)
 	{
-		// Driven through the real launcher rather than TestRunner's exeout: that path emits a bare assembly with
-		// no runtimeconfig.json (fine for the reflection AsmInfo does, not runnable), and running it is the whole
-		// point here.
 		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
-
-		if (!File.Exists(launcher))
-			Assert.Ignore($"launcher not built at {launcher}");
-
-		var dir = FixedTestDirectory(nameof(CompiledPackages), mode);
-		var script = Path.Combine(dir, "compiled.ks");
-		File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Package Newtonsoft.Json 13.0.3\n#import \"Ks\" { Clr }\n"
-								  + "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n");
-		Assert.That(Run(launcher, $"--errorstdout --compile {mode} \"{script}\"", out _, out var cerr), Is.Zero, "compile failed: " + cerr);
-		var exe = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
-		Assert.IsTrue(File.Exists(exe), $"compile produced no exe at {exe}");
-
-		// Each mode must work for its own reason: embedded resources versus private deployed assets.
-		var siblings = Directory.GetFiles(dir, "*.dll")
-								.Select(Path.GetFileName)
-								.Where(f => !f.Equals("Keysharp.Core.dll", StringComparison.OrdinalIgnoreCase)
-											&& !f.Equals(Path.GetFileName(Path.ChangeExtension(script, ".dll")), StringComparison.OrdinalIgnoreCase))
-								.ToArray();
-
-		var scriptAssembly = Assembly.Load(File.ReadAllBytes(Path.ChangeExtension(script, ".dll")));
-		var manifest = Keysharp.Internals.Os.PackageManifest.FromAssembly(scriptAssembly);
-		Assert.That(manifest, Is.Not.Null, "the generated assembly must carry its pinned package manifest");
-		var embeddedPackages = scriptAssembly.GetManifestResourceNames()
-									 .Where(n => n.StartsWith(Keysharp.Internals.Os.PackageManifest.AssetResourcePrefix, StringComparison.Ordinal))
-									 .ToArray();
-		var deployedRoot = Path.Combine(dir, ".keysharp", "packages");
-
-		if (mode == "exe-min")
-		{
-			Assert.IsEmpty(siblings, "exe-min should embed its dependencies, but these were copied alongside: " + string.Join(", ", siblings));
-			Assert.IsNotEmpty(embeddedPackages, "exe-min must embed its resolved package assets");
-			Assert.That(Directory.Exists(deployedRoot), Is.False, "exe-min must not need a package sidecar directory");
-			Assert.IsTrue(manifest.TryLocate(scriptAssembly, out var located, out var missing), missing);
-			// The cache lives under the PER-USER profile, never the world-writable temp directory: TryExtract's
-			// pre-existing-file fast path trusts what it finds, which in a shared directory another local user
-			// could have planted.
-			var extractRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-										   "Keysharp", "embedded-packages");
-			Assert.IsTrue(located.SelectMany(p => p.Managed.Concat(p.Native)).All(path =>
-				path.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)),
-				"exe-min must resolve every package asset from its per-user embedded cache");
-		}
-		else
-		{
-			Assert.IsNotEmpty(siblings, "exe should copy its dependencies alongside the executable");
-			Assert.IsEmpty(embeddedPackages, "the full executable should deploy package assets rather than duplicate them as resources");
-			Assert.IsTrue(Directory.Exists(deployedRoot)
-							&& Directory.GetFiles(deployedRoot, "*.dll", SearchOption.AllDirectories).Length != 0,
-						  "the full executable must carry package assets in its private hierarchy");
-			Assert.IsTrue(manifest.Assets.All(asset => File.Exists(Path.Combine(dir, asset.Deployed))),
-				"every manifest asset must be present at its collision-free deployed path");
-		}
-
-		Assert.That(Run(exe, "", out var stdout, out var stderr), Is.Zero, stderr);
-		Assert.That(stdout.Trim(), Is.EqualTo("[1,2,3]"), "stderr: " + stderr);
+		if (!File.Exists(launcher)) Assert.Ignore("launcher not built");
+		var dir = FixedTestDirectory(name);
 		try
-		{ Directory.Delete(dir, true); }
-		catch { }
+		{
+			var script = Path.Combine(dir, "probe.ks");
+			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n" + body);
+			var executable = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
+			Assert.That(Run(launcher, $"--errorstdout --compile:exe \"{script}\"", out _, out var error), Is.Zero, error);
+			Assert.That(Directory.GetFiles(dir).Select(Path.GetFileName), Is.EquivalentTo(new[] { "probe.ks", Path.GetFileName(executable) }));
+			Assert.That(Directory.GetDirectories(dir), Is.Empty);
+			var extraction = Path.Combine(dir, "extracted");
+			Assert.That(Run(executable, "", out var output, out error, start =>
+			{
+				start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = extraction;
+				setUp?.Invoke(dir, start);
+			}), Is.Zero, error);
+			Assert.That(output.Trim(), Is.EqualTo(expected), error);
+			Assert.That(Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [], Is.Empty);
+		}
+		finally { try { Directory.Delete(dir, true); } catch { } }
 	}
-
 	[Test, Category("Directives")]
 	public void DuplicateBasenames()
 	{
@@ -1270,15 +1192,18 @@ public class PackageDirectiveTests : TestRunner
 	private static string Packages() =>
 		"LoadPackages(" + string.Join(", ", lastPackages.Select(p => $"(\"{p.Id}\", \"{p.Version}\", {(p.Optional ? "true" : "false")})")) + ")";
 
-	private static int Run(string exe, string args, out string stdout, out string stderr)
+	private static int Run(string exe, string args, out string stdout, out string stderr, Action<ProcessStartInfo> configure = null)
 	{
-		using var proc = Process.Start(new ProcessStartInfo(exe, args)
+		var start = new ProcessStartInfo(exe, args)
 		{
 			RedirectStandardOutput = true,
 			RedirectStandardError = true,
 			UseShellExecute = false,
 			CreateNoWindow = true
-		});
+		};
+		start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+		configure?.Invoke(start);
+		using var proc = Process.Start(start);
 		var o = proc.StandardOutput.ReadToEndAsync();
 		var e = proc.StandardError.ReadToEndAsync();
 

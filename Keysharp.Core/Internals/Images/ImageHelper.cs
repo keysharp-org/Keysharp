@@ -185,6 +185,7 @@ namespace Keysharp.Internals.Images
 		{
 			Icon icon = null;
 
+			if (DeploymentPaths.BundledAssembly(path) is { } bundled) return LoadIconHelper(bundled, iconName);
 			if (Script.TheScript.ReflectionsData.loadedAssemblies.TryGetValue(path, out var assembly))
 			{
 				icon = LoadIconHelper(assembly, iconName);

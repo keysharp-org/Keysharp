@@ -48,7 +48,6 @@ namespace Keysharp.Internals.Scripting
 		internal bool Validate;
 		internal bool SyntaxOnly;
 		internal bool Transpile;
-		internal bool MinimalExe;
 
 		internal string AssemblyType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
 		internal string AssemblyMethod = "Main";
@@ -96,7 +95,7 @@ namespace Keysharp.Internals.Scripting
 		internal static CliCommand Parse(string[] args)
 		{
 			var asm = Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
-			var exePath = Path.GetFullPath(asm.Location);
+			var exePath = string.IsNullOrEmpty(asm.Location) ? Environment.ProcessPath : Path.GetFullPath(asm.Location);
 
 			if (exePath.IsNullOrEmpty())
 				exePath = Environment.ProcessPath;
@@ -105,7 +104,6 @@ namespace Keysharp.Internals.Scripting
 			var exeDir = Path.GetFullPath(Path.GetDirectoryName(exePath));
 			var transpile = false;
 			var compileExe = false;
-			var compileMinimalExe = false;
 			var loadAsm = false;
 			var asmType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
 			var asmMethod = "Main";
@@ -252,39 +250,17 @@ namespace Keysharp.Internals.Scripting
 						_ = excludeComponents.Add(excludedComponentName);
 						break;
 
-					case "compile":
-						if (i + 1 >= args.Length)
-						{
-							compileAsm = true;
-							break;
-						}
-
-						switch (args[i + 1].ToLowerInvariant())
-						{
-							case "exe":
-								i++;
-								compileExe = true;
-								break;
-
-							case "exe-min":
-								i++;
-								compileMinimalExe = true;
-								compileExe = true;
-								break;
-
-							case "asm":
-							case "dll":
-								i++;
-								compileAsm = true;
-								break;
-
-							default:
-								compileAsm = true;
-								break;
-						}
-
+					case "compile:exe":
+						compileExe = true;
 						break;
-
+					case "compile":
+						if (i + 1 < args.Length && args[i + 1].Equals("exe", StringComparison.OrdinalIgnoreCase))
+							return CliCommand.Error("--compile exe is now --compile:exe.");
+						if (i + 1 < args.Length && args[i + 1].Equals("exe-min", StringComparison.OrdinalIgnoreCase))
+							return CliCommand.Error("Use --compile:exe to build a single-file executable.");
+						if (i + 1 < args.Length && args[i + 1].ToLowerInvariant() is "asm" or "dll") i++;
+						compileAsm = true;
+						break;
 					case "dest":
 						if (i + 1 >= args.Length || TryGetSwitch(args[i + 1], out _))
 							return CliCommand.Error("--dest requires an output path.");
@@ -461,7 +437,6 @@ namespace Keysharp.Internals.Scripting
 				Validate = validate,
 				SyntaxOnly = syntaxOnly,
 				Transpile = transpile,
-				MinimalExe = compileMinimalExe,
 			};
 		}
 
@@ -877,8 +852,7 @@ namespace Keysharp.Internals.Scripting
 			  --compile [asm|dll]     Compile the script to a .cks assembly (the default). Several scripts may
 			                          follow, each compiled to a .cks beside its own source; they share one
 			                          warm compiler, which is far faster than one run per script.
-			  --compile exe           Compile the script to a standalone executable.
-			  --compile exe-min       Compile to a minimal executable (dependencies embedded).
+			  --compile:exe           Compile the script to a single-file executable.
 			  --dest <path>           Output file or directory for --compile ("*" writes the asm to stdout).
 			                          Names a single output, so it takes a single script.
 			  --transpile             Write the generated C# source next to the script (.cs).

@@ -9,17 +9,14 @@ public class ScriptingComponentTests : TestRunner
 	[TearDown]
 	public void ClearComponents() => ScriptingComponentRegistry.ResetForTests();
 
-	private const string embeddedCompilerSource = "#NoTrayIcon\n#ErrorStdOut\n#import \"Ks\" { IsComponentAvailable, RunScript }\nif IsComponentAvailable(\"compiler\")\n\tRunScript(\"x := 1\")\n";
-	private const string leanBody = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nFileAppend('lean-pass', '*')\nExitApp(0)\n";
+	private const string leanBody = "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\nFileAppend('lean-pass', '*')\nExitApp(0)\n";
 	private readonly string sharedRoot = Path.Combine(Path.GetTempPath(), "ks-component-shared-" + Guid.NewGuid().ToString("N"));
-	private readonly Lazy<IScriptCompilationResult> embeddedCompilerBuild;
 	private readonly Lazy<string> leanExecutable;
 	private readonly Lazy<(string Target, string HostRoot)> cksTarget;
 
 	// Artifacts that several tests only read are built on first use, so a filtered run pays only for what it needs.
 	public ScriptingComponentTests()
 	{
-		embeddedCompilerBuild = new(() => CompileEmbeddedCompiler("embedded-compiler"));
 		leanExecutable = new(BuildLeanExecutable);
 		cksTarget = new(BuildCksTarget);
 	}
@@ -250,7 +247,7 @@ public class ScriptingComponentTests : TestRunner
 	{
 		var result = new CompilerComponent().Compile(new ScriptCompileRequest
 		{
-			SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\nclass NativeBase extends Buffer {\n}\nclass NativeDerived extends NativeBase {\n}\nstruct NativeStorage {\nNumber: Int32\n}\n",
+			SourceText = "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\nclass NativeBase extends Buffer {\n}\nclass NativeDerived extends NativeBase {\n}\nstruct NativeStorage {\nNumber: Int32\n}\n",
 			CompilationName = "native-constructors",
 			Output = ScriptCompilationOutput.InMemory,
 		});
@@ -475,6 +472,9 @@ public class ScriptingComponentTests : TestRunner
 		var script = Path.Combine(path, "assign-int.ahk");
 		var syntax = Runner.Parse(["--validate-syntax", script]);
 		Assert.IsTrue(syntax.SyntaxOnly);
+		Assert.That(Runner.Parse(["--compile:exe", script]).Kind, Is.EqualTo(CliCommandKind.CompileExe));
+		Assert.That(Runner.Parse(["--compile", "exe", script]).Kind, Is.EqualTo(CliCommandKind.Error));
+		Assert.That(Runner.Parse(["--compile", "exe-min", script]).Kind, Is.EqualTo(CliCommandKind.Error));
 
 		var policy = Runner.Parse(["--compile", "asm", "--with-parser", "--without-compiler", script]);
 		Assert.That(policy.IncludeComponents, Has.Member("parser"));
@@ -575,63 +575,6 @@ public class ScriptingComponentTests : TestRunner
 		}
 	}
 
-	[Test]
-	public void EmbeddedCompiler()
-	{
-		var extractedRoot = default(string);
-		var extractedRootExisted = false;
-		var staleRoot = default(string);
-		try
-		{
-			var result = embeddedCompilerBuild.Value;
-			Assert.IsTrue(result.Success, result.ErrorText);
-			var assembly = Assembly.Load(result.AssemblyBytes);
-			Assert.IsTrue(CompiledScriptingComponentManifest.HasCapability(assembly, ScriptingCapability.Compilation));
-			Assert.That(assembly.GetManifestResourceNames().Any(name =>
-				name.Equals("Deps.Keysharp.Components.Scripting.Compiler.dll", StringComparison.OrdinalIgnoreCase)
-				|| name.Equals("Deps.Keysharp.Components.Scripting.Parser.dll", StringComparison.OrdinalIgnoreCase)
-				|| name.StartsWith("Deps.Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase)),
-				Is.False,
-				"optional implementation assemblies must be component assets, not unconditional runtime dependencies");
-
-			extractedRoot = CompiledScriptingComponentManifest.GetCacheDirectory(assembly, ScriptingCapability.Compilation);
-			extractedRootExisted = Directory.Exists(extractedRoot);
-			staleRoot = Path.Combine(Path.GetDirectoryName(extractedRoot), "stale-test-" + Guid.NewGuid().ToString("N"));
-			_ = Directory.CreateDirectory(staleRoot);
-			Directory.SetLastWriteTimeUtc(staleRoot, DateTime.UtcNow.AddDays(-31));
-			ScriptingComponentRegistry.ResetForTests();
-			Assert.IsTrue(CompiledScriptingComponentManifest.TryPrepare(assembly, ScriptingCapability.Compilation, out var failure), failure);
-			Assert.IsTrue(ScriptingComponentRegistry.TryGetCompiler(out var compiler, out failure), failure);
-			Assert.That(compiler.Id, Is.EqualTo(ScriptingComponentIds.Compiler));
-			Assert.That(Directory.Exists(staleRoot), Is.False, "stale component cache generations should be pruned");
-		}
-		finally
-		{
-			try
-			{ if (staleRoot != null) Directory.Delete(staleRoot, true); }
-			catch { }
-
-			try
-			{ if (!extractedRootExisted && extractedRoot != null) Directory.Delete(extractedRoot, true); }
-			catch { }
-		}
-	}
-
-	[Test]
-	public void ContentAddressedCache()
-	{
-		var first = embeddedCompilerBuild.Value;
-		var second = CompileEmbeddedCompiler("content-cache-b");
-		Assert.IsTrue(first.Success, first.ErrorText);
-		Assert.IsTrue(second.Success, second.ErrorText);
-		var firstAssembly = Assembly.Load(first.AssemblyBytes);
-		var secondAssembly = Assembly.Load(second.AssemblyBytes);
-		Assert.That(secondAssembly.ManifestModule.ModuleVersionId, Is.Not.EqualTo(firstAssembly.ManifestModule.ModuleVersionId));
-		Assert.That(
-			CompiledScriptingComponentManifest.GetCacheDirectory(secondAssembly, ScriptingCapability.Compilation),
-			Is.EqualTo(CompiledScriptingComponentManifest.GetCacheDirectory(firstAssembly, ScriptingCapability.Compilation)));
-	}
-
 	[Test, NonParallelizable]
 	public void LeanExecutable()
 	{
@@ -639,6 +582,28 @@ public class ScriptingComponentTests : TestRunner
 		var (ExitCode, StdOut, StdErr) = RunProcess(leanExecutable.Value, []);
 		Assert.That(ExitCode, Is.Zero, StdErr);
 		Assert.That(StdOut.Trim(), Is.EqualTo("lean-pass"), StdErr);
+		Assert.That(ExecutableBuildTests.CarriedFiles(leanExecutable.Value), Does.Not.Contain(DeploymentPaths.ProgramCopy));
+	}
+
+	[Test]
+	public void RenamedExecutablePaths()
+	{
+		var root = Directory.CreateDirectory(Path.Combine(sharedRoot, "paths")).FullName;
+		var script = Path.Combine(root, "paths.ks");
+		File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n"
+			+ "FileAppend(A_IsCompiled '|' (A_ScriptDir = A_InitialWorkingDir) '|' (A_ScriptFullPath = A_AhkPath) '|' RegExMatch('abc', 'b'), '*')\nExitApp()\n");
+		var executable = BuildExecutable(script);
+		var renamed = Path.Combine(root, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
+		File.Move(executable, renamed);
+		var previous = Environment.CurrentDirectory;
+		try
+		{
+			Environment.CurrentDirectory = root;
+			var (exitCode, stdout, stderr) = RunProcess(renamed, []);
+			Assert.That(exitCode, Is.Zero, stderr);
+			Assert.That(stdout.Trim(), Is.EqualTo("1|1|1|2"), stderr);
+		}
+		finally { Environment.CurrentDirectory = previous; }
 	}
 
 	/// <summary>
@@ -686,7 +651,7 @@ public class ScriptingComponentTests : TestRunner
 		try
 		{
 			var helper = Path.Combine(root, "inspector helper.ks");
-			File.WriteAllText(helper, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n"
+			File.WriteAllText(helper, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n"
 				+ "FileAppend('helper-pass:' A_Args.Length, '*')\nExitApp()\n");
 			var compile = RunLauncher(["--errorstdout", "--compile", "asm", helper]);
 			Assert.That(compile.ExitCode, Is.Zero, compile.StdErr);
@@ -694,6 +659,7 @@ public class ScriptingComponentTests : TestRunner
 			File.WriteAllText(parent, """
 				#NoTrayIcon
 				#ErrorStdOut
+				#Warn StdOut
 				#Warn All, StdOut
 				#CSharp
 				public static object LaunchInspector(object target)
@@ -722,7 +688,7 @@ public class ScriptingComponentTests : TestRunner
 			var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
 			if (host == "compiled")
 			{
-				compile = RunLauncher(["--errorstdout", "--compile", "exe-min", "--with-compiler", parent]);
+				compile = RunLauncher(["--errorstdout", "--compile:exe", "--with-compiler", parent]);
 				Assert.That(compile.ExitCode, Is.Zero, compile.StdErr);
 				executable = Path.ChangeExtension(parent, OperatingSystem.IsWindows() ? ".exe" : null);
 			}
@@ -754,14 +720,15 @@ public class ScriptingComponentTests : TestRunner
 		{
 			var script = Path.Combine(root, "embedded-compiler.ks");
 			File.WriteAllText(script,
-				"#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
-				+ "info := RunScript(\"#NoTrayIcon`n#ErrorStdOut`nFileAppend('nested-pass', '*')`nExitApp(0)\")\n"
+				"#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
+				+ "info := RunScript(\"#NoTrayIcon`n#ErrorStdOut`n#Warn StdOut`n#Warn All, StdOut`nFileAppend('nested-pass', '*')`nExitApp(0)\")\n"
 				+ "FileAppend(info.ExitCode ':' info.StdOut.Read(64), '*')\nExitApp()\n");
 
 			var executable = BuildExecutable(script);
+			Assert.That(ExecutableBuildTests.CarriedFiles(executable), Has.Member(DeploymentPaths.ProgramCopy));
 			Assert.That(Directory.Exists(Path.Combine(root, "components", "scripting")),
 				Is.False,
-				"a minimal executable must carry components as integrity-checked embedded assets");
+				"a single-file executable must carry components inside itself");
 
 			var (ExitCode, StdOut, StdErr) = RunProcess(executable, []);
 			Assert.That(ExitCode, Is.Zero, StdErr);
@@ -797,7 +764,7 @@ public class ScriptingComponentTests : TestRunner
 			var outerSource = Path.Combine(root, "outer.ks");
 			var outer = Path.Combine(root, "outer.cks");
 			File.WriteAllText(outerSource,
-				"#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
+				"#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
 				+ $"info := RunScript('{target.Replace("'", "''")}')\n"
 				+ "FileAppend(info.ExitCode ':' info.StdOut.Read(512), '*')\nExitApp()\n");
 			var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "asm", "--without-compiler", "--dest", outer, outerSource]);
@@ -841,14 +808,6 @@ public class ScriptingComponentTests : TestRunner
 		}
 	}
 
-	private static IScriptCompilationResult CompileEmbeddedCompiler(string name) => new CompilerComponent().Compile(new ScriptCompileRequest
-	{
-		SourceText = embeddedCompilerSource,
-		CompilationName = name,
-		RuntimeDirectory = AppContext.BaseDirectory,
-		Output = ScriptCompilationOutput.MinimalExecutable,
-	});
-
 	private string BuildLeanExecutable()
 	{
 		var root = Path.Combine(sharedRoot, "lean");
@@ -880,9 +839,9 @@ public class ScriptingComponentTests : TestRunner
 		var targetSource = Path.Combine(root, "target.ks");
 		var target = Path.Combine(artifactRoot, "target.cks");
 		File.WriteAllText(targetSource,
-			"#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
+			"#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Import \"Ks\" { RunScript }\n"
 			+ "ownPath := A_ScriptFullPath\n"
-			+ "info := RunScript(\"#NoTrayIcon`n#ErrorStdOut`nFileAppend('nested-pass', '*')`nExitApp(0)\")\n"
+			+ "info := RunScript(\"#NoTrayIcon`n#ErrorStdOut`n#Warn StdOut`n#Warn All, StdOut`nFileAppend('nested-pass', '*')`nExitApp(0)\")\n"
 			+ "FileAppend(ownPath ':' info.ExitCode ':' info.StdOut.Read(64), '*')\nExitApp()\n");
 
 		var (ExitCode, _, StdErr) = RunLauncher(["--errorstdout", "--compile", "asm", "--with-compiler", "--dest", target, targetSource]);
@@ -924,7 +883,7 @@ public class ScriptingComponentTests : TestRunner
 	/// </summary>
 	private static string BuildExecutable(string script)
 	{
-		var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile", "exe-min", script]);
+		var (ExitCode, StdOut, StdErr) = RunLauncher(["--errorstdout", "--compile:exe", script]);
 		Assert.That(ExitCode, Is.Zero, "compile failed: " + StdErr);
 #if WINDOWS
 		var executable = Path.ChangeExtension(script, ".exe");
@@ -962,6 +921,7 @@ public class ScriptingComponentTests : TestRunner
 			}
 		};
 		process.StartInfo.Environment["KEYSHARP_DAEMON"] = "0";
+		process.StartInfo.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
 		foreach (var argument in arguments)
 			process.StartInfo.ArgumentList.Add(argument);
 

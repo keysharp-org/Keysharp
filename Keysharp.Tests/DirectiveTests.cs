@@ -205,7 +205,7 @@ public class DirectiveTests : TestRunner
 		var ch = new CompilerHelper();
 
 		// Tray suppression is explicit in the startup manifest and independent of a custom tray source.
-		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, false, true);
+		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, true);
 		Assert.That(arrMani, Is.Not.Null, codeMani);
 		var asm = Assembly.Load(arrMani);
 		using (var res = asm.GetManifestResourceStream("Keysharp.App.json"))
@@ -221,7 +221,7 @@ public class DirectiveTests : TestRunner
 		var iconRelative = @"Gui\monkey.ico";
 		var (arrIcon, codeIcon, _) = ch.CompileCodeToByteArray(
 			$"#App {{ Icon: \"{iconRelative}\" }}\n#TrayIcon \"{iconRelative}\", 1\nx := 1\n",
-			"app-icon", null, false, true, includeDirOverride: path);
+			"app-icon", null, true, includeDirOverride: path);
 		Assert.That(arrIcon, Is.Not.Null, codeIcon);
 		var iconAsm = Assembly.Load(arrIcon);
 		using var iconRes = iconAsm.GetManifestResourceStream("Keysharp.App.ico");
@@ -262,7 +262,7 @@ public class DirectiveTests : TestRunner
 		}
 
 		// A script with no manifest keys or canonical manifest directives embeds no manifest at all.
-		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, false, true);
+		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, true);
 		Assert.That(arrNone, Is.Not.Null, codeNone);
 		Assert.IsNull(Assembly.Load(arrNone).GetManifestResourceStream("Keysharp.App.json"),
 			"a manifest-less script must not carry an empty manifest resource");
@@ -838,7 +838,7 @@ public class DirectiveTests : TestRunner
 		// firing a hotkey needs the hook and focus.
 		static string Compile(string src)
 		{
-			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "hotiftest", null, false, true, ScriptCompilationOutput.InMemory);
+			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "hotiftest", null, true, ScriptCompilationOutput.InMemory);
 			Assert.That(arr, Is.Not.Null, code);
 			return code;
 		}
@@ -874,7 +874,7 @@ public class DirectiveTests : TestRunner
 		// generated C# (emitCode: true) so nothing has to run.
 		static string Compile(string src, params string[] defines)
 		{
-			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "definetest", null, false, true, ScriptCompilationOutput.InMemory, defines);
+			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "definetest", null, true, ScriptCompilationOutput.InMemory, defines);
 			Assert.That(arr, Is.Not.Null, code);
 			return code;
 		}
@@ -974,7 +974,7 @@ public class DirectiveTests : TestRunner
 
 			string Compile(params string[] defines)
 			{
-				var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(main, "defmain", null, false, true, ScriptCompilationOutput.InMemory, defines);
+				var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(main, "defmain", null, true, ScriptCompilationOutput.InMemory, defines);
 				Assert.That(arr, Is.Not.Null, code);
 				return code;
 			}
@@ -1004,7 +1004,7 @@ public class DirectiveTests : TestRunner
 
 		var (arr, code, _) = ch.CompileCodeToByteArray(
 			"#Requires AutoHotkey v2.0\n#Requires capability ScreenCapture, InputMonitoring\nx := 1\n",
-			"reqcap-emit", null, false, true);
+			"reqcap-emit", null, true);
 		Assert.That(arr, Is.Not.Null, code);
 		Assert.IsTrue(code.Contains("RequireCapabilities(\"ScreenCapture, InputMonitoring\")"),
 			"the capability directive should emit a RequireCapabilities call; generated:\n" + code);
@@ -1015,14 +1015,14 @@ public class DirectiveTests : TestRunner
 		// The plural alias also works.
 		var (arrPl, codePl, _) = ch.CompileCodeToByteArray(
 			"#Requires AutoHotkey v2.0\n#Requires capabilities InputMonitoring\nx := 1\n",
-			"reqcap-plural", null, false, true);
+			"reqcap-plural", null, true);
 		Assert.That(arrPl, Is.Not.Null, codePl);
 		Assert.IsTrue(codePl.Contains("RequireCapabilities(\"InputMonitoring\")"),
 			"the plural `#Requires capabilities` alias should emit a RequireCapabilities call");
 
 		// Control: a version-only #Requires must NOT emit a capability request.
 		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray(
-			"#Requires AutoHotkey v2.0\nx := 1\n", "reqcap-none", null, false, true);
+			"#Requires AutoHotkey v2.0\nx := 1\n", "reqcap-none", null, true);
 		Assert.That(arrNone, Is.Not.Null, codeNone);
 		Assert.That(codeNone.Contains("RequireCapabilities"),
 			Is.False,
@@ -1048,7 +1048,7 @@ public class DirectiveTests : TestRunner
 			var mainPath = Path.Combine(dir, "warn-main.ks");
 			File.WriteAllText(mainPath, $"#Warn All, MsgBox\n#include \"{incPath}\"\nMainWarnHelper() {{\n\treturn zzUnsetInMain\n}}\n");
 
-			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(mainPath, "warn-main", null, false, true);
+			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(mainPath, "warn-main", null, true);
 			Assert.That(arr, Is.Not.Null, code);
 
 			// The included file's warnings quote ITS text at ITS line numbers, and name it.
@@ -1084,7 +1084,7 @@ public class DirectiveTests : TestRunner
 	{
 		static string Compiled(string source)
 		{
-			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray("#Warn VarUnset, StdOut\n" + source, "warn-declared-global", null, false, true);
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray("#Warn VarUnset, StdOut\n" + source, "warn-declared-global", null, true);
 			Assert.That(bytes, Is.Not.Null, code);
 			return code;
 		}
@@ -1121,7 +1121,7 @@ public class DirectiveTests : TestRunner
 		{
 			var source = "#ErrorStdOut\n#Warn All, StdOut\nReadShared() => sharedValue\n"
 				+ trigger + "\n" + (named ? $"Handler({parameter})\n" : "") + "{\n" + body + "\n}\n";
-			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(source, "warn-hot-callbacks", null, false, true);
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(source, "warn-hot-callbacks", null, true);
 			Assert.That(bytes, Is.Not.Null, code);
 			return code;
 		}
@@ -1149,7 +1149,7 @@ public class DirectiveTests : TestRunner
 		string Compiled(string mode)
 		{
 			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(
-				$"#ErrorStdOut\n#Warn All, {mode}\n" + source, "warn-hot-expressions", null, false, true);
+				$"#ErrorStdOut\n#Warn All, {mode}\n" + source, "warn-hot-expressions", null, true);
 			Assert.That(bytes, Is.Not.Null, code);
 			return code;
 		}
@@ -1168,7 +1168,7 @@ public class DirectiveTests : TestRunner
 	{
 		static bool Warns(string source, string name = "g")
 		{
-			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray("#Warn LocalSameAsGlobal, StdOut\ng := 1\n" + source, "warn-local-same-as-global", null, false, true);
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray("#Warn LocalSameAsGlobal, StdOut\ng := 1\n" + source, "warn-local-same-as-global", null, true);
 			Assert.That(bytes, Is.Not.Null, code);
 			return code.Contains($"same name as a global variable: {name}.");
 		}

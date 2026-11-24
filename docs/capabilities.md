@@ -42,7 +42,7 @@ Status legend:
 | #Module | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension. Each module and file has independent declaration settings; reopening in the same file resumes them. |
 | #NoTrayIcon | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Hides the startup tray icon; the last #NoTrayIcon/#TrayIcon wins. A_IconHidden := 0 shows it at runtime. |
 | #Nullable | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Accepted; nullable-context state is a no-op in Keysharp. |
-| #Package | 🟢 Full | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Windows verified. |
+| #Package | 🟢 Full | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Executables carry managed assets without extraction and use a checked private cache for native libraries. Windows verified. |
 | #Pragma | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Accepted; preprocessor pragma options are a no-op. |
 | #Region | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Accepted; a source-folding marker with no runtime semantics. |
 | #Requires | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The #Requires directive displays an error and quits if a version requirement is not met. A version requirement also sets the compatibility mode of the definitions after it, and a module's first one outside functions and classes, in the file that declares the module, sets the module's. The capability form requests permissions at startup and exits if one is denied or unsupported; on Linux a foreground controlling terminal can authenticate through polkit's terminal agent. |
@@ -169,7 +169,7 @@ Status legend:
 | A_InitialWorkingDir | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable. |
 | A_Is64bitOS | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable. |
 | A_IsAdmin | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Reports whether the process is elevated on Windows or has effective user ID 0 on Linux and macOS. |
-| A_IsCompiled | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | True if the program is running as a compiled executable, else false if it's running as a script passed to Keysharp.exe. |
+| A_IsCompiled | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | True for a compiled executable, including one renamed to Keysharp. False for source and .cks scripts run by a launcher and source run through a compiled program's --script switch. |
 | A_IsCritical | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns 1 if the script is in critical priority mode, else 0. |
 | A_IsPaused | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable indicating whether the current script/thread is paused. |
 | A_IsSuspended | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns 1 if the script is suspended, else 0. |
@@ -178,7 +178,7 @@ Status legend:
 | A_KeyDelayPlay | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Sets or returns the delay that will occur after each keystroke sent by Send and ControlSend in SendPlay mode. |
 | A_KeyDuration | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Sets or returns the delay that will occur between the key down and key up events of each keystroke sent by Send and ControlSend. |
 | A_KeyDurationPlay | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Sets or returns the delay that will occur between the key down and key up events of each keystroke sent by Send and ControlSend in SendPlay mode. |
-| A_KsCorePath | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Gets the path to Keysharp.Core. |
+| A_KsCorePath | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Gets the path to Keysharp.Core. In a single-file executable this names its virtual location beside the executable; Keysharp icon functions read the bundled assembly, while file functions find no file there. |
 | A_KsVersion | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Gets the Keysharp runtime version. |
 | A_Language | 🟢 Full | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | Read-only four-digit uppercase hex string. Windows: system default UI language ID. Linux/macOS: .NET system locale LCID low 16 bits (unverified). |
 | A_LastError | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable. |

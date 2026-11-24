@@ -11,8 +11,40 @@ namespace Keysharp.Internals.Os
 	internal static class PackageResolver
 	{
 		private const int RestoreTimeoutMs = 180_000;
+		internal static bool Elevated { get; set; } = IsElevatedProcess();
 		internal static int RestoreCount;
 		internal static int ResolveCount;
+
+		private static bool IsElevatedProcess()
+		{
+#if WINDOWS
+			return CompileDaemonSecurity.IsAboveMedium;
+#else
+			return !IsSafeOrMissing(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) || !IsSafeOrMissing(CacheFolder.Root);
+
+			static bool IsSafeOrMissing(string folder)
+			{
+				if (string.IsNullOrEmpty(folder)) return false;
+				folder = Path.GetFullPath(folder);
+				while (!Directory.Exists(folder) && Path.GetDirectoryName(folder) is { } parent) folder = parent;
+				return CompileDaemonSecurity.IsSafeFolder(folder);
+			}
+#endif
+		}
+
+		internal static string ElevationRefusal(string label, bool elevated) => !elevated ? null :
+#if WINDOWS
+			$"{label}: an elevated process restores no package and loads none from the package cache, which other processes of this user can change. {ElevatedRoute}";
+#else
+			$"{label}: this process restores no package and loads none from the package cache, because another user can change its home or cache folder, as under sudo -E. {ElevatedRoute}";
+#endif
+
+		internal const string ElevatedRoute =
+#if WINDOWS
+			"Compile the script with --compile and run the .cks, with its packages deployed beside it, from a folder only administrators can write, or run the script without elevation.";
+#else
+			"Compile the script with --compile and run the .cks, with its packages deployed beside it, from a folder no other user can write, or run the script with its own user's home folder, as sudo -H does.";
+#endif
 
 		internal static void ResetCounters()
 		{
@@ -32,6 +64,11 @@ namespace Keysharp.Internals.Os
 		{
 			failure = null;
 			resolved = null;
+			if (ElevationRefusal(label, Elevated) is { } refusal)
+			{
+				failure = refusal;
+				return false;
+			}
 			_ = Interlocked.Increment(ref ResolveCount);
 			settingsDirectory ??= Keysharp.Builtins.Accessors.A_ScriptDir as string ?? Environment.CurrentDirectory;
 			settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -204,17 +241,7 @@ namespace Keysharp.Internals.Os
 			return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{tfm}\n{rid}\n{settingsDirectory}\n{identity}")).AsSpan(0, 8));
 		}
 
-		private static string CacheRoot()
-		{
-#if WINDOWS
-			var root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-#else
-			var root = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
-			if (string.IsNullOrEmpty(root))
-				root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
-#endif
-			return Path.Combine(root, "Keysharp", "packages");
-		}
+		internal static string CacheRoot() => Path.Combine(CacheFolder.Root, "packages");
 
 		internal static string TargetFramework => tfm;
 		internal static string RuntimeId => rid;

@@ -37,7 +37,7 @@ namespace Keysharp.Internals.Scripting
 			// Avoid serializer contract initialization for these fixed descriptor keys.
 			internal static Descriptor Read(string path)
 			{
-				using var document = JsonDocument.Parse(File.ReadAllText(path));
+				using var document = JsonDocument.Parse(DeploymentPaths.ReadAllText(path));
 				var root = document.RootElement;
 
 				if (root.ValueKind != JsonValueKind.Object)
@@ -187,9 +187,6 @@ namespace Keysharp.Internals.Scripting
 
 			try
 			{
-				var embeddedAssembly = Script.TheScript?.ProgramType?.Assembly ?? Assembly.GetEntryAssembly();
-				if (!CompiledScriptingComponentManifest.TryPrepare(embeddedAssembly, capability, out failure))
-					return false;
 
 				var descriptorPaths = FindDescriptors(capability).ToArray();
 				if (descriptorPaths.Length == 0)
@@ -234,7 +231,7 @@ namespace Keysharp.Internals.Scripting
 
 			var assemblyPath = SafePath(root, descriptor.Assembly);
 			var loadContext = new ComponentLoadContext(assemblyPath);
-			var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
+			var assembly = DeploymentPaths.LoadAssembly(loadContext, assemblyPath);
 			var type = assembly.GetType(descriptor.Type, throwOnError: true);
 			var component = Activator.CreateInstance(type) as IScriptingComponent
 				?? throw new InvalidCastException($"{descriptor.Type} does not implement {nameof(IScriptingComponent)}");
@@ -275,7 +272,7 @@ namespace Keysharp.Internals.Scripting
 			foreach (var root in SearchRoots())
 			{
 				var descriptor = Path.Combine(root, relative);
-				if (File.Exists(descriptor))
+				if (DeploymentPaths.Exists(descriptor))
 					yield return Path.GetFullPath(descriptor);
 			}
 		}
@@ -352,7 +349,7 @@ namespace Keysharp.Internals.Scripting
 		{
 			var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
 			var full = Path.GetFullPath(Path.Combine(root, relative));
-			if (!full.StartsWith(fullRoot, PathComparison) || !File.Exists(full))
+			if (!full.StartsWith(fullRoot, PathComparison) || !DeploymentPaths.Exists(full))
 				throw new InvalidDataException($"Scripting component payload path '{relative}' is missing or escapes its directory.");
 			return full;
 		}
@@ -364,7 +361,7 @@ namespace Keysharp.Internals.Scripting
 
 		private sealed class ComponentLoadContext(string mainAssemblyPath) : AssemblyLoadContext(isCollectible: false)
 		{
-			private readonly AssemblyDependencyResolver resolver = new(mainAssemblyPath);
+			private readonly AssemblyDependencyResolver resolver = DeploymentPaths.IsCarried(mainAssemblyPath) ? null : new(mainAssemblyPath);
 
 			protected override Assembly Load(AssemblyName assemblyName)
 			{
@@ -374,15 +371,16 @@ namespace Keysharp.Internals.Scripting
 						&& AssemblyName.ReferenceMatchesDefinition(contractAssembly.GetName(), assemblyName))
 					return contractAssembly;
 
-				if (resolver.ResolveAssemblyToPath(assemblyName) is { } path)
-					return LoadFromAssemblyPath(path);
+				if (resolver?.ResolveAssemblyToPath(assemblyName) is { } path)
+					return DeploymentPaths.LoadAssembly(this, path);
 
 				var beside = Path.Combine(Path.GetDirectoryName(mainAssemblyPath), assemblyName.Name + ".dll");
-				return File.Exists(beside) ? LoadFromAssemblyPath(beside) : null;
+				return DeploymentPaths.Exists(beside) ? DeploymentPaths.LoadAssembly(this, beside) : null;
 			}
 
 			protected override nint LoadUnmanagedDll(string unmanagedDllName) =>
-				resolver.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
+				DeploymentPaths.CarriesFiles ? DeploymentPaths.ResolveCarriedNative(unmanagedDllName)
+				: resolver?.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
 		}
 
 #if WINDOWS

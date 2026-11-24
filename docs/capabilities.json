@@ -435,7 +435,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Windows verified.",
+                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Executables carry managed assets without extraction and use a checked private cache for native libraries. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {
@@ -1972,7 +1972,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "True if the program is running as a compiled executable, else false if it\u0027s running as a script passed to Keysharp.exe."
+                     "notes":  "True for a compiled executable, including one renamed to Keysharp. False for source and .cks scripts run by a launcher and source run through a compiled program's --script switch.",
+                     "tested-by":  "ScriptingComponentTests.RenamedExecutablePaths"
                  },
                  {
                      "category":  "Environment/System",
@@ -2066,7 +2067,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets the path to Keysharp.Core."
+                     "notes":  "Gets the path to Keysharp.Core. In a single-file executable this names its virtual location beside the executable; Keysharp icon functions read the bundled assembly, while file functions find no file there.",
+                     "tested-by":  "ScriptingComponentTests.cs"
                  },
                  {
                      "category":  "Keysharp Module (Ks)",

@@ -19,6 +19,8 @@ namespace Keysharp.Internals.Os
 		// behind a network operation.
 		/// <summary>Assembly name/culture -> path, for the whole resolved closure. Dependencies are resolvable, not surfaced.</summary>
 		private static readonly ConcurrentDictionary<string, string> managedByName = new(StringComparer.OrdinalIgnoreCase);
+		internal static string[] ManagedPaths => managedByName.Values
+			.Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
 
 		/// <summary>Native library name (several spellings per file — see <see cref="AddNativeAliases"/>) -> path.</summary>
 		private static readonly ConcurrentDictionary<string, string> nativeByName = new(StringComparer.OrdinalIgnoreCase);
@@ -77,7 +79,7 @@ namespace Keysharp.Internals.Os
 		/// that runs it and drifting into a <c>MissingMethodException</c> at JIT time.</para>
 		/// </summary>
 		/// <param name="scriptAssembly">The generated script's own assembly, which is where the manifest lives.</param>
-		internal static void Load(Assembly scriptAssembly)
+		internal static bool Load(Assembly scriptAssembly, ErrorMode failureMode = ErrorMode.ExitApp)
 		{
 			lock (sync)
 			{
@@ -93,14 +95,14 @@ namespace Keysharp.Internals.Os
 				if (manifest == null)
 				{
 					_ = Errors.ErrorOccurred($"{label}: this script declares packages but carries no package manifest "
-											 + "(this is a Keysharp bug, not a script error)", null, ErrorMode.ExitApp);
-					return;
+											 + "(this is a Keysharp bug, not a script error)", null, failureMode);
+					return false;
 				}
 
 				if (!manifest.TryLocate(scriptAssembly, out var resolved, out var missing))
 				{
-					_ = Errors.ErrorOccurred($"{label}: {missing}", null, ErrorMode.ExitApp);
-					return;
+					_ = Errors.ErrorOccurred($"{label}: {missing}", null, failureMode);
+					return false;
 				}
 
 				// Only the packages the SCRIPT named. The transitive closure is deliberately excluded from both:
@@ -110,7 +112,7 @@ namespace Keysharp.Internals.Os
 				// load every dependency eagerly and turn a platform-irrelevant dependency into a fatal startup error.
 				var direct = manifest.Direct;
 				requested.AddRange(direct);
-				Apply(resolved, direct);
+				return Apply(resolved, direct, failureMode);
 			}
 		}
 
@@ -140,14 +142,6 @@ namespace Keysharp.Internals.Os
 				var key = PackageKey(providerName, id);
 				if (applied.GetValueOrDefault(key) && string.IsNullOrWhiteSpace(version))
 					return GetAppliedAssemblies(key, id, optional, out error);
-
-				var scriptAssembly = Script.TheScript?.ProgramType?.Assembly ?? Assembly.GetEntryAssembly();
-
-				if (!CompiledPackageProviderManifest.TryPrepare(scriptAssembly, providerName, out var prepareFailure))
-				{
-					error = $"{label}: {prepareFailure}";
-					return null;
-				}
 
 				if (!PackageProviderRegistry.TryGet(providerName, out var provider, out var providerFailure))
 				{
@@ -288,10 +282,12 @@ namespace Keysharp.Internals.Os
 		/// Re-resolving after a later <c>Clr.LoadPackage</c> replays the same closure, so packages already applied are
 		/// skipped: reloading is idempotent but re-reading every dependency's metadata is not free.
 		/// </summary>
-		private static void Apply(List<PackageResolver.ResolvedPackage> resolved, List<PackageResolver.PackageRef> wanted)
+		private static bool Apply(List<PackageResolver.ResolvedPackage> resolved, List<PackageResolver.PackageRef> wanted,
+			ErrorMode failureMode = ErrorMode.ExitApp)
 		{
 			InstallHooks();
 
+			foreach (var path in resolved.SelectMany(package => package.Native)) AddNativeAliases(path);
 			foreach (var pkg in resolved)
 			{
 				var packageKey = PackageKey(pkg.Provider, pkg.Id);
@@ -305,9 +301,6 @@ namespace Keysharp.Internals.Os
 
 				foreach (var path in pkg.Managed.Concat(pkg.Resources))
 					managedByName[pkg.ManagedKeys.GetValueOrDefault(path) ?? ManagedKeyFor(path)] = path;
-
-				foreach (var path in pkg.Native)
-					AddNativeAliases(path);
 
 				// What this package itself contributed, so Clr.LoadPackage can hand back exactly those assemblies
 				// rather than the whole closure.
@@ -324,7 +317,7 @@ namespace Keysharp.Internals.Os
 
 					try
 					{
-						loaded.Add(AssemblyLoadContext.Default.LoadFromAssemblyPath(path));
+						loaded.Add(LoadPackageAssembly(AssemblyLoadContext.Default, path));
 					}
 					catch (Exception e)
 					{
@@ -336,7 +329,8 @@ namespace Keysharp.Internals.Os
 							continue;
 
 						_ = Errors.ErrorOccurred($"{label}: failed to load \"{path}\" from package {pkg.Id} {pkg.Version}: {e.Message}",
-												 null, ErrorMode.ExitApp);
+												 null, failureMode);
+						return false;
 					}
 				}
 
@@ -346,6 +340,7 @@ namespace Keysharp.Internals.Os
 				applied[packageKey] = direct;
 				if (direct) loadedByPackage[packageKey] = loaded.ToArray();
 			}
+			return true;
 		}
 
 		private static string PackageKey(string provider, string id) => provider + "\0" + id;
@@ -355,7 +350,7 @@ namespace Keysharp.Internals.Os
 		/// DllImport("libfoo.so.1") both have to find their file, and on Unix the "lib" prefix is conventionally
 		/// dropped in source.
 		/// </summary>
-		private static void AddNativeAliases(string path)
+		internal static void AddNativeAliases(string path)
 		{
 			foreach (var alias in NativeAliasesFor(path))
 				nativeByName[alias] = path;
@@ -395,6 +390,19 @@ namespace Keysharp.Internals.Os
 		private static string ManagedKey(AssemblyName name) =>
 			(name.Name ?? "") + "\0" + (name.CultureName ?? "");
 
+		internal static nint ResolveNative(string name) =>
+			!nativeByName.TryGetValue(name ?? "", out var path) ? 0
+			: DeploymentPaths.IsCarried(path) ? DeploymentPaths.LoadNative(path)
+			: File.Exists(path) ? DeploymentPaths.LoadNativeFile(path)
+			: throw new DllNotFoundException($"{path}, the native library {name} of a package, was not found.");
+
+		internal static Assembly LoadPackageAssembly(AssemblyLoadContext context, string path)
+		{
+			var assembly = DeploymentPaths.LoadAssembly(context, path);
+			if (PackageResolver.Elevated || DeploymentPaths.CarriesFiles)
+				DeploymentPaths.UseNativeResolver(assembly, name => nativeByName.ContainsKey(name), (name, _, _) => ResolveNative(name));
+			return assembly;
+		}
 		private static void InstallHooks()
 		{
 			if (hooksInstalled)
@@ -403,14 +411,10 @@ namespace Keysharp.Internals.Os
 			hooksInstalled = true;
 
 			AssemblyLoadContext.Default.Resolving += (ctx, name) =>
-				managedByName.TryGetValue(ManagedKey(name), out var path) && File.Exists(path)
-				? ctx.LoadFromAssemblyPath(path)
+				managedByName.TryGetValue(ManagedKey(name), out var path) && DeploymentPaths.Exists(path)
+				? LoadPackageAssembly(ctx, path)
 				: null;
-			AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) =>
-				// The Windows module loader rejects '/' separators; route through the same chokepoint DllCall uses.
-				nativeByName.TryGetValue(name ?? "", out var path) && File.Exists(path)
-				? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
-				: 0;
+			AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) => ResolveNative(name);
 		}
 
 	}

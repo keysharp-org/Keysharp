@@ -260,7 +260,7 @@ namespace Keysharp.Builtins
 				var command = Runner.Parse(newArgs);
 
 				if (command.RequiresLauncher)
-					throw new Exception("This option is only available from the Keysharp launcher, not from a compiled script: --compile exe/exe-min, --daemon, --install, --uninstall.");
+					throw new Exception("This option is only available from the Keysharp launcher, not from a compiled script: --compile:exe, --daemon, --kpm, --install, --uninstall, --close-instances.");
 
 				Environment.ExitCode = Runner.Execute(command);
 				throw new Flow.UserRequestedExitException();

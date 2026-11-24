@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using static Keysharp.Internals.Os.EmbeddedExtraction;
+using static Keysharp.Internals.Os.DeploymentPaths;
 
 namespace Keysharp.Internals.Os
 {
@@ -8,7 +8,7 @@ namespace Keysharp.Internals.Os
 	internal sealed class PackageManifest
 	{
 		internal const string ResourceName = "Keysharp.Packages.json";
-		internal const string AssetResourcePrefix = "Keysharp.Package/";
+		internal const string DeployedRoot = ".keysharp/packages";
 
 		[JsonPropertyName("packages")] public List<Entry> Packages { get; set; } = [];
 
@@ -17,7 +17,7 @@ namespace Keysharp.Internals.Os
 			/// <summary>The build machine's exact resolved asset, retained as the source-script fallback.</summary>
 			[JsonPropertyName("source")] public string Source { get; set; }
 
-			/// <summary>A package/version-scoped path used both beside full artifacts and inside minimal ones.</summary>
+			/// <summary>A package/version-scoped path used beside compiled artifacts or inside executables.</summary>
 			[JsonPropertyName("deployed")] public string Deployed { get; set; }
 			[JsonPropertyName("assembly")] public string AssemblyName { get; set; }
 			[JsonPropertyName("culture")] public string Culture { get; set; }
@@ -112,9 +112,6 @@ namespace Keysharp.Internals.Os
 			return $"{(readable.Length == 0 ? "package" : readable)}-{hash}";
 		}
 
-		internal static string AssetResourceName(Asset asset) =>
-			AssetResourcePrefix + asset.Deployed.Replace('\\', '/');
-
 		internal static PackageManifest Read(string json)
 		{
 			try { return JsonSerializer.Deserialize<PackageManifest>(json); }
@@ -167,7 +164,7 @@ namespace Keysharp.Internals.Os
 			return null;
 		}
 
-		/// <summary>Locates deployed/embedded assets first and build-cache assets only as a development fallback.</summary>
+		/// <summary>Locates deployed or carried assets first and build-cache assets only as a development fallback.</summary>
 		internal bool TryLocate(Assembly scriptAssembly, out List<PackageResolver.ResolvedPackage> resolved, out string missing)
 		{
 			resolved = [];
@@ -178,16 +175,15 @@ namespace Keysharp.Internals.Os
 				Keysharp.Builtins.Accessors.A_ScriptDir as string,
 				Path.GetDirectoryName(Environment.ProcessPath ?? Assembly.GetEntryAssembly()?.Location ?? "")
 			}.Where(p => !string.IsNullOrEmpty(p)).Distinct(PathComparer).ToArray();
-			var extractedRoots = new HashSet<string>(PathComparer);
 
 			try
 			{
 				foreach (var entry in Packages)
 				{
 					var package = new PackageResolver.ResolvedPackage { Provider = entry.Provider, Id = entry.Id, Version = entry.Resolved };
-					var ok = LocateAll(scriptAssembly, besides, entry.Managed, package.Managed, extractedRoots, package.ManagedKeys)
-							 && LocateAll(scriptAssembly, besides, entry.Resources, package.Resources, extractedRoots, package.ManagedKeys)
-							 && LocateAll(scriptAssembly, besides, entry.Native, package.Native, extractedRoots);
+					var ok = LocateAll(scriptAssembly, besides, entry.Managed, package.Managed, package.ManagedKeys)
+							 && LocateAll(scriptAssembly, besides, entry.Resources, package.Resources, package.ManagedKeys)
+							 && LocateAll(scriptAssembly, besides, entry.Native, package.Native);
 
 					if (ok)
 					{
@@ -204,20 +200,20 @@ namespace Keysharp.Internals.Os
 
 				return true;
 			}
-			finally
+			catch (Exception error)
 			{
-				foreach (var root in extractedRoots) ExtractionCache.TouchAndPrune(Path.GetDirectoryName(root), root);
+				missing = error.Message;
+				return false;
 			}
 		}
 
 		private static bool LocateAll(Assembly scriptAssembly, string[] besides, IEnumerable<Asset> assets, List<string> into,
-			HashSet<string> extractedRoots, Dictionary<string, string> managedKeys = null)
+			Dictionary<string, string> managedKeys = null)
 		{
 			foreach (var asset in assets)
 			{
-				if (TryExtract(scriptAssembly, asset, extractedRoots, out var path)
-						|| TryFindDeployed(besides, asset, out path)
-						|| File.Exists(asset.Source) && Set(asset.Source, out path))
+				if (TryFindDeployed(besides, asset, out var path)
+						|| !PackageResolver.Elevated && File.Exists(asset.Source) && Set(asset.Source, out path))
 				{
 					into.Add(path);
 					if (managedKeys != null && asset.AssemblyName != null)
@@ -238,7 +234,7 @@ namespace Keysharp.Internals.Os
 				{
 					var candidate = SafePath(root, asset.Deployed);
 
-					if (File.Exists(candidate))
+					if (DeploymentPaths.Exists(candidate))
 						return Set(candidate, out path);
 				}
 				catch { }
@@ -246,42 +242,6 @@ namespace Keysharp.Internals.Os
 
 			path = null;
 			return false;
-		}
-
-		private static bool TryExtract(Assembly assembly, Asset asset, HashSet<string> extractedRoots, out string path)
-		{
-			path = null;
-
-			if (assembly == null)
-				return false;
-
-			try
-			{
-				using var source = assembly.GetManifestResourceStream(AssetResourceName(asset));
-
-				if (source == null)
-					return false;
-
-				// Per-user, NOT Path.GetTempPath(): the fast path below trusts whatever already sits at the target,
-				// and /tmp is world-writable -- any local user could pre-create this path (the MVID is readable from
-				// the artifact) and have their DLL loaded instead of the embedded one. A profile-less account gets no
-				// extraction rather than a shared directory; the deployed/source lookups after this still apply.
-				var userRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-
-				if (string.IsNullOrEmpty(userRoot))
-					return false;
-
-				var cacheRoot = Path.Combine(userRoot, "Keysharp", "embedded-packages");
-				var root = Path.Combine(cacheRoot, assembly.ManifestModule.ModuleVersionId.ToString("N"));
-				path = EmbeddedExtraction.Extract(source, root, asset.Deployed);
-				extractedRoots.Add(root);
-				return true;
-			}
-			catch
-			{
-				path = null;
-				return false;
-			}
 		}
 
 		private static bool Set(string value, out string result)
