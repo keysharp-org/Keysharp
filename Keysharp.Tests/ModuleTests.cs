@@ -343,11 +343,13 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Hotstring C0
 				#Import "RootFirst"
-				Hotstring(":C:ksimportnested", , "Off")
+				#Startup SetTimer((*) => ExitApp(1), -10000)
+				Hotstring(":C0:ksimportnested", , "Off")
 				Hotstring(":C0:ksimporttail", , "Off")
-				Hotstring(":C:ksimportroot", , "Off")
+				Hotstring(":C0:ksimportroot", , "Off")
 				FileAppend "pass", "*"
 				ExitApp()
 				#Module Later

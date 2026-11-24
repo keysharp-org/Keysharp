@@ -10,7 +10,7 @@ public class DescriptorTests
 	public void ReadContract(bool component)
 	{
 		var json = component
-			? """{"schemaVersion":1,"contractVersion":1,"id":"compiler","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","capabilities":["Compilation"],"files":["unit.dll","data.txt"]}"""
+			? """{"schemaVersion":1,"contractVersion":1,"build":"1.2.3+fixture","id":"compiler","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","capabilities":["Compilation"],"files":["unit.dll","data.txt"]}"""
 			: """{"name":"nuget","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","files":["unit.dll","data.txt"]}""";
 		var path = Path.GetTempFileName();
 		object Read() => component
@@ -25,12 +25,18 @@ public class DescriptorTests
 			var actual = JsonSerializer.SerializeToNode(Read(),
 				new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
 			Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(json), actual), actual.ToJsonString());
+			if (component)
+			{
+				File.WriteAllText(path, json.Replace("\"build\":\"1.2.3+fixture\",", ""));
+				Assert.That(ScriptingComponentRegistry.Descriptor.Read(path).Build, Is.Null);
+			}
 
 			foreach (var invalid in new[]
 			{
 				"[]", "null", """{"version":false}""", """{"version":false,"version":"1"}""",
 				"""{"files":{}}""", """{"files":[1]}""",
-				component ? """{"schemaVersion":"1"}""" : """{"assembly":1}"""
+				component ? """{"schemaVersion":"1"}""" : """{"assembly":1}""",
+				component ? """{"build":false}""" : """{"name":1}"""
 			})
 			{
 				File.WriteAllText(path, invalid);

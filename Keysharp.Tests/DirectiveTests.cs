@@ -1506,7 +1506,7 @@ public class DirectiveTests : TestRunner
 		{
 			var script = Path.Combine(dir, "csart.ks");
 			File.WriteAllText(script,
-							  "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n"
+							  "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n"
 							  + "#CSharp\npublic static object Marker() => \"mod\";\n#EndCSharp\n"
 							  + "class C {\n#CSharp\n"
 							  + "[Keysharp.Runtime.Static] public static object Tag(object @this) => \"cls\";\n"
@@ -1514,14 +1514,11 @@ public class DirectiveTests : TestRunner
 							  + "#EndCSharp\n}\n"
 							  + "caught := \"\"\ntry\n\tC.Boom()\ncatch\n\tcaught := \"caught\"\n"
 							  + "FileAppend(Marker() \"-\" C.Tag() \"-\" caught, \"*\")\nExitApp()\n");
-			var (compileExit, _, compileErr) = Run(launcher, $"--errorstdout --compile exe \"{script}\"");
+			var (compileExit, _, compileErr) = Run(launcher, $"--errorstdout --compile:exe \"{script}\"");
 			Assert.That(compileExit, Is.Zero, "compile failed: " + compileErr);
 			var exe = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
 			Assert.IsTrue(File.Exists(exe), $"compile produced no exe at {exe}");
-#if LINUX
-			Assert.IsTrue(File.Exists(Path.Combine(dir, "Eto.Gtk.dll")), "the executable must carry its GUI backend");
-			Assert.IsTrue(File.Exists(Path.Combine(dir, "GtkSharp.dll")), "the backend's runtime dependencies must be deployed");
-#endif
+			Assert.That(Directory.GetFileSystemEntries(dir), Is.EquivalentTo(new[] { script, exe }), "the compiled executable must carry its dependencies inside one file");
 			Assert.That(Directory.Exists(Path.Combine(dir, "components", "scripting")), Is.False, "this script needs no parser or compiler");
 			var (runExit, stdout, stderr) = Run(exe, "");
 			Assert.That(runExit, Is.Zero, stderr);

@@ -1,7 +1,9 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #import Ks { Timer, A_Timers, A_RealThread, RealThread, Await }
+#Requires AutoHotkey v2.0
 #Include <assert>
 
 Thread "Interrupt", 0
@@ -152,15 +154,15 @@ StartWorkerTimer() {
 }
 
 CheckElapsedMissing(_description) {
-	#Requires AutoHotkey v2.0
 	AssertEq(_description.Elapsed, "", A_LineNumber)
 	CheckElapsedMissing21(_description)
 }
 
+#Requires AutoHotkey v2.1-alpha
 CheckElapsedMissing21(_description) {
-	#Requires AutoHotkey v2.1-alpha
 	AssertEq(_description.Elapsed ?? "missing", "missing", A_LineNumber)
 }
+#Requires AutoHotkey v2.0
 
 CheckTimerOrder() {
 	Critical

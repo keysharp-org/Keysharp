@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Requires AutoHotkey v2.0
@@ -19,15 +20,15 @@ Modes() {
     return RTrim(Values)
 }
 
+#Requires AutoHotkey v2.1-alpha
 CurrentIsUnset() {
-    #Requires AutoHotkey v2.1-alpha
     return !IsSet(CoordWindow.Current?)
 }
 
 HwndIsUnset(Scope) {
-    #Requires AutoHotkey v2.1-alpha
     return !IsSet(Scope.Hwnd?)
 }
+#Requires AutoHotkey v2.0
 
 ContinueError(Thrown, Mode) {
     global Continued
