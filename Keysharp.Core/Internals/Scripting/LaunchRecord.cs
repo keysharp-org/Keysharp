@@ -15,9 +15,11 @@ internal static class LaunchRecord
 {
 	private const int Version = 1;
 
-	// Cheap inputs are checked first, so a changed file fails before the larger ones are hashed.
-	private static readonly CompileInputs.Kind[] checkOrder = [CompileInputs.Kind.Variable, CompileInputs.Kind.Folder, CompileInputs.Kind.File,
-		CompileInputs.Kind.Listing, CompileInputs.Kind.Assembly, CompileInputs.Kind.Content, CompileInputs.Kind.Metadata];
+	// The lookups are checked in this order on the launching thread while the hashed inputs, files' bytes, the build's MVIDs
+	// and the references' metadata, are checked in parallel beside them.
+	private static readonly CompileInputs.Kind[] lookups = [CompileInputs.Kind.Variable, CompileInputs.Kind.Folder, CompileInputs.Kind.File,
+		CompileInputs.Kind.Listing];
+	private static readonly CompileInputs.Kind[] hashed = [CompileInputs.Kind.Metadata, CompileInputs.Kind.Assembly, CompileInputs.Kind.Content];
 
 	/// <summary>A program a launch record describes, its images taken from the store and checked.</summary>
 	internal sealed record Hit(string Key, CompiledUnitGraph Graph, int SealedInstances, string Warnings,
@@ -111,55 +113,91 @@ internal static class LaunchRecord
 			var inputs = new (CompileInputs.Kind Kind, string Name, string Value)[Count(reader)];
 			for (var i = 0; i < inputs.Length; i++)
 				inputs[i] = ((CompileInputs.Kind)reader.ReadByte(), reader.ReadString(), Text(reader));
-			if (inputs.Any(input => Array.IndexOf(checkOrder, input.Kind) < 0)) return null;
-			foreach (var kind in checkOrder)
+			if (inputs.Any(input => Array.IndexOf(lookups, input.Kind) < 0 && Array.IndexOf(hashed, input.Kind) < 0)) return null;
+			// Set once the launch no longer waits for the hashes, which then end early.
+			var abandoned = new StrongBox<bool>();
+			var hashing = CheckHashed(inputs, abandoned);
+			try
 			{
 				var phase = LaunchDiagnostics.Start();
-				foreach (var input in inputs)
-					if (input.Kind == kind && !CompileInputs.Holds(input.Kind, input.Name, input.Value))
-						return null;
-				if (phase != 0) LaunchDiagnostics.End("launch-record-" + kind.ToString().ToLowerInvariant(), phase);
-			}
-			var images = LaunchDiagnostics.Start();
-			var stored = new HashSet<string>(StringComparer.Ordinal);
-			for (var count = Count(reader); count > 0; count--) _ = stored.Add(reader.ReadString());
-			var graph = CompiledUnitFormat.Decode(stream, skipInterfaces: true);
-			if (stream.Position != stream.Length) return null;
-			// The code is in the entries the record names, which the store gives only where they are usable at this level.
-			var units = new CompiledUnit[graph.Units.Length];
-			var untouched = new List<string>();
-			for (var i = 0; i < units.Length; i++)
-			{
-				var unit = graph.Units[i];
-				if (!stored.Contains(unit.Descriptor.CodeId))
-					units[i] = unit;
-				else if (unit.InMergedImage)
+				foreach (var kind in lookups)
+					foreach (var input in inputs)
+						if (input.Kind == kind && !CompileInputs.Holds(input.Kind, input.Name, input.Value))
+							return null;
+				LaunchDiagnostics.End("launch-record-lookups", phase);
+				phase = LaunchDiagnostics.Start();
+				var stored = new HashSet<string>(StringComparer.Ordinal);
+				for (var count = Count(reader); count > 0; count--) _ = stored.Add(reader.ReadString());
+				var graph = CompiledUnitFormat.Decode(stream, skipInterfaces: true);
+				if (stream.Position != stream.Length) return null;
+				// The code is in the entries the record names, which the store gives only where they are usable at this level.
+				var units = new CompiledUnit[graph.Units.Length];
+				var untouched = new List<string>();
+				for (var i = 0; i < units.Length; i++)
 				{
-					units[i] = unit;
-					untouched.Add(unit.Descriptor.Key);
+					var unit = graph.Units[i];
+					if (!stored.Contains(unit.Descriptor.CodeId))
+						units[i] = unit;
+					else if (unit.InMergedImage)
+					{
+						units[i] = unit;
+						untouched.Add(unit.Descriptor.Key);
+					}
+					else if (CompiledStore.ReadUnitImage(unit.Descriptor.Key) is { } image)
+						units[i] = unit with { CodeImage = image };
+					else
+						return null;
 				}
-				else if (CompiledStore.ReadUnitImage(unit.Descriptor.Key) is { } image)
-					units[i] = unit with { CodeImage = image };
-				else
-					return null;
+				var merged = new MergedImage[graph.Merged.Length];
+				for (var i = 0; i < merged.Length; i++)
+					if (CompiledStore.Read(graph.Merged[i].CodeId) is { } image)
+						merged[i] = graph.Merged[i] with { CodeImage = image };
+					else
+						return null;
+				graph = CompiledUnitFormat.Validate(graph with { Units = units, Merged = merged });
+				LaunchDiagnostics.End("launch-record-images", phase);
+				// Nothing of the program is loaded before every hashed input has held.
+				phase = LaunchDiagnostics.Start();
+				var holds = hashing.GetAwaiter().GetResult();
+				LaunchDiagnostics.End("launch-record-join", phase);
+				if (!holds) return null;
+				// A unit loaded from a merged image is not read, but a later edit merges it again: it stays as recent as its image.
+				CompiledStore.Touch(untouched);
+				return new Hit(key, graph, sealedInstances, warnings, inputs);
 			}
-			var merged = new MergedImage[graph.Merged.Length];
-			for (var i = 0; i < merged.Length; i++)
-				if (CompiledStore.Read(graph.Merged[i].CodeId) is { } image)
-					merged[i] = graph.Merged[i] with { CodeImage = image };
-				else
-					return null;
-			graph = CompiledUnitFormat.Validate(graph with { Units = units, Merged = merged });
-			LaunchDiagnostics.End("launch-record-images", images);
-			// A unit loaded from a merged image is not read, but a later edit merges it again: it stays as recent as its image.
-			CompiledStore.Touch(untouched);
-			return new Hit(key, graph, sealedInstances, warnings, inputs);
+			finally
+			{
+				Volatile.Write(ref abandoned.Value, true);
+			}
 		}
 		catch (Exception e) when (e is EndOfStreamException or IOException or InvalidDataException or ArgumentException or OverflowException
-			or FormatException or KeyNotFoundException)
+			or FormatException or KeyNotFoundException or AggregateException)
 		{
 			return null;
 		}
+	}
+
+	// Checks the hashed inputs in parallel, the references' metadata first, and stops at the first that no longer holds or
+	// once the launch has stopped waiting.
+	private static Task<bool> CheckHashed((CompileInputs.Kind Kind, string Name, string Value)[] inputs, StrongBox<bool> abandoned)
+	{
+		var work = inputs.Where(input => Array.IndexOf(hashed, input.Kind) >= 0).OrderBy(input => Array.IndexOf(hashed, input.Kind)).ToArray();
+		if (work.Length == 0) return Task.FromResult(true);
+		return Task.Run(() =>
+		{
+			var phase = LaunchDiagnostics.Start();
+			var holds = true;
+			_ = Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(work, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), (input, state) =>
+			{
+				if (Volatile.Read(ref abandoned.Value) || !CompileInputs.Holds(input.Kind, input.Name, input.Value))
+				{
+					holds = false;
+					state.Stop();
+				}
+			});
+			LaunchDiagnostics.End("launch-record-hashes", phase);
+			return holds;
+		});
 	}
 
 	private static int Count(BinaryReader reader) => reader.ReadInt32() is var count and >= 0 ? count : throw new InvalidDataException("A negative count.");

@@ -212,8 +212,7 @@ internal sealed class CompileInputs : IDisposable
 			switch (kind)
 			{
 				case Kind.Content:
-					using (var file = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.SequentialScan))
-						return Convert.ToHexString(SHA256.HashData(file)) == value;
+					return Hash(System.IO.File.ReadAllBytes(name)) == value;
 				case Kind.File:
 					return (System.IO.File.Exists(name) ? "1" : "0") == value;
 				case Kind.Folder:
