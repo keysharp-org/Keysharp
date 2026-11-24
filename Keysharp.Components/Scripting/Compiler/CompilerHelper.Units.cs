@@ -449,7 +449,7 @@ public partial class CompilerHelper
 			var files = unit.Groups.Select(group => inputs.GetValueOrDefault(plan.Groups[group].Root)?.Code).ToArray();
 			if (files.Any(file => file == null)) continue;
 			var entry = new UnitEntry(unit.Image, files, unit.Inline.Length == 0 ? [] : unit.Descriptor.Modules, unit.InlineWarnings);
-			CompiledStore.Write(unit.Key, entry.Encode(), persist: unit.Groups.All(group => plan.Groups[group].Path != null));
+			CompiledStore.Write(unit.Key, entry.Encode(), persist: unit.Groups.All(group => IsFile(plan.Groups[group].Path)));
 		}
 		CompiledStore.TrimIfDue();
 	}

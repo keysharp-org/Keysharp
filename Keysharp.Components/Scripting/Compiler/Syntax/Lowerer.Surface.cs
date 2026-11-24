@@ -97,7 +97,6 @@ namespace Keysharp.Compilation.Syntax
 			/// part <see cref="Build"/> read, built once, with each script or inline C# class's root and inherited operators taken
 			/// from the bases resolved since, which are all of <see cref="Build"/> they can change.
 			/// </summary>
-			// A class compiled into a .cks is compiled against as it is in its image, which the image's hash stands for.
 			public UnitSurface Complete()
 			{
 				var surface = Build();
@@ -123,6 +122,7 @@ namespace Keysharp.Compilation.Syntax
 				{
 					Own = [.. surface.Own.Select(module => module with { Bindings = [.. module.Bindings.Select(binding => binding with { Target = Target(binding.Target) })] })],
 					Tables = [.. surface.Tables.Select(table => table with { Names = [.. table.Names.Select(name => name with { Target = Target(name.Target) })] })],
+					// A class compiled into a .cks is compiled against as it is in its image, which the image's hash stands for.
 					CompiledBases = [.. program.CompiledBases(own).Select(instance => instance.ImageHash)],
 					References = hasInline ? program._referenceKey ??= CompilerHelper.ReferenceKey(program.InlineReferences()) : null,
 				};

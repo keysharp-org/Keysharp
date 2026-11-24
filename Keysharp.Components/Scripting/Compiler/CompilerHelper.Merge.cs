@@ -29,6 +29,7 @@ public partial class CompilerHelper
 			return (reader.GetHeapSize(HeapIndex.UserString), [.. limitedTables.Select(reader.GetTableRowCount)]);
 		}
 		var merged = new List<MergedImage>();
+		var merges = new List<(string CodeId, byte[] Image, bool Persist)>();
 		foreach (var assembly in Lowerer.MergedAssemblies(plan.Merging, Sizes))
 		{
 			int[] instances = [.. assembly.Select(position => sealedCount + position)];
@@ -70,7 +71,7 @@ public partial class CompilerHelper
 					throw new UnitMergeException($"Merging the code of {string.Join(", ", instances.Select(instance => Path.GetFileName(InstanceFile(graph, instance))))} failed: {e.Message}");
 				}
 				// Code of source without a file is kept in memory only, as a unit of it is.
-				CompiledStore.Write(codeId, image, persist: assembly.All(position => plan.Units[position].All(group => plan.Groups[group].Path != null)));
+				merges.Add((codeId, image, assembly.All(position => plan.Units[position].All(group => IsFile(plan.Groups[group].Path)))));
 			}
 			merged.Add(new MergedImage { CodeId = codeId, CodeImage = image, Instances = instances, Dependencies = [.. dependencies] });
 			reports.Add(new MergedImageReport
@@ -79,6 +80,9 @@ public partial class CompilerHelper
 				MergeMilliseconds = kept ? 0 : Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
 			});
 		}
+		// Kept once every merge of the compile has succeeded: a failed compile keeps nothing (D16).
+		foreach (var (codeId, image, persist) in merges)
+			CompiledStore.Write(codeId, image, persist);
 		compilation.CompiledGraph = graph with { Merged = [.. merged] };
 		return reports;
 	}

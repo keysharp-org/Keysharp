@@ -37,8 +37,12 @@ internal static class CompiledStore
 	private static readonly LinkedList<(string Key, byte[] Content)> recent = new();
 	private static long memoryUsed;
 
-	/// <summary>The folder of the disk store. Tests point it elsewhere.</summary>
-	internal static string Folder { get; set; } = Path.Combine(CacheFolder.Root, "compiled");
+	/// <summary>The folder of the disk store, or null where there is none to trust, which keeps entries in memory only. Tests
+	/// point it elsewhere.</summary>
+	internal static string Folder { get; set; } = CacheFolder.Root is { } root ? Path.Combine(root, "compiled") : null;
+	// When this process last checked whether the folder is due a trim, which it then does at most daily even where it
+	// cannot write the mark that tells other processes.
+	private static DateTime lastTrimCheck = DateTime.MinValue;
 
 	/// <summary>The most the disk store holds, 1 GiB (D16). Tests set less.</summary>
 	internal static long Limit { get; set; } = 1L << 30;
@@ -72,9 +76,9 @@ internal static class CompiledStore
 		byte[] content = null;
 		try
 		{
-			content = ReadEntry(key);
+			content = Folder == null ? null : ReadEntry(key);
 		}
-		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentOutOfRangeException)
 		{
 		}
 		if (content != null) Remember(key, content);
@@ -87,7 +91,7 @@ internal static class CompiledStore
 	{
 		if (!IsKey(key) || content is not { Length: > 0 and <= MaximumContent }) return;
 		Remember(key, content);
-		if (!persist) return;
+		if (!persist || Folder == null) return;
 		try
 		{
 			WriteEntry(key, content);
@@ -164,15 +168,30 @@ internal static class CompiledStore
 	/// <summary>Trims the disk store once a day at most, which a compile in a script's own process does after keeping code.</summary>
 	internal static void TrimIfDue()
 	{
+		if (Folder == null || DateTime.UtcNow - lastTrimCheck < RefreshInterval) return;
+		lastTrimCheck = DateTime.UtcNow;
 		try
 		{
-			var mark = Path.Combine(Folder, TrimMark);
-			if (File.Exists(mark) && DateTime.UtcNow - File.GetLastWriteTimeUtc(mark) < RefreshInterval) return;
+			var mark = new FileInfo(Path.Combine(Folder, TrimMark));
+			if (mark.Exists && DateTime.UtcNow - LastUse(mark) < RefreshInterval) return;
 			Trim();
 			MarkTrimmed();
 		}
 		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
 		{
+		}
+	}
+
+	// A file's last use, its write time. A time out of range is damage, which makes the file the least recently used.
+	private static DateTime LastUse(FileInfo file)
+	{
+		try
+		{
+			return file.LastWriteTimeUtc;
+		}
+		catch (ArgumentOutOfRangeException)
+		{
+			return DateTime.MinValue;
 		}
 	}
 
@@ -183,6 +202,7 @@ internal static class CompiledStore
 	/// </summary>
 	internal static void Trim()
 	{
+		if (Folder == null) return;
 		try
 		{
 			TrimFolder();
@@ -201,8 +221,8 @@ internal static class CompiledStore
 		foreach (var file in info.EnumerateFiles())
 		{
 			if ((file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-			if (IsKey(file.Name)) entries.Add((file.Name, file.Length, file.LastWriteTimeUtc));
-			else if (file.Name.EndsWith(".tmp", StringComparison.Ordinal) && DateTime.UtcNow - file.LastWriteTimeUtc > TimeSpan.FromHours(1)) stale.Add(file.Name);
+			if (IsKey(file.Name)) entries.Add((file.Name, file.Length, LastUse(file)));
+			else if (file.Name.EndsWith(".tmp", StringComparison.Ordinal) && DateTime.UtcNow - LastUse(file) > TimeSpan.FromHours(1)) stale.Add(file.Name);
 		}
 		var total = entries.Sum(entry => entry.Length);
 		if (total <= Limit && stale.Count == 0) return;
@@ -235,7 +255,8 @@ internal static class CompiledStore
 		using var file = OpenIn(folder, key, GenericRead | Synchronize, ShareRead | ShareDelete, FileOpen, null);
 		if (file == null || !IsPlainFile(file, out var written)) return null;
 		var content = ReadTrusted(file, key, Level);
-		if (content != null && DateTime.UtcNow - DateTime.FromFileTimeUtc(written) > RefreshInterval)
+		// The raw times compare, as a time out of DateTime's range is damage, not an error.
+		if (content != null && (ulong)DateTime.UtcNow.ToFileTimeUtc() - (ulong)written > (ulong)RefreshInterval.Ticks)
 			Refresh(folder, key);
 		return content;
 	}
@@ -322,11 +343,13 @@ internal static class CompiledStore
 	{
 		if (systemVolume == null) return null;
 		var folder = Path.GetFullPath(Folder);
-		var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-		// The user's local application data is where the store's trust starts (design 3.5). A folder outside it, as tests
-		// use, is opened from its volume's root.
-		var anchor = local.Length != 0 && folder.StartsWith(Path.TrimEndingDirectorySeparator(local) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-			? Path.TrimEndingDirectorySeparator(local) : Path.GetPathRoot(folder);
+		// Trust starts at the user's profile folder as the machine names it (design 3.5), and every level below it is opened
+		// without following a link. Above medium integrity a folder outside it is not used; below, as tests use, a folder
+		// outside it is opened from its volume's root.
+		var profile = CacheFolder.ProfileFolder;
+		var inProfile = profile != null && folder.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+		if (!inProfile && CompileDaemonSecurity.IsAboveMedium) return null;
+		var anchor = inProfile ? profile : Path.GetPathRoot(folder);
 		var current = new SafeFileHandle(WindowsAPI.CreateFile(anchor, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, 0,
 			OpenExisting, OpenReparsePoint | BackupSemantics, 0), true);
 		if (current.IsInvalid || !IsFolder(current))
@@ -492,12 +515,16 @@ internal static class CompiledStore
 
 	private static byte[] ReadEntry(string key)
 	{
-		if (!IsOwnFolder(create: false)) return null;
 		var path = Path.Combine(Folder, key);
-		var info = new FileInfo(path);
-		if (!info.Exists || info.LinkTarget != null) return null;
-		var content = Decode(key, File.ReadAllBytes(path));
-		if (content != null && DateTime.UtcNow - info.LastWriteTimeUtc > RefreshInterval)
+		// This user's regular file in this user's private folder, opened without following a link.
+		using var file = CompileDaemonSecurity.OpenRecord(path);
+		if (file == null) return null;
+		var length = RandomAccess.GetLength(file);
+		if (length > HeaderLength + MaximumContent + HashLength) return null;
+		var entry = new byte[length];
+		if (RandomAccess.Read(file, entry, 0) != length) return null;
+		var content = Decode(key, entry);
+		if (content != null && DateTime.UtcNow - LastUse(new FileInfo(path)) > RefreshInterval)
 			try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 		return content;
 	}

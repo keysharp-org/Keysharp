@@ -42,9 +42,12 @@ public partial class CompilerHelper
 		set => build = value;
 	}
 
+	// A file kept code may name on disk. A script read from a named pipe is text without one, which can hold secrets.
+	private static bool IsFile(string path) => path != null && !path.IsNamedPipe();
+
 	// What makes up the build, which every unit's key holds: Core fixes the runtime the code calls, the parser, compiler and
-	// Roslyn the code emitted, the framework what it compiles against, and the platform which Core it is. An operating
-	// system's version is no part of it, so its updates keep the cache (D16).
+	// Roslyn the code emitted, the framework and the runtime's libraries what it compiles against, and the platform which
+	// Core it is. An operating system's version is no part of it, so its updates keep the cache (D16).
 	private static string BuildKey()
 	{
 		using var key = new UnitKeyWriter();
@@ -56,6 +59,8 @@ public partial class CompilerHelper
 		key.Add(typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Module.ModuleVersionId.ToString());
 		key.Add(typeof(object).Module.ModuleVersionId.ToString());
 		key.Add(OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsLinux() ? "linux" : "other");
+		// What a unit without inline C# compiles against, by the metadata compiled against, as a reference of inline C# is.
+		key.Add(ReferenceKey(CompilationReferences(AppContext.BaseDirectory, false)));
 		return key.Finish();
 	}
 
