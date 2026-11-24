@@ -3377,13 +3377,10 @@ namespace Keysharp.Compilation.Syntax
 		/// <summary>
 		/// The one call that loads every `#Package` the program declared, or null when it declared none (or when all
 		/// of them were malformed and already reported).
-		/// <para>It takes NO arguments. The packages were resolved at compile time and the exact resolution is
-		/// embedded in this assembly, so passing the requested ids and versions here would only invite the runtime to
-		/// re-decide — which is how a floating version came to mean one thing on the build machine and another on the
-		/// machine that runs the script.</para>
+		/// <para>The package resolution is embedded in the assembly; only load-time error routing is passed here.</para>
 		/// </summary>
 		private StatementSyntax EmitPackageLoad() =>
-			_packages.Count == 0 ? null : ExprStmt(Inv(Access("MainScript.LoadPackages")));
+			_packages.Count == 0 ? null : ExprStmt(Inv(Access("MainScript.LoadPackages"), BoolLit(_errorStdOutActive)));
 
 		// A user-authored #Error/#Warning message, positioned like every other diagnostic ("[file:]line:col: text") so
 		// it points at the directive rather than the top of the main script. Positioning is also what makes it SAFE:

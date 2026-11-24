@@ -1217,6 +1217,9 @@ namespace Keysharp.Internals.Scripting
 		private static bool TryShowInfoMessageBox(string text)
 		{
 #if WINDOWS
+			// Explorer launches can report redirected output without a usable standard handle.
+			if (Script.IsHeadlessForced() || Console.IsOutputRedirected && Console.OpenStandardOutput() != Stream.Null)
+				return false;
 			return true;
 #else
 			if (Script.IsHeadless || Script.IsTestHost)

@@ -240,7 +240,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Standalone directive that sends subsequent load-time errors and uncaught runtime errors to standard error instead of displaying a dialog. The command-line switch applies to load-time errors from the start of loading.",
+                     "notes":  "Standalone directive that sends subsequent load-time errors and uncaught runtime errors to standard error instead of displaying a dialog. The command-line switch applies to load-time errors from the start of loading. Missing-package failures during compiled-program startup are load-time errors; --errorstdout routes these too, without changing subsequent runtime error routing.",
                      "tested-by":  "directive-misc.ahk; ScriptingComponentTests.ErrorStdOutOrder; ScriptingComponentTests.ErrorStdOutIncludes; ScriptingComponentTests.ErrorStdOutCompilation"
                  },
                  {

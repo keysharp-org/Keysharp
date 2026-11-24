@@ -774,7 +774,22 @@ namespace Keysharp.Runtime
 		/// hence <see cref="ProgramType"/>, which is the generated <c>Program</c> type and therefore identifies the
 		/// assembly the manifest lives in, whether the script was run from source or precompiled.
 		/// </summary>
-		public void LoadPackages() => NuGetPackageLoader.Load(ProgramType?.Assembly);
+		public void LoadPackages() => LoadPackages(false);
+
+		/// <summary>Loads declared packages with load-time error routing, restoring the runtime setting afterwards.</summary>
+		public void LoadPackages(bool errorStdOut)
+		{
+			var previous = ErrorStdOut;
+			ErrorStdOut = previous || errorStdOut || Env.FindCommandLineArg("errorstdout") != null;
+			try
+			{
+				NuGetPackageLoader.Load(ProgramType?.Assembly);
+			}
+			finally
+			{
+				ErrorStdOut = previous;
+			}
+		}
 
 		/// <summary>Registers one key-state provider; disposing the returned handle restores native queries.</summary>
 		public IDisposable RegisterKeyStateProvider(IKeyStateProvider Provider) => KeyState.Register(Provider);
