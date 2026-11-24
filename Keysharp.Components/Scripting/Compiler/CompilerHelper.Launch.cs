@@ -17,6 +17,8 @@ public partial class CompilerHelper
 		if (!inputs.IsComplete || compilation.Packages != null || !IsFile(compilation.ScriptPath) || compilation.CompiledGraph is not { } graph
 			|| compilation.ReferenceSnapshot == null)
 			return;
+		// The curated references are those beside Core, which a launch from another installation would compile against.
+		_ = CompileInputs.Variable(CompileInputs.CoreDirectory);
 		var build = new List<(CompileInputs.Kind, string, string)>();
 		foreach (var assembly in new[] { typeof(Keysharp.Parsing.Syntax.Parser).Assembly, typeof(CompilerHelper).Assembly,
 			typeof(Microsoft.CodeAnalysis.Compilation).Assembly, typeof(CSharpCompilation).Assembly })
@@ -31,7 +33,7 @@ public partial class CompilerHelper
 			build.Add((CompileInputs.Kind.Metadata, path, hash));
 		}
 		LaunchRecord.Keep(LaunchRecord.KeyOf(compilation.ScriptPath, nameNoExt, defines, codePage, includeFile), [.. inputs.Entries, .. build],
-			graph, compilation.UnitPlan.Sealed.Length, compilation.Warnings);
+			graph, compilation.UnitPlan.Sealed.Length, compilation.Warnings, inputs.Texts);
 	}
 
 	private static readonly ConditionalWeakTable<Metadata, string> recordedMetadata = new();

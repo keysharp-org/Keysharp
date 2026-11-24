@@ -243,9 +243,6 @@ public class LaunchRecordTests : TestRunner
 		{
 			Label(hit.Key);
 			Assert.That(Find(main), Is.Null, "a medium launch takes no low record");
-			CompiledStore.Level = low;
-			Assert.That(Find(main), Is.Not.Null, "a low launch takes a low record of medium entries");
-			CompiledStore.Level = medium;
 			_ = Compile(main);
 			Assert.That(Find(main), Is.Not.Null, "a medium compile replaced the low record");
 			var named = hit.Graph.Merged.Length != 0 ? hit.Graph.Merged[0].CodeId
@@ -253,7 +250,11 @@ public class LaunchRecordTests : TestRunner
 			Label(named);
 			Assert.That(Find(main), Is.Null, "a medium launch takes no record that names a low entry");
 			CompiledStore.Level = low;
-			Assert.That(Find(main), Is.Not.Null, "a low launch takes it");
+			Assert.That(Find(main), Is.Null, "a low launch has a record of its own");
+			_ = Compile(main);
+			Assert.That(Find(main), Is.Not.Null, "a low launch takes its record of medium and low entries");
+			CompiledStore.Level = medium;
+			Assert.That(Find(main), Is.Null, "and the medium one still names the low entry");
 		}
 		finally
 		{
@@ -263,6 +264,64 @@ public class LaunchRecordTests : TestRunner
 #else
 		Assert.Ignore("Windows labels entries by integrity level.");
 #endif
+	}
+
+	// Each integrity level keeps a record of its own (D13 stays as it is for the entries a record names): a level that may
+	// neither use nor replace another's record still records its own launches.
+	[Test]
+	public void EachLevelKeepsItsOwnRecord()
+	{
+#if WINDOWS
+		const uint low = 0x1000, medium = 0x2000;
+		if (CompiledStore.Level != medium)
+			Assert.Ignore("The expectations are those of a medium process.");
+		var main = Request(WriteProgram());
+		try
+		{
+			_ = Compile(main);
+			var mediumKey = Find(main).Key;
+			CompiledStore.Level = low;
+			Assert.That(LaunchRecord.KeyOf(main), Is.Not.EqualTo(mediumKey));
+			Assert.That(Find(main), Is.Null, "a low launch does not take the medium record");
+			_ = Compile(main);
+			Assert.That(Find(main), Is.Not.Null, "a low compile records for low");
+			CompiledStore.Level = medium;
+			Assert.That(Find(main)?.Key, Is.EqualTo(mediumKey), "the medium record stays");
+		}
+		finally
+		{
+			CompiledStore.Level = medium;
+			CompiledStore.ClearMemory();
+		}
+#else
+		Assert.Ignore("Windows labels entries by integrity level.");
+#endif
+	}
+
+	// Whatever is wrong with a record, a launch compiles as usual and never fails because of it.
+	[Test]
+	public void AFaultyRecordIsAMiss()
+	{
+		Assert.That(Runner.TryLaunchRecorded(new CliCommand { Kind = CliCommandKind.RunSource, ScriptName = PathOf("bad\0name.ahk") }, out _), Is.False,
+			"a request no record can be found for");
+		var main = Request(WriteProgram());
+		_ = Compile(main);
+		var key = Find(main).Key;
+		using (var garbage = new MemoryStream())
+		using (var writer = new BinaryWriter(garbage))
+		{
+			writer.Write(2);
+			writer.Write(0);
+			writer.Write(false);
+			writer.Write(0);
+			writer.Write(0);
+			writer.Write(0);
+			writer.Write(new byte[] { 0x4b, 0x53, 0x43, 0x47, 5, 0, 0, 0, 0xff, 0xff, 0xff, 0x7f, 1, 2, 3 });
+			writer.Flush();
+			CompiledStore.Write(key, garbage.ToArray(), replace: true);
+		}
+		Assert.That(Find(main), Is.Null, "a record whose graph does not decode");
+		Assert.That(Runner.TryLaunchRecorded(new CliCommand { Kind = CliCommandKind.RunSource, ScriptName = main.ScriptPath, NameNoExt = "main" }, out _), Is.False);
 	}
 
 	// Writers racing to keep the record of one script: each publishes a whole record, a reader never sees a torn one, and the

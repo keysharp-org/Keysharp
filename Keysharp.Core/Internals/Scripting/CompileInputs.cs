@@ -33,12 +33,16 @@ internal sealed class CompileInputs : IDisposable
 	internal const string ProcessDirectory = "ProcessDirectory";
 	/// <summary>The working directory.</summary>
 	internal const string CurrentDirectory = "CurrentDirectory";
+	/// <summary>The folder of Keysharp.Core, beside which are the libraries a script is compiled against.</summary>
+	internal const string CoreDirectory = "CoreDirectory";
 	// An environment variable is named by this prefix and its name.
 	private const char EnvironmentPrefix = '%';
 
 	private static readonly AsyncLocal<CompileInputs> current = new();
 	private readonly CompileInputs outer;
 	private readonly Dictionary<(Kind Kind, string Name), string> inputs = [];
+	// The text each file read as text decoded to, and the code page it was decoded with, 0 for UTF-8.
+	private readonly Dictionary<string, (string Text, int CodePage)> texts = new(StringComparer.Ordinal);
 	private readonly Lock sync = new();
 	private bool incomplete;
 
@@ -58,6 +62,15 @@ internal sealed class CompileInputs : IDisposable
 		get
 		{
 			lock (sync) return !incomplete;
+		}
+	}
+
+	/// <summary>The text of each file read as text, by its recorded path, with the code page it was decoded with.</summary>
+	internal IReadOnlyDictionary<string, (string Text, int CodePage)> Texts
+	{
+		get
+		{
+			lock (sync) return new Dictionary<string, (string Text, int CodePage)>(texts, StringComparer.Ordinal);
 		}
 	}
 
@@ -121,9 +134,14 @@ internal sealed class CompileInputs : IDisposable
 			return System.IO.File.ReadAllText(path, encoding ?? Encoding.UTF8);
 		}
 		var bytes = System.IO.File.ReadAllBytes(path);
-		Add(Kind.Content, Name(path), Hash(bytes));
-		using var reader = new StreamReader(new MemoryStream(bytes, writable: false), encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-		return reader.ReadToEnd();
+		var name = Name(path);
+		Add(Kind.Content, name, Hash(bytes));
+		string text;
+		using (var reader = new StreamReader(new MemoryStream(bytes, writable: false), encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+			text = reader.ReadToEnd();
+		if (current.Value is { } recording)
+			lock (recording.sync) recording.texts[name] = (text, encoding == null || encoding.CodePage == Encoding.UTF8.CodePage ? 0 : encoding.CodePage);
+		return text;
 	}
 
 	internal static byte[] ReadAllBytes(string path)
@@ -154,7 +172,11 @@ internal sealed class CompileInputs : IDisposable
 	}
 
 	/// <summary>Records the bytes of a file that were read and hashed as <see cref="Hash"/> does.</summary>
-	internal static void Content(string path, string hash) => Add(Kind.Content, Name(path), hash);
+	internal static void Content(string path, string hash)
+	{
+		if (path.IsNamedPipe()) Incomplete();
+		else Add(Kind.Content, Name(path), hash);
+	}
 
 	internal static string[] GetFiles(string directory, string pattern)
 	{
@@ -191,6 +213,7 @@ internal sealed class CompileInputs : IDisposable
 			{
 				ProcessDirectory => Path.GetDirectoryName(Environment.ProcessPath),
 				CurrentDirectory => Directory.GetCurrentDirectory(),
+				CoreDirectory => Path.GetDirectoryName(Keysharp.Builtins.Ks.A_KsCorePath),
 				// The daemon sets a variable its caller lacks to an empty value, which a search reads as unset too.
 				_ when name.Length > 1 && name[0] == EnvironmentPrefix => Environment.GetEnvironmentVariable(name[1..]) is { Length: > 0 } value ? value : null,
 				_ => PathVariables.SystemValue(name),
@@ -203,6 +226,20 @@ internal sealed class CompileInputs : IDisposable
 	}
 
 	private static string Listing(string[] files) => string.Join("\n", files.Select(Path.GetFileName));
+
+	/// <summary>The bytes of the file <paramref name="name"/> when their hash is still <paramref name="value"/>, or null.</summary>
+	internal static byte[] Bytes(string name, string value)
+	{
+		try
+		{
+			var bytes = System.IO.File.ReadAllBytes(name);
+			return Hash(bytes) == value ? bytes : null;
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
+		{
+			return null;
+		}
+	}
 
 	/// <summary>Whether input <paramref name="name"/> of <paramref name="kind"/> still has <paramref name="value"/>.</summary>
 	internal static bool Holds(Kind kind, string name, string value)
@@ -248,6 +285,6 @@ internal sealed class CompileInputs : IDisposable
 		return Hash(new ReadOnlySpan<byte>(metadata.Pointer, metadata.Length));
 	}
 
-	/// <summary>The SHA-256 of <paramref name="bytes"/> as a content input holds it.</summary>
+	/// <summary>The SHA-256 of <paramref name="bytes"/> as a content or metadata input holds it.</summary>
 	internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 }

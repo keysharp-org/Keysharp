@@ -22,7 +22,7 @@ namespace Keysharp.Internals.Scripting;
 /// What a process above medium integrity creates is owned by its user. On Linux and macOS the folder is used only where it
 /// is this user's, closed to others and where no other user can replace it.</para>
 /// </summary>
-internal static class CompiledStore
+internal static partial class CompiledStore
 {
 	private const int Magic = 0x5343534b;
 	private const int EntryVersion = 1;
@@ -93,7 +93,9 @@ internal static class CompiledStore
 	internal static void Write(string key, byte[] content, bool persist = true, bool replace = false)
 	{
 		if (!IsKey(key) || content is not { Length: > 0 and <= MaximumContent }) return;
-		Remember(key, content, replace);
+		// Only a launch reads a record, from the disk: a writer keeps none in memory, and forgets one it read before.
+		if (replace) Forget(key);
+		else Remember(key, content);
 		if (!persist || Folder == null) return;
 		try
 		{
@@ -132,19 +134,25 @@ internal static class CompiledStore
 		}
 	}
 
-	private static void Remember(string key, byte[] content, bool replace = false)
+	private static void Forget(string key)
+	{
+		lock (memoryLock)
+			for (var node = recent.First; node != null; node = node.Next)
+				if (node.Value.Key == key)
+				{
+					memoryUsed -= node.Value.Content.Length;
+					recent.Remove(node);
+					return;
+				}
+	}
+
+	private static void Remember(string key, byte[] content)
 	{
 		if (content.Length > MemoryBudget) return;
 		lock (memoryLock)
 		{
 			for (var node = recent.First; node != null; node = node.Next)
-				if (node.Value.Key == key)
-				{
-					if (!replace) return;
-					memoryUsed -= node.Value.Content.Length;
-					recent.Remove(node);
-					break;
-				}
+				if (node.Value.Key == key) return;
 			recent.AddFirst((key, content));
 			memoryUsed += content.Length;
 			while (memoryUsed > MemoryBudget && recent.Last is { } oldest)
@@ -200,6 +208,24 @@ internal static class CompiledStore
 		Span<byte> hash = stackalloc byte[HashLength];
 		SHA256.HashData(content, hash);
 		return hash.SequenceEqual(entry[(HeaderLength + length)..]) ? content.ToArray() : null;
+	}
+
+	// The content of the entry open on file when it is whole and kept under key, read into its own array, which no copy follows.
+	private static byte[] ReadWhole(Microsoft.Win32.SafeHandles.SafeFileHandle file, string key)
+	{
+		var length = RandomAccess.GetLength(file);
+		if (length < HeaderLength + HashLength || length > HeaderLength + MaximumContent + HashLength) return null;
+		Span<byte> header = stackalloc byte[HeaderLength];
+		if (RandomAccess.Read(file, header, 0) != HeaderLength || BinaryPrimitives.ReadInt32LittleEndian(header) != Magic
+			|| BinaryPrimitives.ReadInt32LittleEndian(header[4..]) != EntryVersion || !header[12..].SequenceEqual(Encoding.ASCII.GetBytes(key)))
+			return null;
+		var size = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
+		if (size < 0 || length != HeaderLength + (long)size + HashLength) return null;
+		var content = new byte[size];
+		Span<byte> hash = stackalloc byte[HashLength], kept = stackalloc byte[HashLength];
+		if (RandomAccess.Read(file, content, HeaderLength) != size || RandomAccess.Read(file, kept, HeaderLength + size) != HashLength) return null;
+		SHA256.HashData(content, hash);
+		return hash.SequenceEqual(kept) ? content : null;
 	}
 
 	/// <summary>Trims the disk store once a day at most, which a compile in a script's own process does after keeping code.</summary>
@@ -302,10 +328,7 @@ internal static class CompiledStore
 	private static byte[] ReadTrusted(SafeFileHandle file, string key, uint? level)
 	{
 		if (level == null || CompileDaemonSecurity.GetLabelLevel(file) is not { } label || label < level) return null;
-		var length = RandomAccess.GetLength(file);
-		if (length > HeaderLength + MaximumContent + HashLength) return null;
-		var entry = new byte[length];
-		return RandomAccess.Read(file, entry, 0) == length ? Decode(key, entry) : null;
+		return ReadWhole(file, key);
 	}
 
 	// The last use is the entry's write time. A process below the entry's label cannot change it, which costs nothing.
@@ -533,21 +556,25 @@ internal static class CompiledStore
 		internal uint VolumeSerialNumber, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
 	}
 
-	[DllImport("ntdll.dll")]
-	private static extern int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status, nint allocationSize,
+	// Generated marshalling, which ReadyToRun compiles ahead, where a runtime stub would be compiled on a launch's first read.
+	[LibraryImport("ntdll.dll")]
+	private static partial int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status, nint allocationSize,
 		uint fileAttributes, uint share, uint disposition, uint options, nint extendedAttributes, uint extendedAttributesLength);
 
-	[DllImport("ntdll.dll")]
-	private static extern unsafe int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status, void* information, int length, int informationClass);
+	[LibraryImport("ntdll.dll")]
+	private static unsafe partial int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status, void* information, int length, int informationClass);
 
-	[DllImport("kernel32.dll", SetLastError = true)]
-	private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+	[LibraryImport("kernel32.dll", SetLastError = true)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
 
-	[DllImport("kernel32.dll", SetLastError = true)]
-	private static extern unsafe bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, void* information, int size);
+	[LibraryImport("kernel32.dll", SetLastError = true)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static unsafe partial bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, void* information, int size);
 
-	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-	private static extern bool GetVolumeInformationW(string root, nint name, int nameLength, out uint serial, out uint componentLength,
+	[LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool GetVolumeInformationW(string root, nint name, int nameLength, out uint serial, out uint componentLength,
 		out uint flags, nint fileSystem, int fileSystemLength);
 #else
 	// This user's own folder, closed to others, which no other user can replace; created so where it is missing.
@@ -565,11 +592,7 @@ internal static class CompiledStore
 		// This user's regular file in this user's private folder, opened without following a link.
 		using var file = CompileDaemonSecurity.OpenRecord(path);
 		if (file == null) return null;
-		var length = RandomAccess.GetLength(file);
-		if (length > HeaderLength + MaximumContent + HashLength) return null;
-		var entry = new byte[length];
-		if (RandomAccess.Read(file, entry, 0) != length) return null;
-		var content = Decode(key, entry);
+		var content = ReadWhole(file, key);
 		if (content != null && DateTime.UtcNow - LastUse(new FileInfo(path)) > RefreshInterval)
 			try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 		return content;

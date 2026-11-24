@@ -600,9 +600,11 @@ public class DaemonCompilationTests
 			File.WriteAllText(main, Directives + "#Warning launch-warning\n#Import \"lib\" { Value }\nFileAppend(Value() Module.Import(\"dynamic\").Twice(21), '*')\n");
 			var record = LaunchRecord.KeyOf(main, "main", [], 0, null);
 			_ = kept.Add(record);
+			string processors = null;
 			(string Output, string Error, UnitReuseReport Report) Launch(params string[] arguments)
 			{
 				var start = StartInfo(launcher, directory, "0", true, ["--errorstdout", .. arguments, main]);
+				if (processors != null) start.Environment["DOTNET_PROCESSOR_COUNT"] = processors;
 				start.Environment[Runner.UnitReuseReportVariable] = "1";
 				var (exitCode, output, error) = RunBytes(start);
 				Assert.That(exitCode, Is.Zero, error);
@@ -621,6 +623,10 @@ public class DaemonCompilationTests
 			Assert.That((second.Output, second.Report.LaunchRecord), Is.EqualTo((expected, record)), "an unchanged launch, with Module.Import");
 			Assert.That(second.Error, Does.Contain("launch-warning"), "the compile's warnings");
 			Assert.That(second.Report.Instances.Any(instance => instance.Lowered || !instance.Reused), Is.False, "nothing compiled");
+			processors = "1";
+			var single = Launch();
+			processors = null;
+			Assert.That((single.Output, single.Report.LaunchRecord), Is.EqualTo((expected, record)), "with one processor");
 			var validated = Launch("--validate");
 			Assert.That(validated.Output, Does.StartWith("Compilation succeeded"));
 			Assert.That(validated.Report.LaunchRecord, Is.EqualTo(record), "--validate");

@@ -579,21 +579,23 @@ namespace Keysharp.Internals.Scripting
 			var start = DateTime.UtcNow;
 			var phase = LaunchDiagnostics.Start();
 			var request = command.CreateCompileRequest();
-			var hit = LaunchRecord.Find(request);
-			LaunchDiagnostics.End("launch-record", phase);
-			if (hit == null)
-				return false;
-
-			// As a run the daemon compiled: this process runs the source the user launched, which the compiled "*" names.
-			ScriptExecutionState.SourcePath = command.ScriptName;
-			ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
+			LaunchRecord.Hit hit;
 			Assembly entry;
 			try
 			{
+				hit = LaunchRecord.Find(request);
+				LaunchDiagnostics.End("launch-record", phase);
+				if (hit == null)
+					return false;
+				// As a run the daemon compiled: this process runs the source the user launched, which the compiled "*" names.
+				ScriptExecutionState.SourcePath = command.ScriptName;
+				ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
 				entry = CompiledUnitLoader.Snapshot.FromGraph(hit.Graph).Load(isCompiled: false);
 			}
-			catch (Exception e) when (e is InvalidDataException or BadImageFormatException or FileLoadException or TypeLoadException)
+			catch (Exception e)
 			{
+				// Whatever goes wrong with a record before its program runs is a miss, and the script compiles as usual.
+				_ = Diagnostics.Debug.WriteLine($"Launch record not used: {e.GetType().Name}: {e.Message}");
 				return false;
 			}
 			// Module.Import compiles against the request, as for a run the daemon compiled.
