@@ -316,8 +316,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Includes the specified file at this position. Library lookup keeps module-root/Lib and main-script/Lib first, followed by AhkLibPath or the default libraries. v2.1 library includes search the directive file directory first, try exact filenames before suffixes and have no underscore fallback; v2.0 uses suffixes and repeated last-underscore fallback. Backslash path separators work on all platforms.",
-                     "tested-by":  "directive-include.ahk; DirectiveTests.IncludeSearchPaths"
+                     "notes":  "Includes source at this position, once per module within the file and its includes. Imported files have independent include sets. Library lookup keeps module-root/Lib and main-script/Lib first, followed by AhkLibPath or the default libraries; reopening __Main or AHK uses the main script as the module root. v2.1 library includes search the directive file directory first, try exact filenames before suffixes and have no underscore fallback; v2.0 uses suffixes and repeated last-underscore fallback. Backslash path separators work on all platforms.",
+                     "tested-by":  "directive-include.ahk; DirectiveTests.IncludeSearchPaths; DirectiveTests.IncludeAndStructPackPerModule; ParserTests.StatementAcrossAnInclude"
                  },
                  {
                      "category":  "Environment/System",
@@ -488,8 +488,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #Requires directive displays an error and quits if a version requirement is not met. A version requirement also sets the compatibility mode of the definitions after it, and a module's first one outside functions and classes, in the file that declares the module, sets the module's. The capability form requests permissions at startup and exits if one is denied or unsupported; on Linux a foreground controlling terminal can authenticate through polkit\u0027s terminal agent.",
-                     "tested-by":  "module-compatibility-mode.ahk; LinuxServiceSessionTests; LinuxTerminalAuthenticationTests"
+                     "notes":  "Displays an error and quits if a version requirement is not met. A version requirement sets subsequent definitions by position, including after blocks and classes. Each callable keeps the mode where its body begins; its end restores that mode. Includes inherit the includer mode and restore it at their end. The first requirement outside functions in the file declaring a module sets its startup mode. The capability form requests permissions at startup and exits if denied or unsupported; on Linux a foreground controlling terminal can authenticate through polkit\u0027s terminal agent.",
+                     "tested-by":  "module-compatibility-mode.ahk; ParserTests.StatementAcrossAnInclude; LinuxServiceSessionTests; LinuxTerminalAuthenticationTests"
                  },
                  {
                      "category":  "Environment/System",
@@ -521,7 +521,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the maximum alignment for subsequent typed struct fields."
+                     "notes":  "Sets maximum alignment for subsequent typed fields in the class, or the default for classes in the current module. Classes inherit and restore the enclosing pack; a module change resets it. Included files share their including module default.",
+                     "tested-by":  "DirectiveTests.IncludeAndStructPackPerModule"
                  },
                  {
                      "category":  "Environment/System",

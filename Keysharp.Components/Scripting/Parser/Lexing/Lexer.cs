@@ -958,7 +958,7 @@ namespace Keysharp.Parsing.Lexing
 		// offending text was written at, rather than anywhere in the merged text, which exists only in memory.
 		private static string RemapDiagnostic(string text, List<MergeSegment> segs, string d)
 		{
-			var sep = d.IndexOf(": ");
+			var sep = d.IndexOf(": ", StringComparison.Ordinal);
 
 			if (sep < 0 || segs.Count == 0)
 				return d;
@@ -1169,7 +1169,7 @@ namespace Keysharp.Parsing.Lexing
 			if (cmt >= 0)
 				opt = opt[..cmt];
 
-			return !opt.Contains('"') && !opt.Contains('\'') && !opt.TrimStart().StartsWith("<");
+			return !opt.Contains('"') && !opt.Contains('\'') && !opt.TrimStart().StartsWith('<');
 		}
 
 		/// <summary>Recognizes the exact EndCSharp directive name.</summary>

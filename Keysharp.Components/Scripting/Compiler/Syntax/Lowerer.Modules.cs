@@ -63,7 +63,14 @@ namespace Keysharp.Compilation.Syntax
 			var root = _includeParents.Count;
 			_includeParents.Add(-1);
 			foreach (var parent in program.IncludeParents) _includeParents.Add(parent + root);
-			foreach (var statement in program.Body) statement.Inclusion += root;
+			var seen = new HashSet<Node>();
+			var pending = new Stack<Node>(program.Body);
+			while (pending.TryPop(out var node))
+			{
+				if (node == null || !seen.Add(node)) continue;
+				if (node is Stmt statement) statement.Inclusion += root;
+				foreach (var child in AstChildren.Of(node)) pending.Push(child);
+			}
 			return root;
 		}
 
@@ -146,7 +153,7 @@ namespace Keysharp.Compilation.Syntax
 				{
 					module.IsAhk = true;
 					module.Warn = WarnSettings.Default;
-					module.Compat = Script.DefaultCompatibilityVersion;   // it exists already, so its directive only reopens it
+					(module.Compat, module.CompatSet) = (Script.DefaultCompatibilityVersion, true);
 					(module.ClassName, module.Enclosing) = ("AHK", null);
 					_ahkModule = module;
 				}
@@ -169,12 +176,6 @@ namespace Keysharp.Compilation.Syntax
 			var current = group.Root;
 			current.Compat = Script.DefaultCompatibilityVersion;
 			current.Warn = WarnSettings.Default;
-			// The mode a definition takes, as AutoHotkey's load-time mBackCompatMode: a file starts in v2.0 mode whatever imports
-			// it, an #Include in the mode its includer had there, and the end of an #Include restores that. Only creating a module
-			// changes it, not reopening one.
-			var modes = new Dictionary<int, Semver.SemVersion>();
-			Semver.SemVersion ModeOf(int inclusion) => modes.TryGetValue(inclusion, out var mode) ? mode
-				: modes[inclusion] = _includeParents[inclusion] < 0 ? Script.DefaultCompatibilityVersion : ModeOf(_includeParents[inclusion]);
 			// The module each #Include is in: it starts in its includer's, and its end returns there, as AutoHotkey reopens the
 			// module that was open before the file.
 			var modules = new Dictionary<int, ModInfo>();
@@ -190,7 +191,7 @@ namespace Keysharp.Compilation.Syntax
 					current = next;
 					if (OwningFile(current) != group) current.OtherFiles.TryAdd(group, directive);
 					modules[directive.Inclusion] = current;
-					if (current.Compat == null) modes[directive.Inclusion] = current.Compat = group.Root.Compat;
+					current.Compat ??= group.Root.Compat;
 				}
 				else if (statement is ImportDirective import)
 				{
@@ -204,13 +205,12 @@ namespace Keysharp.Compilation.Syntax
 					foreach (var found in current.BodyDirectives.Skip(directivesBefore).OrderBy(item => item.SourceOrder))
 						if (StringComparer.OrdinalIgnoreCase.Equals(found.Name, "Warn")) ApplyWarnDirective(found, current);
 					CollectNestedImports(statement, current.ModuleBindings);
-					if (RequiresMode(statement) is { } required)
+					foreach (var requirement in current.BodyDirectives.Skip(directivesBefore).Where(directive => directive.SetsModuleMode).OrderBy(directive => directive.SourceOrder))
 					{
-						modes[statement.Inclusion] = required;
+						var required = MapRequires(requirement.Args);
 						// Only the file declaring a module sets the module's own mode, as IsFileMain has it.
-						if (!current.CompatSet && statement.Inclusion == current.MainInclusion) (current.Compat, current.CompatSet) = (required, true);
+						if (!current.CompatSet && requirement.Inclusion == current.MainInclusion) (current.Compat, current.CompatSet) = (required, true);
 					}
-					else if (statement is FunctionDecl or ClassDecl or HotkeyDef or HotstringDef) _definitionCompat[statement] = ModeOf(statement.Inclusion);
 				}
 			}
 			return mods;

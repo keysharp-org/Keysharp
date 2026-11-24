@@ -3,6 +3,41 @@ namespace Keysharp.Tests;
 public class DirectiveTests : TestRunner
 {
 	[Test, Category("Directives")]
+	public void IncludeAndStructPackPerModule()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "ks-include-modules-" + Guid.NewGuid().ToString("N"));
+		_ = Directory.CreateDirectory(root);
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "part.ahk"), "Part() => 1\nstruct Packed {\n\tA : Int8\n\tB : Int32\n}\n");
+			var main = Path.Combine(root, "main.ahk");
+			File.WriteAllText(main, """
+				#NoTrayIcon
+				#ErrorStdOut
+				#Warn StdOut
+				#Warn All, StdOut
+				#Import Other { Part as OtherPart, Packed as OtherPacked }
+				#StructPack 1
+				#Include part.ahk
+				#Include part.ahk
+				FileAppend(Part() OtherPart() " " Packed().Size " " OtherPacked().Size, "*")
+				#Module Other
+				#Include part.ahk
+				""");
+			Assert.That(RunScript(main, "include_per_module", true, false).Trim(), Is.EqualTo("11 5 8"));
+
+			File.WriteAllText(Path.Combine(root, "more.ahk"), "#Module __Main\n#Include part.ahk\n");
+			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Import \"more.ahk\" as More\n#Include part.ahk\n");
+			Assert.That(RunScript(main, "include_two_files", false, false), Does.Contain("conflicts with an existing"));
+		}
+		finally
+		{
+			try { Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+	[Test, Category("Directives")]
 	public void Startup() => Assert.IsTrue(TestScript("directive-startup", false));
 
 	[TestCase("#Startup\n", "requires an expression")]

@@ -861,23 +861,23 @@ namespace Keysharp.Internals.Input.Keyboard
 		{
 			if (string.IsNullOrEmpty(aBuf)) return 0;
 
-			if (string.Compare(aBuf, "AltTab", true) == 0) return HOTKEY_ID_ALT_TAB;
+			if (aBuf.Equals("AltTab", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB;
 
-			if (string.Compare(aBuf, "ShiftAltTab", true) == 0) return HOTKEY_ID_ALT_TAB_SHIFT;
+			if (aBuf.Equals("ShiftAltTab", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_SHIFT;
 
-			if (string.Compare(aBuf, "AltTabMenu", true) == 0) return HOTKEY_ID_ALT_TAB_MENU;
+			if (aBuf.Equals("AltTabMenu", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_MENU;
 
-			if (string.Compare(aBuf, "AltTabAndMenu", true) == 0) return HOTKEY_ID_ALT_TAB_AND_MENU;
+			if (aBuf.Equals("AltTabAndMenu", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_AND_MENU;
 
-			if (string.Compare(aBuf, "AltTabMenuDismiss", true) == 0) return HOTKEY_ID_ALT_TAB_MENU_DISMISS;
+			if (aBuf.Equals("AltTabMenuDismiss", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_MENU_DISMISS;
 
 			if (aAllowOnOff)
 			{
-				if (string.Compare(aBuf, "On", true) == 0) return HOTKEY_ID_ON;
+				if (aBuf.Equals("On", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ON;
 
-				if (string.Compare(aBuf, "Off", true) == 0) return HOTKEY_ID_OFF;
+				if (aBuf.Equals("Off", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_OFF;
 
-				if (string.Compare(aBuf, "Toggle", true) == 0) return HOTKEY_ID_TOGGLE;
+				if (aBuf.Equals("Toggle", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_TOGGLE;
 			}
 
 			return 0;

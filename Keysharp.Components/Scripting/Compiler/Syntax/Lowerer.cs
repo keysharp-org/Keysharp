@@ -160,12 +160,11 @@ namespace Keysharp.Compilation.Syntax
 		private Dictionary<string, HashSet<string>> _moduleGlobals;
 		private HashSet<string> _inlineFuncNames;
 
-		// Compatibility mode (`#Requires AutoHotkey v2.0`/`v2.1`): lexically scoped per module/class/function. Controls
+		// Compatibility mode (`#Requires AutoHotkey v2.0`/`v2.1`): captured per module and callable. Controls
 		// the default/implicit return value (v2.0 → "", v2.1 → unset) and the per-method [CompatibilityMode] attribute.
 		private static readonly Semver.SemVersion[] CompatCandidates = { new(2, 0, 0), new(2, 1, 0) };
 		private Semver.SemVersion _moduleCompat = Keysharp.Runtime.Script.DefaultCompatibilityVersion;   // current module's mode
 		private Semver.SemVersion _currentCompat = Keysharp.Runtime.Script.DefaultCompatibilityVersion;  // current scope's mode
-		private readonly Dictionary<Stmt, Semver.SemVersion> _definitionCompat = new();   // see PartitionModules
 		private string _currentModuleClass = "__Main";   // the module class being lowered — used to qualify module-level
 														 // field references from inside a (nested) class method (`Program.<Mod>.field`)
 		// Hotkey/hotstring/remap support: callbacks in their declaring module and the DHHR list
@@ -950,7 +949,7 @@ namespace Keysharp.Compilation.Syntax
 			for (int i = 0; i < body.Count; i++)
 			{
 				var s = body[i];
-				_currentCompat = _definitionCompat.GetValueOrDefault(s, _moduleCompat);
+				_currentCompat = _moduleCompat;
 				if (s is FunctionDecl fd) { _emittedFuncImpls.Add(NameMangler.FunctionMethod(fd.Name)); members.Add(LowerFunction(fd)); }
 				else if (s is ClassDecl cd)
 				{
@@ -1023,20 +1022,10 @@ namespace Keysharp.Compilation.Syntax
 					+ $"(AutoHotkey v{Keysharp.Builtins.Accessors.A_AhkVersion}) {Keysharp.Runtime.CompatibilityVersions.ProcessBitness}.");
 		}
 
-		// The last `#Requires` directive among a statement list (its mode), or null if none — used to resolve a
-		// function body's compatibility mode (a later directive wins).
-		private static Semver.SemVersion ScanRequires(IEnumerable<Stmt> body)
+		private Semver.SemVersion ModeVersion(bool? backCompat) => backCompat switch
 		{
-			Semver.SemVersion result = null;
-			if (body != null)
-				foreach (var s in body)
-					if (RequiresMode(s) is { } m)
-						result = m;
-			return result;
-		}
-
-		private static Semver.SemVersion RequiresMode(Stmt s) =>
-			s is DirectiveStmt d && StringComparer.OrdinalIgnoreCase.Equals(d.Name, "Requires") ? MapRequires(d.Args) : null;
+			true => CompatCandidates[0], false => CompatCandidates[^1], _ => _currentCompat
+		};
 
 		// The default/implicit return value for the current scope: unset (null) under v2.1+, "" under v2.0.
 		private ExpressionSyntax DefaultReturnExpr() =>
@@ -1950,7 +1939,7 @@ namespace Keysharp.Compilation.Syntax
 					return null;
 				// Top-level capability requirements are emitted together before hook setup by BuildOuterAuto. Preserve
 				// the existing source-position behavior for one nested in control flow or another unsupported scope.
-				// A version requirement sets the mode through ScanRequires/MapRequires.
+				// The parser captures the mode of each callable at its definition.
 				case "requires":
 				{
 					ReportUnmetRequirement(d.Args, d);
@@ -5164,7 +5153,7 @@ namespace Keysharp.Compilation.Syntax
 					return false;
 
 			if (!hex)
-				level = int.TryParse(digits, out var parsed) ? parsed : int.MaxValue;
+				level = int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : int.MaxValue;
 
 			return true;
 		}
@@ -5664,8 +5653,6 @@ namespace Keysharp.Compilation.Syntax
 			var typeName = NameMangler.ClassType(c.Name);
 			var savedBase = _currentClassBase; _currentClassBase = baseType;
 			var savedCompat = _currentCompat;
-			_currentCompat = (c.Requires != null ? MapRequires(c.Requires) : null) ?? _currentCompat;   // class-level `#Requires`
-			if (c.Requires != null) ReportUnmetRequirement(c.Requires, c);
 			// Static-locals of this class's methods/properties belong to THIS type, not the module class — redirect the
 			// sink so their backing fields are emitted as members of this class (a nested LowerClass redirects again to
 			// its own list and restores to ours). This both scopes them correctly and avoids cross-class name collisions.
@@ -5724,7 +5711,7 @@ namespace Keysharp.Compilation.Syntax
 
 			var instFields = c.Fields.Where(f => !f.Static && f.Init != null);
 			if (instFields.Any() || c.InstanceInit.Count > 0)
-				members.Add(InitMethod(NameMangler.InstanceInit, baseType, instFields, null, c.InstanceInit, staticCtx: false));
+				members.Add(InitMethod(NameMangler.InstanceInit, baseType, c.InstanceBackCompat, instFields, null, c.InstanceInit, staticCtx: false));
 			var statFields = c.Fields.Where(f => f.Static && f.Init != null);
 			// A class's typed fields are registered on the prototype (DefineStructFieldOnPrototype with the field's class) in the
 			// static initializer, so the runtime knows the struct layout.
@@ -5733,7 +5720,7 @@ namespace Keysharp.Compilation.Syntax
 			// Lowered by InitMethod as the static __Init's prologue, once, inside its scope and static-method context.
 			var staticPre = typedFields.Select(StructFieldDefineProp).Where(s => s != null);
 			if (statFields.Any() || typedFields.Any() || c.StaticInit.Count > 0)
-				members.Add(InitMethod(NameMangler.StaticInit(), null, statFields, staticPre, c.StaticInit, staticCtx: true));
+				members.Add(InitMethod(NameMangler.StaticInit(), null, c.StaticBackCompat, statFields, staticPre, c.StaticInit, staticCtx: true));
 
 			// Emit this class's collected static-local backing fields as its own members, then restore the sink/path/frame.
 			members.AddRange(classStaticFields);
@@ -5770,8 +5757,8 @@ namespace Keysharp.Compilation.Syntax
 
 			// Pass the #StructPack alignment as a 4th argument when one is in effect (0 = default packing), and a union
 			// member's shared offset as a 5th.
-			ExpressionSyntax[] args = f.OffsetOf != null ? [proto, Str(f.Name), typeValue, Num(f.Pack.ToString()), Str(f.OffsetOf)]
-				: f.Pack != 0 ? [proto, Str(f.Name), typeValue, Num(f.Pack.ToString())]
+			ExpressionSyntax[] args = f.OffsetOf != null ? [proto, Str(f.Name), typeValue, Num(f.Pack.ToString(System.Globalization.CultureInfo.InvariantCulture)), Str(f.OffsetOf)]
+				: f.Pack != 0 ? [proto, Str(f.Name), typeValue, Num(f.Pack.ToString(System.Globalization.CultureInfo.InvariantCulture))]
 				: [proto, Str(f.Name), typeValue];
 			return ExprStmt(Inv(Access("Keysharp.Builtins.Objects.DefineStructFieldOnPrototype"), args));
 		}
@@ -5781,10 +5768,12 @@ namespace Keysharp.Compilation.Syntax
 
 		// __Init / static__Init: optionally chain the base prototype's __Init, then run extra prologue statements
 		// (typed struct-field registrations) and set each field.
-		private MemberDeclarationSyntax InitMethod(string name, string baseProtoType, IEnumerable<ClassField> fields,
+		private MemberDeclarationSyntax InitMethod(string name, string baseProtoType, bool? backCompat, IEnumerable<ClassField> fields,
 			IEnumerable<StatementSyntax> prologue = null, List<Stmt> extra = null, bool staticCtx = false)
 		{
 			var savedStamped = _stamped; _stamped = false;
+			var savedCompat = _currentCompat;
+			_currentCompat = ModeVersion(backCompat);
 			var fieldList = fields as IList<ClassField> ?? fields.ToList();
 			var extraList = extra;
 			var savedThisFuncName = _currentThisFuncName;
@@ -5884,7 +5873,9 @@ namespace Keysharp.Compilation.Syntax
 			_pendingScopeClosureInits = savedClosureInits;
 			_currentThisFuncName = savedThisFuncName;
 			_stamped = savedStamped;
-			return ObjMethod(name, ParamThis(), block);
+			var method = ObjMethod(name, ParamThis(), block, CompatAttr());
+			_currentCompat = savedCompat;
+			return method;
 		}
 
 		// Share tuple construction so Roslyn need not bind a tuple expression at each super access.
@@ -5932,7 +5923,7 @@ namespace Keysharp.Compilation.Syntax
 			var saved = _inMethod; _inMethod = true;
 			var savedStatic = _currentMethodStatic; _currentMethodStatic = m.Static;
 			var savedCompat = _currentCompat;
-			_currentCompat = ScanRequires(m.Body?.Body) ?? _currentCompat;   // a `#Requires` in the method body sets its mode
+			_currentCompat = ModeVersion(m.BackCompat);
 			var body = LowerCallableBody(paramLowers, m.Body, m.ArrowBody, implName,
 				thisFuncName, out var scope, byRefParams, m.Params);
 			_inMethod = saved; _currentMethodStatic = savedStatic;
@@ -5947,6 +5938,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private List<MemberDeclarationSyntax> LowerProperty(ClassProperty pr)
 		{
+			var savedCompat = _currentCompat;
 			var result = _scratchListMembersDangerous.Get();
 			result.Clear();
 			var (idxLowers, byRefParams) = ParamSets(pr.Params, hasReceiver: true);
@@ -5960,16 +5952,19 @@ namespace Keysharp.Compilation.Syntax
 
 			if (pr.HasGet)
 			{
+				_currentCompat = ModeVersion(pr.GetBackCompat);
 				var thisFuncName = ClassMemberFuncName(pr.Name, pr.Static) + ".Get";
 				var savedM = _inMethod; var savedS = _currentMethodStatic; _inMethod = true; _currentMethodStatic = pr.Static;
 				var body = LowerCallableBody(new HashSet<string>(idxLowers, StringComparer.OrdinalIgnoreCase), pr.GetBody, pr.GetArrow, getterName,
 					thisFuncName, out var scope, byRefParams, pr.Params);
 				_inMethod = savedM; _currentMethodStatic = savedS;
 				var ps = SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(Prepend(ThisParam(), IdxParams())));
-				result.Add(ObjMethod(getterName, ps, body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. scope.Labels]));
+				result.Add(ObjMethod(getterName, ps, body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. CompatAttr(), .. scope.Labels]));
 			}
 			if (pr.HasSet)
 			{
+				_currentCompat = savedCompat;
+				_currentCompat = ModeVersion(pr.SetBackCompat);
 				var thisFuncName = ClassMemberFuncName(pr.Name, pr.Static) + ".Set";
 				var setParams = new HashSet<string>(idxLowers, StringComparer.OrdinalIgnoreCase) { "value" };
 				var savedM = _inMethod; var savedS = _currentMethodStatic; _inMethod = true; _currentMethodStatic = pr.Static;
@@ -5982,8 +5977,9 @@ namespace Keysharp.Compilation.Syntax
 				_scratchPropertyAll.AddRange(idx);
 				_scratchPropertyAll.Add(SyntaxFactory.Parameter(SyntaxFactory.Identifier(NameMangler.Escape("value"))).WithType(ObjType));
 				result.Add(ObjMethod(setterName, SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(_scratchPropertyAll)),
-					body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. scope.Labels]));
+					body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. CompatAttr(), .. scope.Labels]));
 			}
+			_currentCompat = savedCompat;
 			_scratchListMembersDangerous.Return(result);//Dangerous: the caller must immediately use the returned list and not hold it across another LowerProperty call.
 			return result;
 		}
@@ -6019,7 +6015,7 @@ namespace Keysharp.Compilation.Syntax
 			bool hadAlias = aliasInBody && _inlineAliases.TryGetValue(selfName, out savedAlias);
 			if (aliasInBody) _inlineAliases[selfName] = () => ArrowSelfRef(implName);
 			var savedCompat = _currentCompat;
-			_currentCompat = ScanRequires(fa.BlockBody?.Body) ?? _currentCompat;
+			_currentCompat = ModeVersion(fa.BackCompat);
 			var body = LowerCallableBody(paramLowers, fa.BlockBody, fa.BlockBody == null ? fa.Body : null, implName,
 				thisFuncName, out var scope, byRefParams, fa.Params, capturing: true);
 			if (aliasInBody) { if (hadAlias) _inlineAliases[selfName] = savedAlias; else _inlineAliases.Remove(selfName); }
@@ -6073,7 +6069,7 @@ namespace Keysharp.Compilation.Syntax
 			var implName = "FN_" + nameLower + "_" + (++_lambdaCounter);
 			var (paramLowers, byRefParams) = ParamSets(fd.Params);
 			var savedCompat = _currentCompat;
-			_currentCompat = ScanRequires(fd.Body?.Body) ?? _currentCompat;   // nested-function `#Requires` (restored after)
+			_currentCompat = ModeVersion(fd.BackCompat);
 			var body = LowerCallableBody(paramLowers, fd.Body, fd.ArrowBody, implName, fd.Name,
 				out var scope, byRefParams, fd.Params, capturing: true, staticNested: fd.Static);
 			(_scope.Functions ??= new(StringComparer.OrdinalIgnoreCase))[nameLower] = scope;
@@ -6143,12 +6139,15 @@ namespace Keysharp.Compilation.Syntax
 		private static readonly List<Param> HotCallbackParams = [new Param("thishotkey", null, false, false, false)];
 
 		// Emits a callback method (`public static object <name>(object thishotkey) { … }`) in the declaring module.
-		private string EmitHotCallback(Block body, string name)
+		private string EmitHotCallback(Block body, string name, bool? backCompat)
 		{
+			var savedCompat = _currentCompat;
+			_currentCompat = ModeVersion(backCompat);
 			// AutoHotkey builds every hotkey, hotstring and #HotIf body from one `<Hotkey>(ThisHotkey)` template
 			// (Script::CreateHotFunc), so that is the name A_ThisFunc reports inside all three.
 			var lowered = LowerCallableBody(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "thishotkey" }, body, null, name, "<Hotkey>", out var scope);
-			_hotMembers.Add(ObjMethod(name, ParamDecls(HotCallbackParams, includeThis: false), lowered, scope.Labels));
+			_hotMembers.Add(ObjMethod(name, ParamDecls(HotCallbackParams, includeThis: false), lowered, [.. CompatAttr(), .. scope.Labels]));
+			_currentCompat = savedCompat;
 			return name;
 		}
 
@@ -6164,7 +6163,7 @@ namespace Keysharp.Compilation.Syntax
 			else
 			{
 				var block = hk.Body as Block ?? new Block(new List<Stmt> { hk.Body });
-				fnName = EmitHotCallback(block, "__Hotkey_" + (++_hotCount));
+				fnName = EmitHotCallback(block, "__Hotkey_" + (++_hotCount), hk.BackCompat);
 			}
 			foreach (var trig in hk.Triggers)
 			{
@@ -6191,7 +6190,7 @@ namespace Keysharp.Compilation.Syntax
 				else
 				{
 					var block = hs.Body as Block ?? new Block(new List<Stmt> { hs.Body ?? new Block(new List<Stmt>()) });
-					fnName = EmitHotCallback(block, "__Hotstring_" + (++_hotCount));
+					fnName = EmitHotCallback(block, "__Hotstring_" + (++_hotCount), hs.BackCompat);
 				}
 				funcArg = FuncBind(CurrentModuleOwner + "." + fnName, hs.Func?.Params);
 			}
@@ -6265,14 +6264,14 @@ namespace Keysharp.Compilation.Syntax
 			var fnName = EmitHotCallback(new Block(new List<Stmt>
 			{
 				new ReturnStmt(cond) { Line = d.Line, Column = d.Column, File = d.File }
-			}), "__HotIf_" + (++_hotCount));
+			}), "__HotIf_" + (++_hotCount), d.BackCompat);
 			AddDhhr(d, ExprStmt(Inv(Access("Keysharp.Builtins.Keyboard.HotIf"), FuncBind(CurrentModuleOwner + "." + fnName))));
 		}
 
 		private MemberDeclarationSyntax LowerFunction(FunctionDecl f)
 		{
 			var savedCompat = _currentCompat;
-			_currentCompat = ScanRequires(f.Body?.Body) ?? _currentCompat;   // a `#Requires` in the body sets this function's mode
+			_currentCompat = ModeVersion(f.BackCompat);
 			var (paramLowers, byRefParams) = ParamSets(f.Params);
 			var implName = NameMangler.FunctionMethod(f.Name);
 			var body = LowerCallableBody(paramLowers, f.Body, f.ArrowBody, implName, f.Name, out var scope, byRefParams, f.Params);
@@ -6905,7 +6904,8 @@ namespace Keysharp.Compilation.Syntax
 		private FunctionDecl ArrowDecl(FatArrowExpr fa)
 		{
 			if (!_arrowDecls.TryGetValue(fa, out var fd))
-				_arrowDecls[fa] = fd = new(fa.Name, fa.Params, fa.BlockBody, fa.BlockBody == null ? fa.Body : null) { Line = fa.Line, Column = fa.Column, File = fa.File };
+				_arrowDecls[fa] = fd = new(fa.Name, fa.Params, fa.BlockBody, fa.BlockBody == null ? fa.Body : null)
+				{ BackCompat = fa.BackCompat, Line = fa.Line, Column = fa.Column, File = fa.File };
 
 			return fd;
 		}
@@ -7534,7 +7534,7 @@ namespace Keysharp.Compilation.Syntax
 				if (t.StartsWith("0b") || t.StartsWith("0B")) { v = System.Convert.ToInt64(t[2..], 2); return true; }
 				if (t.StartsWith("0o") || t.StartsWith("0O")) { v = System.Convert.ToInt64(t[2..], 8); return true; }
 				if (t.IndexOfAny(new[] { '.', 'e', 'E' }) >= 0) return false;
-				return long.TryParse(t, out v);
+				return long.TryParse(t, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v);
 			}
 			catch { return false; }
 		}

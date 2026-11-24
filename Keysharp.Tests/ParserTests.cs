@@ -2,6 +2,79 @@ namespace Keysharp.Tests;
 
 public class ParserTests : TestRunner
 {
+	private const string SafeHeader = "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
+
+	[Test, Category("Parser")]
+	public void SpacedStarIsACall() => AssertCompileError("F(p*) => 0\nF * 2\n", "unexpected '*'");
+
+	[Test, Category("Parser")]
+	public void SpacedBracketIsACall() => AssertCompileError("a := [1]\na [ 1] := 5\n", "unsupported assignment target");
+
+	[TestCase("try {\nthrow Error()\n}\n", "#Include inner.ahk\ncatch {\nf := () {\n}\n}\nAfter() {\n}\n", "f=2.0 after=2.0")]
+	[TestCase("#Requires AutoHotkey v2.1-alpha\ntry {\nthrow Error()\n}\n", "#Include inner.ahk\ncatch {\nf := () {\n}\n}\nAfter() {\n}\n", "f=2.0 after=2.0")]
+	[TestCase("try {\nthrow Error()\n}\n", "#Include inner.ahk\ncatch {\n#Requires AutoHotkey v2.1-alpha\nf := () {\n}\n}\nAfter() {\n}\n", "f=2.1 after=2.1")]
+	[TestCase("if false {\n}\n", "#Include inner.ahk\nelse {\nf := () {\n}\n}\nAfter() {\n}\n", "f=2.0 after=2.0")]
+	[Category("Parser")]
+	public void StatementAcrossAnInclude(string inner, string outer, string expected)
+	{
+		const string mode = "Mode(f) => (f() ?? \"none\") == \"none\" ? \"2.1\" : \"2.0\"\n";
+		var output = RunParserFiles(("main.ahk", SafeHeader + mode + "f := 0\n#Include outer.ahk\nFileAppend(\"f=\" Mode(f) \" after=\" Mode(After), \"*\")\n"),
+			("outer.ahk", outer), ("inner.ahk", inner));
+		Assert.That(output, Is.EqualTo(expected));
+	}
+
+	[TestCase("try {\nthrow Error()\n}\n", "catch {\nf := () {\n}\n}\n")]
+	[TestCase("if false {\n}\n", "else {\nf := () {\n}\n}\n")]
+	[Category("Parser")]
+	public void StatementAcrossAnIncludeIntoTheMainFile(string inner, string tail)
+	{
+		var output = RunParserFiles(("main.ahk", SafeHeader + "f := 0\n#Include inner.ahk\n" + tail + "FileAppend((f() ?? \"none\") == \"none\" ? \"2.1\" : \"2.0\", \"*\")\n"),
+			("inner.ahk", inner));
+		Assert.That(output, Is.EqualTo("2.0"));
+	}
+
+	[Test, Category("Parser")]
+	public void StatementAcrossAnIncludeAndAModule()
+	{
+		var output = RunParserFiles(("main.ahk", SafeHeader + "#Include outer.ahk\n"),
+			("outer.ahk", "#Include inner.ahk\ncatch {\nDee() {\n}\nFileAppend(\"span\", \"*\")\n}\n"),
+			("inner.ahk", "#Module M\ntry {\nthrow Error(\"x\")\n}\n"));
+		Assert.That(output, Is.EqualTo("span"));
+	}
+
+	[Test, Category("Parser"), Category("Internal")]
+	public void CompilationCulture()
+	{
+		var culture = System.Globalization.CultureInfo.CurrentCulture;
+		try
+		{
+			foreach (var tag in new[] { "", "tr-TR", "sv-SE", "fa-IR" })
+			{
+				System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(tag);
+				Assert.That(Keysharp.Internals.Input.Keyboard.HotkeyDefinition.ConvertAltTab("SHIFTALTTAB", false), Is.Not.Zero, tag);
+				Assert.That(RunParserFiles(("main.ahk", SafeHeader + "#Import \"lib.ahk\" { IIndex, F, S }\nFileAppend(F() == -6.25 && S().Size == 4 && IIndex == 31 ? \"pass\" : \"fail\", \"*\")\n"),
+					("lib.ahk", "IIndex := 0x1F\nF(a := -2, b := -1.5) => a + b + (3 - 7) + 1.25\nstruct S {\n#StructPack 2\na : Int32\n}\n")), Is.EqualTo("pass"), tag);
+			}
+		}
+		finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+	}
+
+	private string RunParserFiles(params (string Name, string Source)[] files)
+	{
+		var root = Path.Combine(Path.GetTempPath(), "ks-parser-" + Guid.NewGuid().ToString("N"));
+		_ = Directory.CreateDirectory(root);
+		try
+		{
+			foreach (var (name, source) in files) File.WriteAllText(Path.Combine(root, name), source);
+			return RunScript(Path.Combine(root, files[0].Name), "parser_include", true, false).Trim();
+		}
+		finally
+		{
+			try { Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
 	private static (byte[] Bytes, string Error) Compile(string source) => CompileRaw("#ErrorStdOut\n" + source);
 
 	// Compiles the source exactly as written, with no leading directive. Only a case whose subject is the FIRST
