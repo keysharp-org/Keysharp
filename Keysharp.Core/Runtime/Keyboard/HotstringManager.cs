@@ -5,37 +5,17 @@ namespace Keysharp.Runtime.Keyboard
 	[PublicHiddenFromUser]
 	public static class HotstringManager
 	{
+		/// <summary>Registers a declared hotstring with its module's #SuspendExempt state.</summary>
 		public static object AddHotstring(
 			string name,
 			KeysharpFunc funcObj,
 			ReadOnlySpan<char> options,
 			string hotstring,
 			string replacement,
-			bool hasContinuationSection,
-			int suspend = 0)
-			=> AddDeclaration(name, funcObj, options, hotstring, replacement, hasContinuationSection, suspend, false);
-
-		public static object AddHotstring(
-			string name,
-			KeysharpFunc funcObj,
-			ReadOnlySpan<char> options,
-			string hotstring,
-			string replacement,
-			bool hasContinuationSection,
-			bool suspendExempt)
-			=> AddDeclaration(name, funcObj, options, hotstring, replacement, hasContinuationSection, 0, suspendExempt);
-
-		private static object AddDeclaration(
-			string name,
-			KeysharpFunc funcObj,
-			ReadOnlySpan<char> options,
-			string hotstring,
-			string replacement,
-			bool hasContinuationSection,
-			int suspend,
-			bool suspendExempt)
+			bool hasContinuationSection)
 		{
-			var manager = Script.TheScript.HotstringManager;
+			var script = Script.TheScript;
+			var manager = script.HotstringManager;
 			var result = manager.AddHotstring(
 				name,
 				funcObj,
@@ -43,11 +23,17 @@ namespace Keysharp.Runtime.Keyboard
 				hotstring,
 				replacement,
 				hasContinuationSection,
-				suspend,
-				suspendExempt);
+				declarationSuspendExempt: script.DeclarationDefaults.DeclarationSuspendExempt);
 			if (result is Keysharp.Internals.Input.Keyboard.HotstringDefinition { suspended: 0 })
 				manager.enabledCount++;
 			return result;
 		}
+
+		/// <summary>
+		/// What #Hotstring NoMouse sets. Unlike Hotstring("MouseReset"), it leaves the hooks alone, as the declarations
+		/// manifest them once they have all registered.
+		/// </summary>
+		public static void SetMouseReset(bool reset)
+			=> Script.TheScript.HotstringManager.hsResetUponMouseClick = reset;
 	}
 }

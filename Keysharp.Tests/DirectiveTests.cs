@@ -598,7 +598,7 @@ public class DirectiveTests : TestRunner
 	[Test, Category("Directives")]
 	public void SuspendExemptModuleOrder()
 	{
-		const string source = "#ErrorStdOut\n#Warn All, StdOut\n#NoTrayIcon\n#SuspendExempt false\nF1::return\n"
+		const string source = "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n#SuspendExempt false\nF1::return\n"
 			+ "#import \"module_suspend_exempt_target\"\n#Module Tail\nF3::return\n";
 		var compiler = new CompilerHelper();
 		var (assemblyBytes, diagnostics, _) = compiler.CompileCodeToByteArray(source,

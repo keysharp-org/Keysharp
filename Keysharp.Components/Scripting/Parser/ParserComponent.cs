@@ -1,4 +1,6 @@
 using Keysharp.Components.Scripting;
+using Keysharp.Parsing.Lexing;
+using Keysharp.Parsing.Syntax;
 
 namespace Keysharp.Components.Scripting.Parser;
 
@@ -9,13 +11,39 @@ public sealed class ParserComponent : IScriptSyntaxValidator, IScriptTokenizer
 
 	public IReadOnlyList<ScriptToken> Tokenize(string source)
 	{
-		var tokens = Keysharp.Parsing.Lexing.Lexer.Tokenize(source ?? "");
+		var tokens = TokenizeSource(source ?? "");
 		var result = new ScriptToken[tokens.Count];
 
 		for (var i = 0; i < tokens.Count; i++)
 			result[i] = new(ToKind(tokens[i].Kind), tokens[i].Offset, tokens[i].Length);
 
 		return result;
+	}
+
+	/// <summary>
+	/// Tokenizes a whole source, reading each hotstring body as a compilation does from the #Module and #Hotstring
+	/// lines before it. Unlike a compilation it evaluates no #If and reads no #Include.
+	/// </summary>
+	internal static List<Token> TokenizeSource(string source)
+	{
+		var context = new ModuleDeclarationContext();
+		var module = context.Root;
+		HotstringDeclarationOptions options = default;
+		var lexer = new Lexer(source);
+		var tokens = lexer.Tokenize();
+
+		for (var i = 0; i < tokens.Count; i++)
+		{
+			if (tokens[i].Kind == TokenKind.HotstringBody)
+			{
+				lexer.Resume(tokens, options.BodyIsCode(lexer.PendingBody));
+				i--;   // the body's place now holds the first token lexed after it
+			}
+			else
+				_ = context.Follow(tokens, i, true, ref module, ref options);
+		}
+
+		return tokens;
 	}
 
 	/// <summary>

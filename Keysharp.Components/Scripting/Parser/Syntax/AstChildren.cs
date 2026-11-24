@@ -44,6 +44,7 @@ namespace Keysharp.Parsing.Syntax
 			ClassDecl type => new(ClassParts(type)),
 			AppDirective app => One(app.Value),
 			StartupDirective startup => One(startup.Value),
+			DirectiveStmt directive => One(directive.Condition),
 			_ => default
 		};
 

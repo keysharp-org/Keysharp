@@ -69,6 +69,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private ModuleSource ImportSource(ImportDirective directive) => _importModules.GetValueOrDefault(directive);
 		private ModuleSource AhkSource => new(_ahkModule, _ahkModule == null ? typeof(Ahk) : null);
+		private ModuleGroup OwningFile(ModInfo module) => module.IsAhk ? _mainGroup : module.Group;
 
 		private ModuleSource FindNamedModule(ModuleGroup group, string name)
 		{
@@ -101,7 +102,7 @@ namespace Keysharp.Compilation.Syntax
 
 		// The module a #Module directive names, reopened or created with any parent it lacks, or null when the name is
 		// rejected. A nested module belongs to its parent's group but is not one of its names: only its parent finds it.
-		private ModInfo DeclareModule(DirectiveStmt directive, List<Stmt> body, ModuleGroup group, List<ModInfo> mods)
+		private ModInfo DeclareModule(DirectiveStmt directive, List<Stmt> body, ModuleGroup group, List<ModInfo> mods, WarnSettings inheritedWarnings)
 		{
 			var name = (directive.Args ?? "").Trim();
 			var segments = name.Split(':');
@@ -128,7 +129,7 @@ namespace Keysharp.Compilation.Syntax
 				var owner = parent?.Group ?? group;
 				// The class is named once every module's members are known.
 				var created = new ModInfo { Name = parent == null ? segment : parent.Name + ":" + segment,
-					Enclosing = parent ?? (owner == _mainGroup ? null : owner.Root), Group = owner,
+					Enclosing = parent ?? (owner == _mainGroup ? null : owner.Root), Group = owner, Warn = inheritedWarnings,
 					Dir = System.IO.Path.GetDirectoryName(owner.Path) ?? _includeDir };
 				mods.Add(created);
 				return created;
@@ -142,6 +143,7 @@ namespace Keysharp.Compilation.Syntax
 				if (StringComparer.OrdinalIgnoreCase.Equals(segments[0], "AHK"))
 				{
 					module.IsAhk = true;
+					module.Warn = WarnSettings.Default;
 					module.Compat = Script.DefaultCompatibilityVersion;   // it exists already, so its directive only reopens it
 					(module.ClassName, module.Enclosing) = ("AHK", null);
 					_ahkModule = module;
@@ -164,6 +166,7 @@ namespace Keysharp.Compilation.Syntax
 			var mods = new List<ModInfo> { group.Root };
 			var current = group.Root;
 			current.Compat = Script.DefaultCompatibilityVersion;
+			current.Warn = WarnSettings.Default;
 			// The mode a definition takes, as AutoHotkey's load-time mBackCompatMode: a file starts in v2.0 mode whatever imports
 			// it, an #Include in the mode its includer had there, and the end of an #Include restores that. Only creating a module
 			// changes it, not reopening one.
@@ -175,23 +178,15 @@ namespace Keysharp.Compilation.Syntax
 			var modules = new Dictionary<int, ModInfo>();
 			ModInfo ModuleOf(int inclusion) => modules.TryGetValue(inclusion, out var module) ? module
 				: modules[inclusion] = _includeParents[inclusion] < 0 ? group.Root : ModuleOf(_includeParents[inclusion]);
-			// Each change of module clears the criterion, as AutoHotkey's CloseCurrentModule does, which also runs before an
-			// imported file loads. The reset takes the statement's place in load order, ahead of what the statement registers.
-			static void ClearHotIf(ModInfo module, Stmt at) => AddModuleStatement(module, new DirectiveStmt("HotIf", "")
-			{
-				Line = at.Line, Column = at.Column, File = at.File, SourceOrder = at.SourceOrder, Inclusion = at.Inclusion
-			});
-			if (group != _mainGroup && body.Count > 0) ClearHotIf(current, body[0]);
-
 			foreach (var statement in body)
 			{
-				if (ModuleOf(statement.Inclusion) is var opened && opened != current)
-					ClearHotIf(current = opened, statement);
+				current = ModuleOf(statement.Inclusion);
 				if (statement is DirectiveStmt directive && StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "Module"))
 				{
-					var next = DeclareModule(directive, body, group, mods) ?? current;
-					if (next != current)
-						ClearHotIf(current = next, directive);
+					var next = DeclareModule(directive, body, group, mods, WarningsOf(current)) ?? current;
+					next.Warn ??= WarningsOf(current);
+					current = next;
+					if (OwningFile(current) != group) current.OtherFiles.TryAdd(group, directive);
 					modules[directive.Inclusion] = current;
 					if (current.Compat == null) modes[directive.Inclusion] = current.Compat = group.Root.Compat;
 				}
@@ -202,7 +197,10 @@ namespace Keysharp.Compilation.Syntax
 				}
 				else
 				{
+					var directivesBefore = current.BodyDirectives.Count;
 					AddModuleStatement(current, statement);
+					foreach (var found in current.BodyDirectives.Skip(directivesBefore).OrderBy(item => item.SourceOrder))
+						if (StringComparer.OrdinalIgnoreCase.Equals(found.Name, "Warn")) ApplyWarnDirective(found, current);
 					CollectNestedImports(statement, current.ModuleBindings);
 					if (RequiresMode(statement) is { } required)
 					{
@@ -268,7 +266,7 @@ namespace Keysharp.Compilation.Syntax
 								try
 								{
 									var text = System.IO.File.ReadAllText(file);
-									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath, scriptDir: _includeDir);
+									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath, scriptDir: _includeDir, imported: true);
 									_errorStdOutActive |= program.ErrorStdOut;
 									var fileName = System.IO.Path.GetFileName(file);
 									foreach (var diagnostic in diagnostics)

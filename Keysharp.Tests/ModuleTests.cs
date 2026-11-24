@@ -1114,6 +1114,9 @@ public partial class ModuleTests : TestRunner
 	public void Order() => Assert.IsTrue(TestScript("module-order", false));
 
 	[Test, Category("Module")]
+	public void DeclarationDefaults() => Assert.IsTrue(TestScript("module-declaration-defaults", false));
+
+	[Test, Category("Module")]
 	public void ScopedImport() => Assert.IsTrue(TestScript("module-scoped-import", false));
 
 	[Test, Category("Module")]

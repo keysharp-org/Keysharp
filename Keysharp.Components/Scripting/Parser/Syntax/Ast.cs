@@ -336,6 +336,7 @@ namespace Keysharp.Parsing.Syntax
 	{
 		public readonly string Name;
 		public readonly string Args;
+		public Expr Condition;
 		public DirectiveStmt(string name, string args) { Name = name; Args = args; }
 	}
 

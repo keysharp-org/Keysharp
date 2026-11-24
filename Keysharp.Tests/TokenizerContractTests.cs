@@ -31,6 +31,7 @@ public class TokenizerContractTests : TestRunner
 			"^!a::MsgBox('hi')\n",                                   // hotkey
 			"a::b\n",                                                // remap
 			":*:btw::by the way ; stripped\n",                       // hotstring with a stripped comment
+			"#Hotstring X\n::a::MsgBox 1 ; c\n::b::{ ; block\nx := 1\n}\n", // hotstrings whose bodies are code
 			"x := 1\n(\n  + 2\n)\n",                                 // code continuation section
 			"x := 1\n(Join`s LTrim ; opts and a comment\n  + 2\n)\n", // …with options
 			"a := Array(\n(Join,\n1\n2\n)\n)\n",                     // …with a Join that is merged in as syntax
@@ -72,6 +73,36 @@ public class TokenizerContractTests : TestRunner
 		Assert.That(body.Count, Is.EqualTo(1));
 		Assert.That(src.Substring(body[0].Offset, body[0].Length), Does.Contain("public static int F()"));
 		Assert.That(ScriptTokenKind.CSharpBlock.Category(), Is.EqualTo(ScriptTokenCategory.EmbeddedCode));
+	}
+
+	/// <summary>
+	/// A hotstring body is code or text by its module's #Hotstring options, as the compiler reads it: a module starts
+	/// with the default options, and reopening one resumes the options it had.
+	/// </summary>
+	[Test, Category("Parser")]
+	public void HotstringBodyFollowsModuleOptions()
+	{
+		var src = "#Hotstring X\n#Module B\n::a::MsgBox 1\n";
+		var toks = Tokenizer.Tokenize(src);
+		var expansion = toks.Single(t => t.Kind == ScriptTokenKind.HotstringExpansion);
+		Assert.That(src.Substring(expansion.Offset, expansion.Length), Is.EqualTo("MsgBox 1"), "B does not inherit X");
+		Assert.That(toks.Any(t => t.Kind == ScriptTokenKind.Number), Is.False);
+
+		src = "#Module B\n#Hotstring X\n#Module C\n#Module B\n::a::MsgBox 1\n";
+		toks = Tokenizer.Tokenize(src);
+		Assert.That(toks.Any(t => t.Kind == ScriptTokenKind.HotstringExpansion), Is.False, "the reopened B keeps X");
+		var call = toks.Single(t => t.Kind == ScriptTokenKind.Identifier && src.Substring(t.Offset, t.Length) == "MsgBox");
+		Assert.That(call.Offset, Is.EqualTo(src.IndexOf("MsgBox", StringComparison.Ordinal)));
+		Assert.That(toks.Count(t => t.Kind == ScriptTokenKind.Number), Is.EqualTo(1));
+
+		src = "::a::text ; note\nz := 1\n";
+		toks = Tokenizer.Tokenize(src);
+		Assert.That(toks.Select(t => t.Kind), Is.EqualTo(new[]
+		{
+			ScriptTokenKind.HotstringTrigger, ScriptTokenKind.DoubleColon, ScriptTokenKind.HotstringExpansion, ScriptTokenKind.Comment,
+			ScriptTokenKind.Newline, ScriptTokenKind.Identifier, ScriptTokenKind.Assign, ScriptTokenKind.Number, ScriptTokenKind.Newline,
+			ScriptTokenKind.EndOfFile
+		}), "lexing continues after a text body, with one end of file");
 	}
 
 	/// <summary>The component must declare the capability, or the registry will not hand it out.</summary>
@@ -117,11 +148,12 @@ public class TokenizerContractTests : TestRunner
 			"v := Array(\n(Join,\na\nb\n)\n(Join,\nc\nd\n)\n)\n",         // two sections on one logical line
 			"s := \"\n(LTrim\n  banner\n)\"\nq := 3\n",                   // string continuation section
 			"(Joinpp\nFileA\nend \"x\"\n)\nw := 4\n",                     // a section opening the file
+			"#Hotstring X\n::a::MsgBox 1 ; c\n:X0:b::text ; c\nz := 1\n",  // lexing resumed after hotstring bodies
 		};
 
 		foreach (var src in sources)
 		{
-			foreach (var t in Lexer.Tokenize(src))
+			foreach (var t in ParserComponent.TokenizeSource(src))
 			{
 				if (t.Kind == TokenKind.EOF)
 					continue;
@@ -151,7 +183,7 @@ public class TokenizerContractTests : TestRunner
 		// The mapping is private, so check by name instead: every internal kind needs a contract counterpart.
 		foreach (var kind in Enum.GetValues<TokenKind>())
 		{
-			if (kind == TokenKind.Unknown)
+			if (kind is TokenKind.Unknown or TokenKind.HotstringBody)
 				continue;
 
 			var expected = kind == TokenKind.EOF ? nameof(ScriptTokenKind.EndOfFile) : kind.ToString();

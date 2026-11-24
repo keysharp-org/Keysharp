@@ -169,27 +169,16 @@ namespace Keysharp.Compilation.Syntax
 		private string _currentModuleClass = "__Main";   // the module class being lowered — used to qualify module-level
 														 // field references from inside a (nested) class method (`Program.<Mod>.field`)
 		// Hotkey/hotstring/remap support: callbacks in their declaring module and the DHHR list
-		// (Directives/Hotkeys/Hotstrings/Remaps registration calls) emitted into Program.AutoExecSection.
+		// (Directives/Hotkeys/Hotstrings/Remaps registration calls) emitted into that module's RegisterDeclarations.
 		private readonly List<MemberDeclarationSyntax> _hotMembers = new();
-		// Every module's registrations, which run in load order as AutoHotkey's directives and definitions take effect.
+		// The current module's registrations, returned in source order by LowerProgramBody.
 		private readonly List<(long SourceOrder, StatementSyntax Statement)> _dhhr = new();
-		private bool _dhhrHotIf;
-		private readonly List<StatementSyntax> _dhhrPrelude = new();
+		private string[] _declarationModules = [];
 		private readonly HashSet<string> _startupModules = new(System.StringComparer.Ordinal);
-		private const string DeclarationSuspendExemptVariable = "KS_suspendExempt";
-		// The variable is declared only when a registration reads it, and #SuspendExempt assigns it only then, as Roslyn
-		// reports a variable which is assigned but never read.
-		private bool _suspendExemptRead;
 		private void AddDhhr(Stmt source, StatementSyntax statement)
 		{
 			if (statement != null)
 				_dhhr.Add((source.SourceOrder, statement));
-		}
-		// The #SuspendExempt state a hotkey, hotstring or remap registration passes.
-		private ExpressionSyntax SuspendExempt()
-		{
-			_suspendExemptRead = true;
-			return Id(DeclarationSuspendExemptVariable);
 		}
 		private readonly List<ExpressionSyntax> _operatorDeclarations = new();
 		private bool _hasOperatorDeclarations;
@@ -207,7 +196,6 @@ namespace Keysharp.Compilation.Syntax
 		private string _warnExperimental = null;
 		private readonly HashSet<Type> _experimentalTypes = new();
 		private readonly HashSet<Type> _experimentalWarned = new();
-		private string _warnDefaultMode = "MsgBox";
 
 		// Names provided at the module top-level. Keysharp resolves any bare name that isn't a local to a module-level
 		// global field (see LowerName's EnsureGlobalField fallback), so a top-level-assigned name is readable from EVERY
@@ -443,6 +431,8 @@ namespace Keysharp.Compilation.Syntax
 			public bool CompatSet;   // a #Requires set Compat, so a later one does not
 			public readonly HashSet<string> GlobalDeclarations = new(StringComparer.OrdinalIgnoreCase);   // named by a global declaration at any depth
 			public List<Stmt> Body = new();
+			public readonly Dictionary<ModuleGroup, DirectiveStmt> OtherFiles = new();
+			public WarnSettings? Warn;
 			public readonly List<DirectiveStmt> BodyDirectives = new();
 			public readonly List<DeclStmt> GlobalDeclarationStatements = new();
 			// Top-level and control-flow imports bind in the module; callable/class imports retain their lexical scope.
@@ -654,6 +644,7 @@ namespace Keysharp.Compilation.Syntax
 			if (Diagnostics.Count > 0) return null;
 
 			var execOrder = ComputeExecOrder(mods);
+			_declarationModules = [.. mods.Select(module => module.CodeName)];
 
 			var moduleClasses = new Dictionary<ModInfo, ClassDeclarationSyntax>();
 			foreach (var m in mods)
@@ -668,11 +659,11 @@ namespace Keysharp.Compilation.Syntax
 				var importMembers = EmitBoundImports(m);
 				foreach (var export in m.Exports)
 					if (export.Value == ExportK.Variable) EnsureGlobalField(export.Key);
-				var (members, auto) = LowerProgramBody(m);
+				var (members, auto, declarations) = LowerProgramBody(m);
 				if (Diagnostics.Count > 0) return null;
 				// The module's own labels, as LowerProgramBody leaves them.
 				moduleClasses[m] = BuildModuleClass(m, _fieldDecls, members, _pendingLambdas,
-					_hotMembers, auto, importMembers, _moduleCompat, LabelsAttribute());
+					_hotMembers, auto, declarations, importMembers, _moduleCompat, LabelsAttribute());
 			}
 			var enclosed = mods.ToLookup(module => module.Enclosing);
 			ClassDeclarationSyntax WithNested(ModInfo module) => enclosed[module].Any()
@@ -856,8 +847,12 @@ namespace Keysharp.Compilation.Syntax
 		};
 
 		// Registers declarations and lowers a module's members and auto-execute statements after imports are bound.
-		private (List<MemberDeclarationSyntax> members, List<StatementSyntax> auto) LowerProgramBody(ModInfo module)
+		private (List<MemberDeclarationSyntax> members, List<StatementSyntax> auto, List<StatementSyntax> declarations) LowerProgramBody(ModInfo module)
 		{
+			_dhhr.Clear();
+			// Each imported file starts its reopened module's declarations from #Startup's defaults.
+			foreach (var opening in module.OtherFiles.Values)
+				AddDhhr(opening, CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.BeginFileDeclarations"));
 			var body = module.Body;
 			foreach (var s in body)
 			{
@@ -894,7 +889,7 @@ namespace Keysharp.Compilation.Syntax
 
 			// #Warn: apply directive config (location-independent) then run the warning analysis over the whole module,
 			// now that user funcs/classes are registered. Collected warnings are emitted at load time (see BuildOuterAuto).
-			PrescanWarnDirectives(body);
+			SetWarningModes(module);
 			AnalyzeWarnings(body);
 
 			var members = new List<MemberDeclarationSyntax>();
@@ -976,8 +971,9 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var type in _experimentalTypes)
 					if (_experimentalWarned.Add(type))
 						CompileWarnings.Add($"0:0: {Script.GetUserDeclaredName(type) ?? type.Name} is experimental and may change or be removed without deprecation.");
-			_dhhrHotIf |= registrationDirectives.Any(directive => StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "HotIf"));
-			return (members, auto);
+			var declarations = _dhhr.OrderBy(item => item.SourceOrder).Select(item => item.Statement).ToList();
+			_dhhr.Clear();
+			return (members, auto, declarations);
 		}
 
 		private void CompleteModuleBody(List<StatementSyntax> body)
@@ -1867,7 +1863,6 @@ namespace Keysharp.Compilation.Syntax
 				Diag($"{NodeAnchor(d)}#{d.Name}: parameter must be true or false");
 				return true;
 			}
-			ExpressionSyntax BoolNum() => Num(BoolArg() ? "1" : "0");
 			StatementSyntax Set(string target, ExpressionSyntax val) => ExprStmt(Assign(Access(target), val));
 			var True = SyntaxFactory.LiteralExpression(SyntaxKind.TrueLiteralExpression);
 
@@ -1877,13 +1872,13 @@ namespace Keysharp.Compilation.Syntax
 				case "hotiftimeout": return Set("Keysharp.Builtins.Ks.A_HotIfTimeout",
 						NumArg(Keysharp.Builtins.Accessors.DefaultHotIfTimeout));
 				case "inputlevel": return ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetInputLevel"), NumArg(0)));
-				case "suspendexempt": return Set(DeclarationSuspendExemptVariable, BoolArg() ? True : False);
+				case "suspendexempt": return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetSuspendExempt", BoolArg() ? True : False);
 				case "maxthreadsbuffer":
-					return Set("Keysharp.Builtins.Ks.A_MaxThreadsBuffer", BoolNum());
+					return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetMaxThreadsBuffer", BoolArg() ? True : False);
 				case "maxthreadsperhotkey":
 					long.TryParse(args, out var mtph);
-					return Set("Keysharp.Builtins.Ks.A_MaxThreadsPerHotkey", Num(System.Math.Clamp(mtph, 1, 255).ToString()));
-				case "usehook": return Set("MainScript.ForceKeybdHook", BoolArg() ? True : False);
+					return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetMaxThreadsPerHotkey", Num(System.Math.Clamp(mtph, 1, 255).ToString()));
+				case "usehook": return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetUseHook", BoolArg() ? True : False);
 				// #NoTrayIcon is applied through the manifest before any tray chrome is created.
 				case "notrayicon": case "trayicon": case "singleinstance":
 					ApplyManifestDirectiveOnce(d);
@@ -1958,7 +1953,7 @@ namespace Keysharp.Compilation.Syntax
 						return ExprStmt(Inv(Access("Keysharp.Runtime.Script.RequireCapabilities"), Str(caps)));
 					return null;
 				}
-				// #Warn config is applied in a prescan (PrescanWarnDirectives) so it is location-independent (per the
+				// #Warn config is collected while modules are partitioned, so it is location-independent (per the
 				// docs); here it is a no-op. #Nullable / #NoDynamicVars are recognized compile-time hints with no effect.
 				case "warn":
 				case "nullable":
@@ -2538,55 +2533,6 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		// ---- #Warn (compile-time warning analysis) ----
-
-		private static readonly HashSet<string> WarnModeNames = new(System.StringComparer.OrdinalIgnoreCase)
-		{ "MsgBox", "StdOut", "OutputDebug", "Off", "On" };
-		private static string CanonWarnMode(ReadOnlySpan<char> m) => m switch
-		{
-			var s when s.Equals("stdout", System.StringComparison.OrdinalIgnoreCase) => "StdOut",
-			var s when s.Equals("outputdebug", System.StringComparison.OrdinalIgnoreCase) => "OutputDebug",
-			_ => "MsgBox"
-		};
-
-		// Applies one `#Warn [Type], [Mode]` directive to the per-type mode config (see the field declarations).
-		private void ApplyWarnDirective(ReadOnlySpan<char> args)
-		{
-			args = args.Trim();
-			if (args.Length == 0)   // bare `#Warn`: VarUnset + Unreachable + NamedArg on (default mode), LSAG off.
-			{ _warnVarUnset = _warnUnreachable = _warnNamedArg = _warnDefaultMode; _warnLocalSameAsGlobal = null; return; }
-			int comma = args.IndexOf(',');
-			var typeStr = comma < 0 ? args : args[..comma].Trim();
-			var modeStr = comma < 0 ? ReadOnlySpan<char>.Empty : args[(comma + 1)..].Trim();
-			// A lone mode (`#Warn StdOut` / `#Warn Off` / `#Warn On`) sets the program-wide default + the on warnings.
-			if (comma < 0 && WarnModeNames.GetAlternateLookup<ReadOnlySpan<char>>().Contains(typeStr))
-			{
-				if (typeStr.Equals("On", System.StringComparison.OrdinalIgnoreCase))
-				{ _warnVarUnset = _warnUnreachable = _warnNamedArg = _warnDefaultMode; return; }
-				_warnDefaultMode = typeStr.Equals("Off", System.StringComparison.OrdinalIgnoreCase) ? null : CanonWarnMode(typeStr);
-				if (_warnVarUnset != null) _warnVarUnset = _warnDefaultMode;
-				if (_warnUnreachable != null) _warnUnreachable = _warnDefaultMode;
-				if (_warnLocalSameAsGlobal != null) _warnLocalSameAsGlobal = _warnDefaultMode;
-				if (_warnNamedArg != null) _warnNamedArg = _warnDefaultMode;
-				if (_warnExperimental != null) _warnExperimental = _warnDefaultMode;
-				return;
-			}
-			var mode = modeStr.Length == 0 || modeStr.Equals("On", System.StringComparison.OrdinalIgnoreCase) ? _warnDefaultMode
-					 : modeStr.Equals("Off", System.StringComparison.OrdinalIgnoreCase) ? null : CanonWarnMode(modeStr);
-			if (typeStr.Length == 0 || typeStr.Equals("all", System.StringComparison.OrdinalIgnoreCase))
-				_warnVarUnset = _warnUnreachable = _warnLocalSameAsGlobal = _warnNamedArg = _warnExperimental = mode;
-			else if (typeStr.Equals("varunset", System.StringComparison.OrdinalIgnoreCase))
-				_warnVarUnset = mode;
-			else if (typeStr.Equals("unreachable", System.StringComparison.OrdinalIgnoreCase))
-				_warnUnreachable = mode;
-			else if (typeStr.Equals("localsameasglobal", System.StringComparison.OrdinalIgnoreCase))
-				_warnLocalSameAsGlobal = mode;
-			else if (typeStr.Equals("namedarg", System.StringComparison.OrdinalIgnoreCase))
-				_warnNamedArg = mode;
-			else if (typeStr.Equals("experimental", System.StringComparison.OrdinalIgnoreCase))
-				_warnExperimental = mode;
-			else
-				Diag($"#Warn: unrecognized warning type '{typeStr}'");
-		}
 
 		// ---- #CSharp ----
 		private void PrescanCSharpDirectives(ModInfo module)
@@ -3438,14 +3384,6 @@ namespace Keysharp.Compilation.Syntax
 		/// </summary>
 		private StatementSyntax EmitPackageLoad() =>
 			_packages.Count == 0 ? null : ExprStmt(Inv(Access("MainScript.LoadPackages")));
-
-		// Scans the module body for `#Warn` directives up-front so the config is location-independent (per the docs).
-		private void PrescanWarnDirectives(List<Stmt> body)
-		{
-			foreach (var s in body)
-				if (s is DirectiveStmt d && StringComparer.OrdinalIgnoreCase.Equals(d.Name, "Warn"))
-					ApplyWarnDirective(d.Args);
-		}
 
 		// A user-authored #Error/#Warning message, positioned like every other diagnostic ("[file:]line:col: text") so
 		// it points at the directive rather than the top of the main script. Positioning is also what makes it SAFE:
@@ -6212,7 +6150,7 @@ namespace Keysharp.Compilation.Syntax
 			{
 				var text = ExpandCopilotDeclarationAlias(ProcessTriggerText(trig), out _);
 				AddDhhr(hk, ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.AddHotkey"),
-					FuncBind(CurrentModuleOwner + "." + fnName, hk.Func?.Params), UintZero, Str(text), SuspendExempt())));
+					FuncBind(CurrentModuleOwner + "." + fnName, hk.Func?.Params), UintZero, Str(text))));
 			}
 		}
 
@@ -6244,8 +6182,7 @@ namespace Keysharp.Compilation.Syntax
 				var options = colon > 0 ? name.Substring(1, colon - 1) : "";
 				var key = colon > 0 ? name.Substring(colon + 1) : name;
 				AddDhhr(hs, ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotstringManager.AddHotstring"),
-					Str(name), funcArg, Str($"{options}:{key}"), Str(key), Str(expansionText), False,
-					SuspendExempt())));
+					Str(name), funcArg, Str($"{options}:{key}"), Str(key), Str(expansionText), False)));
 			}
 		}
 
@@ -6263,8 +6200,7 @@ namespace Keysharp.Compilation.Syntax
 			if (altTabAction != 0)
 			{
 				AddDhhr(rm, ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.AddHotkey"),
-					Null, SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(altTabAction)), Str(sourceKey),
-					SuspendExempt())));
+					Null, SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(altTabAction)), Str(sourceKey))));
 				return;
 			}
 
@@ -6272,22 +6208,27 @@ namespace Keysharp.Compilation.Syntax
 			// from it must not press them again afterward. The literal `<#<+F23` spelling keeps the generic chord behavior, which does.
 			var firmwareSourceModifiersLR = sourceUsesCopilotAlias ? CopilotFirmwareModifiersLR : 0u;
 			AddDhhr(rm, ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.AddRemap"),
-				Str(sourceKey), Str(targetKey), SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(firmwareSourceModifiersLR)),
-				SuspendExempt())));
+				Str(sourceKey), Str(targetKey), SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(firmwareSourceModifiersLR)))));
 		}
 
-		// `#Hotstring` directive: sets default options (`#Hotstring X`), end chars, or mouse-reset for subsequent
-		// hotstrings (mirrors VisitHotstringDirective). Emitted into the DHHR so it precedes later registrations.
+		// `#Hotstring` directive: sets default options (`#Hotstring X`) for subsequent hotstrings, or the end chars or
+		// mouse reset of the recognizer, which only typing reads. Emitted into the DHHR so it precedes later
+		// registrations. The parser classifies the argument with the same rule for the static X/T/R state.
 		private void LowerHotstringDirective(DirectiveStmt d)
 		{
-			var args = (d.Args ?? "").Trim();
-			if (args.StartsWith("NoMouse", System.StringComparison.OrdinalIgnoreCase))
-				_dhhrPrelude.Add(CallStmt("Keysharp.Builtins.Keyboard.Hotstring", Str("MouseReset"), False));
-			else if (args.StartsWith("EndChars", System.StringComparison.OrdinalIgnoreCase))
-				_dhhrPrelude.Add(CallStmt("Keysharp.Builtins.Keyboard.Hotstring", Str("EndChars"),
-					Str(Keysharp.Parsing.Parser.EscapedString(args.AsSpan("EndChars".Length).Trim().Trim("\"'")))));
-			else
-				AddDhhr(d, CallStmt("Keysharp.Builtins.Keyboard.Hotstring", Str(args.Trim('"', '\''))));
+			switch (HotstringDeclarationOptions.Classify(d.Args, out var value))
+			{
+				case HotstringDirectiveKind.NoMouse:
+					AddDhhr(d, CallStmt("Keysharp.Runtime.Keyboard.HotstringManager.SetMouseReset", False));
+					break;
+				case HotstringDirectiveKind.EndChars:
+					if (value != null)
+						AddDhhr(d, CallStmt("Keysharp.Builtins.Keyboard.Hotstring", Str("EndChars"), Str(Keysharp.Parsing.Parser.EscapedString(value))));
+					break;
+				default:
+					AddDhhr(d, CallStmt("Keysharp.Builtins.Keyboard.Hotstring", Str(value)));
+					break;
+			}
 		}
 
 		// `#HotIf <expr>` registers a hot-criterion: the condition becomes a callback (called with the hotkey name,
@@ -6295,31 +6236,17 @@ namespace Keysharp.Compilation.Syntax
 		// with `HotIf("")`. Emitted into the DHHR at this source position so it brackets the AddHotkey calls.
 		private void LowerHotIf(DirectiveStmt d)
 		{
-			var args = (d.Args ?? "").Trim();
-			if (args.Length == 0)
+			var cond = d.Condition;
+			if (cond == null)
 			{
 				AddDhhr(d, ExprStmt(Inv(Access("Keysharp.Builtins.Keyboard.HotIf"), Str(""))));
 				return;
 			}
-			var cond = ParseExprFragment(args, d, out var err);
-			if (cond == null) { Diag($"#HotIf condition is not a valid expression: '{args}'{(err == null ? "" : $" ({err})")}"); return; }
 			var fnName = EmitHotCallback(new Block(new List<Stmt>
 			{
 				new ReturnStmt(cond) { Line = d.Line, Column = d.Column, File = d.File }
 			}), "__HotIf_" + (++_hotCount));
 			AddDhhr(d, ExprStmt(Inv(Access("Keysharp.Builtins.Keyboard.HotIf"), FuncBind(CurrentModuleOwner + "." + fnName))));
-		}
-
-		// Re-parses a directive's reconstructed expression argument (e.g. a `#HotIf` condition) back into an Expr,
-		// or null if it is not exactly one expression. The caller folds parse errors into its own diagnostic.
-		private static Expr ParseExprFragment(string text, DirectiveStmt directive, out string error)
-		{
-			error = null;
-			if (string.IsNullOrWhiteSpace(text)) return null;
-			var (expr, diags) = Keysharp.Parsing.Syntax.Parser.ParseExpressionWithDiagnostics(text, directive.File, directive.Line);
-			if (diags.Count == 0) return expr;
-			error = diags[0];
-			return null;
 		}
 
 		private MemberDeclarationSyntax LowerFunction(FunctionDecl f)
@@ -7006,7 +6933,7 @@ namespace Keysharp.Compilation.Syntax
 		// hotkey callbacks, then its AutoExecSection and constructor.
 		private ClassDeclarationSyntax BuildModuleClass(ModInfo module, List<MemberDeclarationSyntax> fieldDecls,
 			List<MemberDeclarationSyntax> members, List<MemberDeclarationSyntax> lambdas,
-			List<MemberDeclarationSyntax> hotMembers, List<StatementSyntax> autoStmts, List<MemberDeclarationSyntax> importMembers,
+			List<MemberDeclarationSyntax> hotMembers, List<StatementSyntax> autoStmts, List<StatementSyntax> declarations, List<MemberDeclarationSyntax> importMembers,
 			Semver.SemVersion compat = null, AttributeListSyntax[] labels = null)
 		{
 			var className = module.ClassName;
@@ -7032,6 +6959,7 @@ namespace Keysharp.Compilation.Syntax
 			mm.AddRange(members);
 			if (lambdas != null) mm.AddRange(lambdas);
 			if (hotMembers != null) mm.AddRange(hotMembers);
+			mm.Add(ObjMethod(NameMangler.DeclarationsMethod, EmptyParams(), ModuleBody(declarations)));
 			mm.Add(ObjMethod(NameMangler.AutoExecMethod, EmptyParams(), ModuleBody(autoStmts), labels ?? []));
 			var decl = SyntaxFactory.ClassDeclaration(className)
 				.AddModifiers(PublicTok).WithBaseList(BaseList("Keysharp.Runtime.Module"))
@@ -7170,7 +7098,7 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var module in execOrder)
 					if (_startupModules.Contains(module))
 						stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack.RunModule"),
-							SyntaxFactory.TypeOfExpression(Ty("Program." + module)), Access("Program." + module + "." + NameMangler.StartupMethod))));
+							SyntaxFactory.TypeOfExpression(Ty("Program." + module)), Access("Program." + module + "." + NameMangler.StartupMethod), BoolLit(true))));
 			}
 			if (_capabilityRequirements.Count > 0)
 			{
@@ -7182,20 +7110,9 @@ namespace Keysharp.Compilation.Syntax
 			// Resolve operators before any hook registration, class initialization or module auto-execution can use them.
 			if (_hasOperatorDeclarations && _startupModules.Count == 0)
 				stmts.Add(ExprStmt(Inv(Access("MainScript.Operators.Register"), Id(NameMangler.OperatorManifestField))));
-			if (_suspendExemptRead)
-			{
-				stmts.Add(DeclLocal(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.BoolKeyword)),
-					DeclarationSuspendExemptVariable, False));
-				stmts.Add(CallStmt("Keysharp.Builtins.Keyboard.HotIf", Str("")));
-			}
-			stmts.AddRange(_dhhrPrelude);
-			// The sort is stable, so a directive keeps its place ahead of a definition sharing its source position.
-			foreach (var (_, registration) in _dhhr.OrderBy(item => item.SourceOrder))
-				if (_suspendExemptRead || registration is not ExpressionStatementSyntax
-					{ Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax { Identifier.ValueText: DeclarationSuspendExemptVariable } } })
-					stmts.Add(registration);
-			// The last criterion must not reach the auto-execute code.
-			if (_dhhrHotIf) stmts.Add(CallStmt("Keysharp.Builtins.Keyboard.HotIf", Str("")));
+			foreach (var module in _declarationModules)
+				stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack.RunModuleDeclarations"),
+					SyntaxFactory.TypeOfExpression(Ty("Program." + module)), Access("Program." + module + "." + NameMangler.DeclarationsMethod))));
 			if (_persistent) stmts.Add(CallStmt("Keysharp.Builtins.Flow.Persistent"));
 			stmts.Add(CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.ManifestAllHotkeysHotstringsHooks"));
 			// Run each module's auto-exec in dependency order, in a call stack frame of its own and under that module. AHK's

@@ -1,4 +1,7 @@
 #ErrorStdOut
+#Warn StdOut
+#Warn All, StdOut
+#ErrorStdOut
 #Warn All, StdOut
 #NoTrayIcon
 #SuspendExempt true

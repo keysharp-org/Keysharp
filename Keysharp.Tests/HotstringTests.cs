@@ -61,7 +61,7 @@ public partial class HotstringTests : TestRunner
 		var hotstrings = File.ReadLines(filename);
 		var delimiters = new char[] { ',' };
 		hsm.ClearHotstrings();
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		_ = Keyboard.Hotstring("Reset");
 
 		// As in AutoHotkey, the first hotstring defined fires, so one added before this one may win if it also ends the text.
@@ -112,7 +112,7 @@ public partial class HotstringTests : TestRunner
 	[Test, Category("Hotstring"), NonParallelizable]
 	public void ChangeDefaultOptions()
 	{
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		//End char required.
 		var newVal = false;
 		var origVal = A_DefaultHotstringEndCharRequired;
@@ -187,19 +187,19 @@ public partial class HotstringTests : TestRunner
 		Assert.That(oldVal, Is.Empty);
 		//Exempt from suspend.
 		newVal = true;
-		origVal = hsm.hsSuspendExempt;
+		origVal = s.DeclarationDefaults.SuspendExempt;
 		Assert.That(!newVal, Is.EqualTo(origVal));
 		oldVal = Keyboard.Hotstring("S");
-		Assert.That(hsm.hsSuspendExempt, Is.Not.EqualTo(origVal));
-		Assert.That(newVal, Is.EqualTo(hsm.hsSuspendExempt));
+		Assert.That(s.DeclarationDefaults.SuspendExempt, Is.Not.EqualTo(origVal));
+		Assert.That(newVal, Is.EqualTo(s.DeclarationDefaults.SuspendExempt));
 		Assert.That(oldVal, Is.Empty);
 		//Remove suspend exempt.
 		newVal = false;
-		origVal = hsm.hsSuspendExempt;
+		origVal = s.DeclarationDefaults.SuspendExempt;
 		Assert.That(!newVal, Is.EqualTo(origVal));
 		oldVal = Keyboard.Hotstring("S0");
-		Assert.That(hsm.hsSuspendExempt, Is.Not.EqualTo(origVal));
-		Assert.That(newVal, Is.EqualTo(hsm.hsSuspendExempt));
+		Assert.That(s.DeclarationDefaults.SuspendExempt, Is.Not.EqualTo(origVal));
+		Assert.That(newVal, Is.EqualTo(s.DeclarationDefaults.SuspendExempt));
 		Assert.That(oldVal, Is.Empty);
 		//Reset on trigger.
 		newVal = true;
@@ -307,7 +307,7 @@ public partial class HotstringTests : TestRunner
 		origVal = A_DefaultHotstringOmitEndChar;
 		Assert.That(origVal, Is.False);
 		_ = Keyboard.Hotstring("S0");
-		origVal = hsm.hsSuspendExempt;
+		origVal = s.DeclarationDefaults.SuspendExempt;
 		Assert.That(origVal, Is.False);
 		_ = Keyboard.Hotstring("Z0");
 		origVal = A_DefaultHotstringDoReset;
@@ -329,7 +329,7 @@ public partial class HotstringTests : TestRunner
 		Assert.That(A_DefaultHotstringCaseSensitive, Is.True);
 		Assert.That(A_DefaultHotstringDoBackspace, Is.False);
 		Assert.That(A_DefaultHotstringOmitEndChar, Is.True);
-		Assert.That(hsm.hsSuspendExempt, Is.True);
+		Assert.That(s.DeclarationDefaults.SuspendExempt, Is.True);
 		Assert.That(A_DefaultHotstringDoReset, Is.True);
 		Assert.That(SendRawModes.Raw.ToString(), Is.EqualTo(A_DefaultHotstringSendRaw));
 		Assert.That(A_DefaultHotstringKeyDelay, Is.EqualTo(123L));
@@ -339,7 +339,7 @@ public partial class HotstringTests : TestRunner
 	[Test, Category("Hotstring"), NonParallelizable]
 	public void ChangeEndChars()
 	{
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		var newVal = "newendchars";
 		var origVal = A_DefaultHotstringEndChars;
 		Assert.That(origVal, Is.EqualTo("-()[]{}:;'\"/\\,.?!\r\n \t"));
@@ -359,7 +359,7 @@ public partial class HotstringTests : TestRunner
 		btwtyped = false;
 		btwTypedEvent.Reset();
 		hsm.ClearHotstrings();
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		_ = Keyboard.Hotstring("Reset");
 		_ = Keysharp.Runtime.Keyboard.HotstringManager.AddHotstring("::btw", Functions.Func(Label_9F201721, null), ":btw", "btw", "", false);
 		_ = HotkeyDefinition.ManifestAllHotkeysHotstringsHooks(Script.TheScript);
@@ -1097,7 +1097,7 @@ public partial class HotstringTests : TestRunner
 	{
 		// As in AutoHotkey, the first hotstring defined fires when several match, not the longest one.
 		hsm.ClearHotstrings();
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		var first = hsm.AddHotstring(":*?:bc", null, "*?", "bc", "Y", false);
 		_ = hsm.AddHotstring(":*:abc", null, "*", "abc", "X", false);
 		Assert.That(MatchHotstring("abc"), Is.SameAs(first));
@@ -1191,7 +1191,7 @@ public partial class HotstringTests : TestRunner
 	[Test, Category("Hotstring"), NonParallelizable]
 	public void ResetOnMouseClick()
 	{
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		var newVal = false;
 		var origVal = A_DefaultHotstringNoMouse;
 		Assert.That(origVal, Is.False);
@@ -1278,7 +1278,7 @@ public partial class HotstringTests : TestRunner
 		_ = Keyboard.Hotstring("K0");
 		_ = Keyboard.Hotstring("P0");
 		_ = Keyboard.Hotstring("EndChars", "-()[]{}:;'\"/\\,.?!\r\n \t");
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 		hsm.ClearHotstrings();
 	}
 
@@ -1286,7 +1286,7 @@ public partial class HotstringTests : TestRunner
 	{
 		_ = Keyboard.Hotstring("Reset");
 		hsm.ClearHotstrings();
-		hsm.RestoreDefaults(true);
+		hsm.RestoreDefaults();
 	}
 
 	private HotstringDefinition AddHotstringForMatchTest(string optionPrefix, string trigger)

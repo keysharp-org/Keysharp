@@ -251,8 +251,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Creates context-sensitive hotkeys, hotstrings and remaps. Switching modules clears the condition, including when reopening an earlier module; repeating the current module preserves it. Static declarations are registered before any module auto-execute section runs.",
-                     "tested-by":  "hotkey-hotstring-parsing.ahk; Gui/guitest.ks"
+                     "notes":  "Creates context-sensitive hotkeys, hotstrings and remaps. The condition belongs to a module within one file, including its #Includes. Reopening the module in that file resumes its condition; another imported file starts with none. Static declarations register in module load order before any module body runs.",
+                     "tested-by":  "hotkey-hotstring-parsing.ahk; Gui/guitest.ks; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
                  },
                  {
                      "category":  "Environment/System",
@@ -272,8 +272,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Changes hotstring options or ending characters. Keysharp adds `I<n>` (0 through 100), setting a hotstring default that overrides #InputLevel. Invalid options raise ValueError.",
-                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel"
+                     "notes":  "Changes default hotstring options within the current module and file, including its #Includes. Reopening resumes those options; another imported file starts from defaults. X/T/R determine how declaration bodies are parsed. EndChars and NoMouse remain shared recognizer settings. Keysharp adds I\u003cn\u003e (0 through 100), overriding #InputLevel. Invalid options raise ValueError.",
+                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
                  },
                  {
                      "category":  "Environment/System",
@@ -327,7 +327,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the default input level (0 through 100, omitted: 0) for subsequent hotkeys and hotstrings without an explicit I default. Invalid values are rejected during parsing.",
+                     "notes":  "Sets the default input level (0 through 100, omitted: 0) for subsequent hotkeys and hotstrings without an explicit I default. Invalid values are rejected during parsing. The setting belongs to the current module and file, including its #Includes; reopening in the same file resumes it. Another imported file starts from defaults.",
                      "tested-by":  "directive-misc.ahk; HotstringTests.HotstringInputLevel; ParserTests.InputLevel"
                  },
                  {
@@ -359,7 +359,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #MaxThreadsBuffer directive causes some or all hotkeys to buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached.",
+                     "notes":  "The #MaxThreadsBuffer directive causes some or all hotkeys to buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached. The setting belongs to the current module and file, including its #Includes; reopening in the same file resumes it. Another imported file starts from defaults.",
                      "tested-by":  "directive-misc.ahk"
                  },
                  {
@@ -370,7 +370,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #MaxThreadsPerHotkey directive sets the maximum number of simultaneous threads per hotkey or hotstring.",
+                     "notes":  "The #MaxThreadsPerHotkey directive sets the maximum number of simultaneous threads per hotkey or hotstring. The setting belongs to the current module and file, including its #Includes; reopening in the same file resumes it. Another imported file starts from defaults.",
                      "tested-by":  "directive-misc.ahk"
                  },
                  {
@@ -381,8 +381,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity"
+                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension. Each module and file has independent declaration settings; reopening in the same file resumes them.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
                  },
                  {
                      "category":  "Environment/System",
@@ -488,8 +488,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup, before capability checks, hotkey setup and auto-execute. Imported modules run in dependency order, then source order within each module, including included files. Results are ignored; an uncaught error prevents auto-execute. Normal expression continuations and calls to multiline functions are supported; auto-execute assignments have not run.",
-                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure"
+                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup, before capability checks, hotkey setup and auto-execute. Imported modules run in dependency order, then source order within each module, including included files. Results are ignored; an uncaught error prevents auto-execute. Normal expression continuations and calls to multiline functions are supported; auto-execute assignments have not run. Changes to the executing module\u0027s declaration defaults seed every file\u0027s declarations in that module; later runtime changes do not.",
+                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
                  },
                  {
                      "category":  "Environment/System",
@@ -509,7 +509,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Exempts physically subsequent hotkey and hotstring declarations from suspension. It does not affect Hotkey() or Hotstring() calls made while the script runs.",
+                     "notes":  "Exempts physically subsequent hotkey and hotstring declarations from suspension. It does not affect Hotkey() or Hotstring() calls made while the script runs. The setting belongs to the current module and file, including its #Includes; reopening in the same file resumes it. Another imported file starts from defaults.",
                      "tested-by":  "directive-misc.ahk; DirectiveTests.SuspendExempt; DirectiveTests.SuspendExemptModuleOrder"
                   },
                   {
@@ -542,7 +542,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #UseHook directive forces the use of the hook to implement all or some keyboard hotkeys.",
+                     "notes":  "The #UseHook directive forces the use of the hook to implement all or some keyboard hotkeys. The setting belongs to the current module and file, including its #Includes; reopening in the same file resumes it. Another imported file starts from defaults.",
                      "tested-by":  "directive-misc.ahk"
                  },
                  {
@@ -553,8 +553,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental); VarUnset, Unreachable and NamedArg are on by default. Experimental reports resolved experimental class imports once per compilation; off by default and included in #Warn All. Dynamic object access is not checked.",
-                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal"
+                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental) per module. New modules copy the open module; reopened modules retain their settings; imported files start from defaults. A lone #Warn Mode sets the program-wide default output mode. For unattended scripts use #Warn StdOut and #Warn All, StdOut. Experimental is off by default. Dynamic object access is not checked.",
+                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; ModuleTests.WarnModuleDefaults"
                  },
                  {
                      "category":  "Environment/System",
@@ -1584,7 +1584,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1595,7 +1595,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1606,7 +1606,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1617,7 +1617,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1628,7 +1628,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1639,7 +1639,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1661,7 +1661,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1683,7 +1683,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1694,7 +1694,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1705,7 +1705,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1716,7 +1716,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets/sets default option used for newly created hotstrings.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings. Uses the calling module\u0027s default options.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -11832,7 +11832,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets or sets whether new threads are buffered at the thread limit."
+                     "notes":  "Gets or sets whether hotkeys subsequently created by the calling module buffer keypresses at their thread limit."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -11842,7 +11842,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets or sets the default thread limit per hotkey or hotstring."
+                     "notes":  "Gets or sets the default thread limit for hotkeys and hotstrings subsequently created by the calling module."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",

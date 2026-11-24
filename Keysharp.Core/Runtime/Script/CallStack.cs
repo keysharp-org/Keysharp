@@ -298,22 +298,29 @@ namespace Keysharp.Runtime
 		internal string FunctionName => ScriptFrame(Depth - 1, true) is { } frame ? frame.Scope?.Name ?? Name(frame.Function) : "";
 
 		/// <summary>
-		/// Runs the auto-execute section of a module other than AHK and __Main as a thread of its own, which generated code
-		/// calls for each in turn. What the section sets for its thread ends with it, Exit ends only the section, and its
-		/// settings are a copy of the script's defaults, which only AHK's section and __Main's set.
+		/// Runs a section of a module other than AHK and __Main as a thread of its own: its auto-execute section, or a
+		/// #Startup section a run-time import runs. What the section sets for its thread ends with it, Exit ends only the
+		/// section, and its settings are a copy of the script's defaults, which only AHK's section and __Main's set.
 		/// </summary>
-		public static object RunModuleThread(Type module, Func<object> section)
+		/// <param name="launching">Whether the script is starting, which always has a thread to spare. An import made later
+		/// without one raises an error rather than run the section in the importing thread.</param>
+		/// <param name="startup">Whether the section is a #Startup section.</param>
+		public static object RunModuleThread(Type module, Func<object> section, bool launching = true, bool startup = false)
 		{
 			var script = Script.TheScript;
 			var threads = script.Threads;
+			var importerInsideTry = threads.CurrentThread.insideTry;
 
-			// Launch always has a thread to spare. Without one the section would run in the launching thread.
 			if (!threads.TryPushThreadVariables(0, false, false, true, true, out var tv, ThreadKind.Auto))
-				return RunModule(module, section);
+				return launching ? RunModule(module, section, startup) : Errors.ErrorOccurred("Too many threads to start an imported module.");
+
+			// An error a section raises reaches the code importing it, which a try there handles as for any call.
+			if (!launching)
+				tv.insideTry = importerInsideTry;
 
 			try
 			{
-				return RunModule(module, section);
+				return RunModule(module, section, startup);
 			}
 			catch (Exception ex) when (tv.requestedExitCode != null && !script.hasExited
 				&& Keysharp.Internals.Flow.TryGetException<Keysharp.Builtins.Flow.UserRequestedExitException>(ex, out _))
@@ -326,18 +333,38 @@ namespace Keysharp.Runtime
 			}
 		}
 
-		/// <summary>
-		/// Runs a module's auto-execute section in a frame of its own and under that module. Generated code calls this for
-		/// the AHK module and __Main, whose sections run in the auto-execute thread itself.
-		/// </summary>
-		public static object RunModule(Type module, Func<object> section)
+		/// <summary>Registers a module's declarations without inheriting or leaking a thread's hot criterion or a file's defaults.</summary>
+		public static object RunModuleDeclarations(Type module, Func<object> section)
 		{
+			var thread = TheScript.Threads.CurrentThread;
+			var previousCriterion = thread.hotCriterion;
+			var previousDefaults = thread.fileDefaults;
+			thread.hotCriterion = null;
+			thread.fileDefaults = null;
+			try
+			{
+				return RunModule(module, section);
+			}
+			finally
+			{
+				thread.hotCriterion = previousCriterion;
+				thread.fileDefaults = previousDefaults;
+			}
+		}
+
+		/// <summary>Runs a module section in its own call stack frame and module context.</summary>
+		/// <param name="startup">Whether the section is a #Startup section, whose changes to declaration defaults seed every file's.</param>
+		public static object RunModule(Type module, Func<object> section, bool startup = false)
+		{
+			var thread = TheScript.Threads.CurrentThread;
+			var previousStartup = thread.runsStartup;
 			var stack = Current;
 			var depth = stack.Push(MethodPropertyHolder.GetOrAdd(section.Method));
 			var previous = stack.Module;
 			var previousCompatibility = Script.currentCompatibilityLevel;
 			stack.Module = ModuleData.GetOrCreate(module);
 			Script.currentCompatibilityLevel = stack.Module.CompatibilityLevel;
+			thread.runsStartup = startup;
 
 			try
 			{
@@ -352,6 +379,7 @@ namespace Keysharp.Runtime
 				stack.Pop(depth);
 				stack.Module = previous;
 				Script.currentCompatibilityLevel = previousCompatibility;
+				thread.runsStartup = previousStartup;
 			}
 		}
 
