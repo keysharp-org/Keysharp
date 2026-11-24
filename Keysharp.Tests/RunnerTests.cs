@@ -374,6 +374,7 @@ public class RunnerTests : TestRunner
 	{
 		var root = Directory.CreateTempSubdirectory("keysharp-cks-").FullName;
 		var daemon = Environment.GetEnvironmentVariable("KEYSHARP_DAEMON");
+		var startingDaemon = CompileService.StartingDaemon;
 
 		try
 		{
@@ -381,8 +382,8 @@ public class RunnerTests : TestRunner
 			File.WriteAllText(script, "x := 1\n");
 			var destination = Path.Combine(root, "out", "script.cks");
 			var command = Runner.Parse(["--errorstdout", "--compile", "--dest", destination, script]);
-			// The daemon hook stands in for a compilation whose support file has gone.
-			command.DaemonCompile = (_, _) => new(CompileDaemonStatus.Compiled, Artifact: new()
+			// The launcher's daemon stands in for a compilation whose support file has gone.
+			CompileService.StartingDaemon = _ => new(CompileDaemonStatus.Compiled, Artifact: new()
 			{
 				Bytes = [1],
 				SupportFiles = [new(Path.Combine(root, "missing.txt"), "missing.txt")],
@@ -393,6 +394,7 @@ public class RunnerTests : TestRunner
 		}
 		finally
 		{
+			CompileService.StartingDaemon = startingDaemon;
 			Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", daemon);
 			Directory.Delete(root, true);
 		}
@@ -452,12 +454,51 @@ public class RunnerTests : TestRunner
 	[Test, Category("Internal")]
 	public void DaemonFallback()
 	{
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(null, false), Is.True);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(DaemonReply.Unavailable, false), Is.True);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.Compiled), true), Is.False);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), true), Is.True);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), false), Is.False);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.CompileFailed), true), Is.False);
+		Assert.That(CompileService.ShouldRetryLocally(null, false), Is.True);
+		Assert.That(CompileService.ShouldRetryLocally(DaemonReply.Unavailable, false), Is.True);
+		Assert.That(CompileService.ShouldRetryLocally(new(CompileDaemonStatus.Compiled), true), Is.False);
+		Assert.That(CompileService.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), true), Is.True);
+		Assert.That(CompileService.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), false), Is.False);
+		Assert.That(CompileService.ShouldRetryLocally(new(CompileDaemonStatus.CompileFailed), true), Is.False);
+	}
+
+	/// <summary>Only a compile that may start a daemon asks the launcher's, whose answer stands unless it leaves the compile
+	/// to this process; generated code is never asked of a daemon.</summary>
+	[Test, Category("Internal")]
+	public void CompileServiceStartsDaemonOnlyWhenAllowed()
+	{
+		if (!CompileDaemonClient.IsPermitted)
+			Assert.Ignore("A process above medium integrity has no compile daemon.");
+		var daemon = Environment.GetEnvironmentVariable("KEYSHARP_DAEMON");
+		var startingDaemon = CompileService.StartingDaemon;
+		var asked = 0;
+		var reply = new DaemonReply(CompileDaemonStatus.CompileFailed, ErrorText: "from the daemon", ErrorStdOut: true);
+		ScriptCompileRequest Request(bool generatedCode = false) => new()
+		{
+			SourceText = "x := 1\n",
+			CompilationName = "compile_service",
+			RuntimeDirectory = AppContext.BaseDirectory,
+			EmitGeneratedCode = generatedCode,
+		};
+
+		try
+		{
+			Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", "1");
+			CompileService.StartingDaemon = _ => { asked++; return reply; };
+			var answered = CompileService.Compile(Request(), mayStartDaemon: true);
+			Assert.That((asked, answered.HasProgram, answered.ErrorText, answered.ErrorStdOut), Is.EqualTo((1, false, "from the daemon", true)));
+			Assert.That(CompileService.Compile(Request(), mayStartDaemon: false).HasProgram, Is.True);
+			Assert.That(CompileService.Compile(Request(generatedCode: true), mayStartDaemon: true).HasProgram, Is.True);
+			Assert.That(asked, Is.EqualTo(1));
+			reply = DaemonReply.Unavailable;
+			var local = CompileService.Compile(Request(), mayStartDaemon: true);
+			Assert.That((asked, local.HasProgram, local.Graph != null), Is.EqualTo((2, true, true)), "an unavailable daemon leaves the compile to this process");
+		}
+		finally
+		{
+			CompileService.StartingDaemon = startingDaemon;
+			Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", daemon);
+		}
 	}
 
 #if WINDOWS

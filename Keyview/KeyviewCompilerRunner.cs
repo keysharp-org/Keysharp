@@ -43,11 +43,7 @@ internal static class KeyviewCompilerRunner
 				if (!result.Success)
 					return new KeyviewCompileResult(null, code, new Lazy<string>(() => code), result.ErrorText ?? code, elapsed.Elapsed);
 
-				using var program = new MemoryStream();
-				result.WriteRuntimeGraph(program);
-				using (var writer = new BinaryWriter(program, Encoding.UTF8, leaveOpen: true))
-					CompileDaemonProtocol.WriteRequest(writer, request);
-				return new KeyviewCompileResult(program.ToArray(), code,
+				return new KeyviewCompileResult(Runner.ChildProgram(result.WriteRuntimeGraph, request), code,
 					new Lazy<string>(() => result.CompiledCode is { } compiled ? compiled + inline : code), null, elapsed.Elapsed);
 			}
 			catch (Exception ex)

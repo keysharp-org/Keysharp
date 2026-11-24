@@ -194,13 +194,8 @@ internal sealed class ModuleImports(ScriptUnits units)
 		// Waiting pumps as RunWait does, so the script stays responsive while the import compiles.
 		var compiling = Task.Run<(CompiledUnitGraph, string, string)>(() =>
 		{
-			if (CompileDaemonClient.Enabled && CompileDaemonClient.TryCompile(request) is var reply
-				&& !CompileDaemonClient.ShouldRetryLocally(reply, request.AllowPackageRestore))
-				return (reply.ImportGraph, reply.ErrorText, reply.WarningText);
-			if (!ScriptingComponentRegistry.TryGetCompiler(out var compiler, out var failure))
-				return (null, failure, null);
-			var result = compiler.Compile(request);
-			return (result.CompiledGraph, result.ErrorText, result.WarningText);
+			var result = CompileService.Compile(request, mayStartDaemon: false);
+			return (result.Graph, result.ErrorText, result.WarningText);
 		});
 		_ = Keysharp.Internals.Flow.WaitForCompletion(compiling, -1);
 		return compiling.Result;

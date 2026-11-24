@@ -30,19 +30,14 @@ internal static class CompileDaemonClient
 		?? true;
 #endif
 
-	internal static bool ShouldRetryLocally(DaemonReply reply, bool allowPackageRestore) =>
-		reply == null || reply.Status == CompileDaemonStatus.Unavailable
-		|| (reply.Status == CompileDaemonStatus.PackageRestoreNeeded && allowPackageRestore);
-
 	// Wait for a recorded owner's pipe between requests, without delaying local compilation when no daemon exists.
 	internal static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs = 50) =>
 		CompileDaemonOwner.Read() is { } owner && installedEndpoint.Value is { } endpoint && owner.Pipe == endpoint.PipeName
 			? TryCompile(request, endpoint, connectTimeoutMs) : DaemonReply.Unavailable;
 
-	internal static DaemonReply TryCompile(ScriptCompileRequest request, CompileDaemonEndpoint endpoint,
-		int connectTimeoutMs = 0, string workingDirectory = null)
+	internal static DaemonReply TryCompile(ScriptCompileRequest request, CompileDaemonEndpoint endpoint, int connectTimeoutMs = 0)
 	{
-		if (!IsPermitted || endpoint?.PipeName == null || request.EmitGeneratedCode)
+		if (!IsPermitted || endpoint?.PipeName == null)
 			return DaemonReply.Unavailable;
 #if WINDOWS
 		using var client = new NamedPipeClientStream(".", endpoint.PipeName, PipeDirection.InOut,
@@ -73,7 +68,7 @@ internal static class CompileDaemonClient
 		try
 		{
 			CompileDaemonProtocol.WriteRequest(writer, request);
-			writer.Write(workingDirectory ?? Directory.GetCurrentDirectory());
+			writer.Write(Directory.GetCurrentDirectory());
 			CompileDaemonProtocol.WriteStrings(writer, System.Array.ConvertAll(CompileDaemonProtocol.CompileEnvironment,
 				name => Environment.GetEnvironmentVariable(name) ?? ""));
 			writer.Flush();

@@ -17,7 +17,7 @@ public static class Program
 	{
 		var initialization = LaunchDiagnostics.Start();
 		// Run Script's static constructor eagerly so any error messageboxes render correctly even before a
-		// Script instance exists (e.g. a daemon compile failure reported below).
+		// Script instance exists (e.g. a daemon compile failure).
 		System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Script).TypeHandle);
 		LaunchDiagnostics.End("runtime-initialization", initialization);
 
@@ -25,65 +25,14 @@ public static class Program
 		args = MacHelper.HandleArgs(args);
 #endif
 		ScriptExecutionState.LaunchArgs = args;
-		var start = DateTime.UtcNow;
 		var command = Runner.Parse(args);
-		command.DaemonCompile = CompileClient.CompileViaServer;
+		// Compiles that may start a daemon go through the launcher, which alone can start one. A source run, --validate and
+		// --compile can then offload compilation to the shared daemon, so this lean launcher never loads the parser or Roslyn.
+		CompileService.StartingDaemon = CompileClient.CompileViaServer;
 
 #if OSX
 		MacHelper.HandleCommand(command);
 #endif
-
-		// An unchanged script launches from its launch record, which needs neither the daemon nor the compiler.
-		if (Runner.TryLaunchRecorded(command, out var recorded))
-			return recorded;
-
-		// Daemon fast path: a source run - or --validate, the same compile without the run - can offload
-		// compilation to the shared daemon, so this lean launcher never loads the parser/Roslyn.
-		// KEYSHARP_DAEMON forces it on/off; if unset, release builds use it and debug builds do not.
-		if (command.Kind == CliCommandKind.RunSource
-				&& !command.Transpile
-				&& !command.SyntaxOnly
-				&& CompileDaemonClient.Enabled)
-		{
-			var requestStarted = LaunchDiagnostics.Start();
-			// Kept for Module.Import, which compiles the running script again to know what it loaded.
-			var request = ScriptExecutionState.CompileRequest = command.CreateCompileRequest();
-			var reply = CompileClient.CompileViaServer(request, command.DaemonWorkingDirectory);
-			LaunchDiagnostics.End("request", requestStarted);
-
-			switch (reply.Status)
-			{
-				case CompileDaemonStatus.Compiled:
-					// The daemon compiled in a process whose stderr goes nowhere, so its #Warning text rides back
-					// with the bytes and is reported here instead.
-					if (!string.IsNullOrEmpty(reply.WarningText))
-						Console.Error.WriteLine(reply.WarningText);
-					Runner.WriteUnitReuse(reply.UnitReuseJson);
-
-					// The daemon compiled the source but this process runs it: point A_ScriptFullPath/A_ScriptDir at
-					// the source the user launched, not at a path baked in by the daemon, or leave them to the
-					// compiled "*" marker for stdin.
-					ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
-					ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
-
-					if (command.Validate)
-					{
-						var result = LoadCompiledResult(reply, command);
-						if (result != 0) return result;
-						Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
-						return result;
-					}
-					else
-						return RunCompiledResult(reply, command.ScriptArgs);
-
-				// Ordinary runs with unrestored packages retry locally, allowing restoration.
-				case CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded
-					when !CompileDaemonClient.ShouldRetryLocally(reply, !command.Validate):
-					return Runner.ReportCompileFailure(command, reply.ErrorText, reply.ErrorStdOut);
-
-					// Anything else, a run with unrestored packages or no daemon to answer, compiles in-process below.
-			}
-		}
 
 		return command.Kind switch
 		{
@@ -304,7 +253,7 @@ public static class Program
 			if (daemonArgs.Length < 3 || string.IsNullOrWhiteSpace(daemonArgs[2]))
 				return DaemonUsageError("--daemon ping requires a script path.");
 
-			var reply = CompileClient.TryCompile(new CliCommand { ScriptName = daemonArgs[2] }) ?? DaemonReply.Unavailable;
+			var reply = CompileClient.TryCompile(new CliCommand { ScriptName = daemonArgs[2] }.CreateCompileRequest(), 1000) ?? DaemonReply.Unavailable;
 			Console.WriteLine(reply.Status switch
 			{
 				CompileDaemonStatus.Compiled => $"daemon ping: OK, {reply.CompiledGraph.CodeBytes} code bytes"
@@ -376,26 +325,6 @@ public static class Program
 		}
 	}
 
-	/// <summary>
-	/// Validate stops here. The load stays part of the check - bytes the runtime refuses are still a failed
-	/// compile - as it is in Runner.CompileAndMaybeRun.
-	/// </summary>
-	/// <param name="reply"></param>
-	/// <param name="command"></param>
-	/// <returns></returns>
-	private static int LoadCompiledResult(DaemonReply reply, CliCommand command)
-	{
-		try
-		{
-			ScriptExecutionState.Assembly = reply.CompiledGraph.Load(isCompiled: false);
-			return 0;
-		}
-		catch (Exception ex)
-		{
-			return Runner.ReportCompileFailure(command, $"Loading the compiled script failed.\n\n{ex.GetType().Name}: {ex.Message}", false);
-		}
-	}
-
 	/// <summary>Whether a runtime configuration describes a self-contained application, which carries its own runtime.</summary>
 	internal static bool IsSelfContained(string runtimeConfig) =>
 		System.Text.Json.Nodes.JsonNode.Parse(runtimeConfig)?["runtimeOptions"]?["includedFrameworks"] != null;
@@ -428,38 +357,5 @@ public static class Program
 			name = name[..^extension.Length];
 
 		return (Path.GetDirectoryName(fullPath), name.Length == 0 ? scriptNameNoExt : name);
-	}
-
-	/// <summary>
-	/// Loads the compiled graph the compile server returned and runs its application in this process. No
-	/// compile-context Script is created here: running the graph creates its one runtime Script.
-	/// </summary>
-	/// <param name="reply"></param>
-	/// <param name="scriptArgs"></param>
-	/// <returns></returns>
-	private static int RunCompiledResult(DaemonReply reply, string[] scriptArgs)
-	{
-		try
-		{
-			ScriptExecutionState.Assembly = reply.CompiledGraph.Load(isCompiled: false);
-#if DEBUG
-			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine("Running compiled code (daemon).");
-#endif
-			Environment.ExitCode = CompiledUnitLoader.Execute(ScriptExecutionState.Assembly, scriptArgs);
-		}
-		catch (Exception ex)
-		{
-			if (ex is TargetInvocationException)
-				ex = ex.InnerException;
-
-			var error = new StringBuilder();
-			_ = error.AppendLine("Execution error:\n");
-			_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
-			_ = error.AppendLine();
-			_ = error.AppendLine(ex.StackTrace);
-			Environment.ExitCode = Runner.Message(error.ToString(), true);
-		}
-
-		return Environment.ExitCode;
 	}
 }

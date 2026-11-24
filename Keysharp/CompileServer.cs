@@ -7,7 +7,7 @@ namespace Keysharp.Main;
 /// Compile daemon ("--daemon" mode). Holds one warm compiler component and one reused
 /// parse-context <see cref="Script"/>, accepts compile requests over a per-build/per-user named pipe, and
 /// returns compiled units so a thin launcher can run them in a lean process that never loads
-/// the parser/Roslyn (see <see cref="CompileClient"/> and Program.RunCompiledResult).
+/// the parser/Roslyn (see <see cref="CompileClient"/> and <see cref="CompileService"/>).
 ///
 /// Compiles are serialized on the Script's original STA thread because its state is process-global.
 /// Parsing only needs built-in reflection data and thread variables, so the parse context can be reused.

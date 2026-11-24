@@ -22,16 +22,14 @@ internal static class CompileClient
 	/// <summary>
 	/// Compiles through the shared daemon, starting one if needed. Waiting lets concurrent launches share one
 	/// compiler; DaemonCoordinator resolves racing spawns. Unavailable leaves compilation to the caller.
+	/// <see cref="CompileService"/> calls it when a compile may start a daemon.
 	/// </summary>
-	internal static DaemonReply CompileViaServer(CliCommand command) =>
-		CompileViaServer(command.CreateCompileRequest(), command.DaemonWorkingDirectory);
-
-	internal static DaemonReply CompileViaServer(ScriptCompileRequest request, string workingDirectory = null)
+	internal static DaemonReply CompileViaServer(ScriptCompileRequest request)
 	{
 		// Wait for an existing owner before spawning; do not retry a request that exhausted its deadline.
 		var sw = Stopwatch.StartNew();
 
-		if (TryCompile(request, 0, workingDirectory) is { } reply)
+		if (TryCompile(request, 0) is { } reply)
 			return reply;
 
 		if (sw.Elapsed >= CompileDaemonProtocol.RequestDeadline || (!DaemonCoordinator.HasLiveOwner(CompileServer.PipeName) && !TrySpawnServer()))
@@ -41,7 +39,7 @@ internal static class CompileClient
 		sw.Restart();
 
 		do
-			if (TryCompile(request, (int)Math.Max(1, (SpawnWaitTimeout - sw.Elapsed).TotalMilliseconds), workingDirectory) is { } answer)
+			if (TryCompile(request, (int)Math.Max(1, (SpawnWaitTimeout - sw.Elapsed).TotalMilliseconds)) is { } answer)
 				return answer;
 		while (sw.Elapsed < SpawnWaitTimeout);
 
@@ -53,13 +51,10 @@ internal static class CompileClient
 	/// answered: none is listening, or it went away mid-request. A build without a pipe, and a daemon which
 	/// itself failed, answer <see cref="CompileDaemonStatus.Unavailable"/>.
 	/// </summary>
-	internal static DaemonReply TryCompile(CliCommand command, int connectTimeoutMs = 1000) =>
-		TryCompile(command.CreateCompileRequest(), connectTimeoutMs, command.DaemonWorkingDirectory);
-
-	private static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs, string workingDirectory) =>
+	internal static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs) =>
 		CompileDaemonClient.TryCompile(request,
 			new CompileDaemonEndpoint(CompileServer.PipeName, Assembly.GetEntryAssembly()?.Location, Environment.ProcessPath, CompileDaemonClient.FindDotnetHost()),
-			connectTimeoutMs, workingDirectory);
+			connectTimeoutMs);
 
 	/// <summary>
 	/// Launches "<this host> --daemon" detached so it outlives the current process. The spawned daemon runs

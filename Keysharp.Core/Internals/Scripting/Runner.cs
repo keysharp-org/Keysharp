@@ -49,12 +49,6 @@ namespace Keysharp.Internals.Scripting
 		internal bool SyntaxOnly;
 		internal bool Transpile;
 		internal bool ReportUnitReuse = Conversions.ParseBoolish(Environment.GetEnvironmentVariable(Runner.UnitReuseReportVariable)?.Trim()) ?? false;
-		// Its launch record was looked for, which a launch does once.
-		internal bool LaunchRecordTried;
-		// The launcher's daemon compile, which can also start a daemon; without it, artifact compiles try only a running one.
-		internal Func<ScriptCompileRequest, string, DaemonReply> DaemonCompile;
-		// A stdin script has no file of its own, so a daemon compile borrows this directory for its includes.
-		internal string DaemonWorkingDirectory => FromStdin ? ScriptDir : null;
 
 		internal string[] DaemonArgs = [];
 		// Everything after --kpm, passed to the package manager verbatim: they are its commands, not ours.
@@ -471,18 +465,14 @@ namespace Keysharp.Internals.Scripting
 		}
 
 		/// <summary>
-		/// Reports a failure to compile or load <paramref name="command"/>'s script which happened elsewhere, such as in the
-		/// compile daemon, as a compile here would: through a Script carrying the command's switches and the script's
-		/// identity, and with the error dialog's Reload compiling the fixed script again.
+		/// Reports a failure to compile or load <paramref name="command"/>'s script, in this process or the daemon, through a
+		/// Script carrying the command's switches and the script's identity. The error dialog's Reload compiles the fixed
+		/// script again through <see cref="Execute"/>.
 		/// </summary>
-		internal static int ReportCompileFailure(CliCommand command, string error, bool errorStdOut)
+		private static int ReportCompileFailure(CliCommand command, string error, bool errorStdOut)
 		{
-			int result;
-
 			using (NewCompileScript(command))
-				result = Message(error, true, errorStdOut);
-
-			return result == RetryCompilation ? Execute(command) : result;
+				return Message(error, true, errorStdOut);
 		}
 
 		// The Script a compile of the command's script runs under. Error reporting reads --errorstdout from its arguments;
@@ -566,21 +556,18 @@ namespace Keysharp.Internals.Scripting
 		}
 
 		/// <summary>
-		/// Runs or validates the command's script from its launch record when the record describes the script as it is now
-		/// (stage K), with neither the compile daemon nor the compiler. Returns false, having done nothing the launch shows,
-		/// when there is no such record: the script is then compiled as usual.
+		/// Loads the command's script from its launch record when the record describes the script as it is now (stage K), with
+		/// neither the compile daemon nor the compiler, and returns the entry assembly to run or validate. Returns false, having
+		/// done nothing the launch shows, when there is no such record: the script is then compiled as usual.
 		/// </summary>
-		internal static bool TryLaunchRecorded(CliCommand command, out int result)
+		internal static bool TryLaunchRecorded(CliCommand command, out Assembly entry)
 		{
-			result = 0;
-			if (command.LaunchRecordTried || command.Kind != CliCommandKind.RunSource || command.Transpile || command.SyntaxOnly || command.FromStdin)
+			entry = null;
+			if (command.Kind != CliCommandKind.RunSource || command.Transpile || command.SyntaxOnly || command.FromStdin)
 				return false;
-			command.LaunchRecordTried = true;
-			var start = DateTime.UtcNow;
 			var phase = LaunchDiagnostics.Start();
 			var request = command.CreateCompileRequest();
 			LaunchRecord.Hit hit;
-			Assembly entry;
 			try
 			{
 				hit = LaunchRecord.Find(request);
@@ -596,6 +583,7 @@ namespace Keysharp.Internals.Scripting
 			{
 				// Whatever goes wrong with a record before its program runs is a miss, and the script compiles as usual.
 				_ = Diagnostics.Debug.WriteLine($"Launch record not used: {e.GetType().Name}: {e.Message}");
+				entry = null;
 				return false;
 			}
 			// Module.Import compiles against the request, as for a run the daemon compiled.
@@ -605,20 +593,6 @@ namespace Keysharp.Internals.Scripting
 				Console.Error.WriteLine(hit.Warnings);
 			if (command.ReportUnitReuse)
 				WriteUnitReuse(hit.Report().ToJson());
-
-			if (command.Validate)
-			{
-				Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
-				return true;
-			}
-			try
-			{
-				result = CompiledUnitLoader.Execute(entry, command.ScriptArgs);
-			}
-			catch (Exception ex)
-			{
-				result = ExecutionError(ex);
-			}
 			return true;
 		}
 
@@ -758,22 +732,14 @@ namespace Keysharp.Internals.Scripting
 
 		internal static CompiledScriptArtifact CompileArtifact(CliCommand command, ScriptCompileRequest request)
 		{
-			if (CompileDaemonClient.Enabled && !request.EmitGeneratedCode)
+			var compilation = CompileService.Compile(request, mayStartDaemon: true, () =>
 			{
-				var reply = command.DaemonCompile is { } daemonCompile
-					? daemonCompile(request, command.DaemonWorkingDirectory) : CompileDaemonClient.TryCompile(request);
-				if (reply?.Status == CompileDaemonStatus.Compiled && reply.Artifact is { } artifact)
-					return artifact with { WarningText = reply.WarningText, UnitReuseJson = reply.UnitReuseJson };
-				if (!CompileDaemonClient.ShouldRetryLocally(reply, request.AllowPackageRestore))
-					return new() { ErrorText = reply.ErrorText, ErrorStdOut = reply.ErrorStdOut };
-			}
-
-			using var script = NewCompileScript(command);
-			SetScriptIdentity(script, request.ScriptPath);
-			script.ScriptArgs = [];
-			if (!ScriptingComponentRegistry.TryGetCompiler(out var compiler, out var failure))
-				return new() { ErrorText = failure };
-			return CompiledScriptArtifact.From(compiler.Compile(request));
+				var script = NewCompileScript(command);
+				SetScriptIdentity(script, request.ScriptPath);
+				script.ScriptArgs = [];
+				return script;
+			});
+			return compilation.Artifact ?? new() { ErrorText = compilation.ErrorText, ErrorStdOut = compilation.ErrorStdOut };
 		}
 
 		/// <summary>Writes the one stderr line that carries a requested unit reuse report as JSON.</summary>
@@ -806,50 +772,46 @@ namespace Keysharp.Internals.Scripting
 			if (command.Kind == CliCommandKind.CompileAsm)
 				return CompileToAssemblies(command);
 
-			if (TryLaunchRecorded(command, out var recorded))
-				return recorded;
-
-			// Tell the (about-to-run) compiled assembly where it is actually running from: the script file's full
-			// path, or null for stdin so the compiled "*" marker stands. Drives A_ScriptFullPath/A_ScriptDir.
-			ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
-			ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
 			var start = DateTime.UtcNow;
 
-			var hasCompiler = ScriptingComponentRegistry.TryGetCompiler(out var compiler, out var componentFailure);
-			using var script = NewCompileScript(command);
-			// Validation reports unrestored packages; runs and builds may fetch them.
-			if (!hasCompiler)
-				return Message(componentFailure, true);
+			// An unchanged script launches from its launch record, which needs neither the daemon nor the compiler.
+			if (!TryLaunchRecorded(command, out var entry))
+			{
+				// Tell the compiled program where it is actually running from, which the daemon cannot know: the script file's
+				// full path, or null for stdin so the compiled "*" marker stands. Drives A_ScriptFullPath/A_ScriptDir.
+				ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
+				ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
+				// Kept for Module.Import, which compiles against it when the program keeps no graph of its own.
+				var request = ScriptExecutionState.CompileRequest = command.CreateCompileRequest();
+				var compilation = CompileService.Compile(request, mayStartDaemon: true, () => NewCompileScript(command));
+				// Failed-compilation text already includes its warnings.
+				if (compilation.HasProgram && !string.IsNullOrEmpty(compilation.WarningText))
+					Console.Error.WriteLine(compilation.WarningText);
+				WriteUnitReuse(compilation.UnitReuseJson);
 
-			var request = ScriptExecutionState.CompileRequest = command.CreateCompileRequest();
-			var compilation = compiler.Compile(request);
-			var unit = compilation.CompiledGraph;
-			var elapsed = DateTime.UtcNow - start;
-			// Failed-compilation text already includes its warnings.
-			if (unit != null && !string.IsNullOrEmpty(compilation.WarningText))
-				Console.Error.WriteLine(compilation.WarningText);
-			WriteUnitReuse(compilation.UnitReuseReport?.ToJson());
+				if (!compilation.HasProgram)
+					return ReportCompileFailure(command, compilation.ErrorText, compilation.ErrorStdOut);
 
-			if (unit == null)
-				return Message(compilation.ErrorText, true, compilation.ErrorStdOut);
-
-			ScriptExecutionState.Assembly = CompiledUnitLoader.Load(unit, isCompiled: false);
+				// The load stays part of --validate: code the runtime refuses is still a failed compile.
+				try
+				{
+					entry = ScriptExecutionState.Assembly = compilation.Load();
+				}
+				catch (Exception ex)
+				{
+					return ReportCompileFailure(command, $"Loading the compiled script failed.\n\n{ex.GetType().Name}: {ex.Message}", false);
+				}
+			}
 
 			if (command.Validate)
 			{
-				//Visible when not using the daemon, else see Main.Program() for the output when using the daemon.
 				Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
 				return 0;
 			}
-
-			if (ScriptExecutionState.Assembly == null)
-				throw new Exception("Compilation failed.");
-
-			script.Dispose();
 #if DEBUG
 			Diagnostics.Debug.WriteLine("Running compiled code.");
 #endif
-			return CompiledUnitLoader.Execute(ScriptExecutionState.Assembly, command.ScriptArgs);
+			return CompiledUnitLoader.Execute(entry, command.ScriptArgs);
 		}
 
 		private static int ValidateSyntax(CliCommand command)
@@ -917,6 +879,20 @@ namespace Keysharp.Internals.Scripting
 #endif
 
 			return CompiledUnitLoader.LoadCompiled(scriptAsm);
+		}
+
+		/// <summary>
+		/// The program a child process started with <c>--assembly *</c> reads from its stdin (<see cref="LoadProgram"/>): the
+		/// runtime graph, which <paramref name="writeGraph"/> writes, then the request it was compiled from, which Module.Import
+		/// compiles against at run time.
+		/// </summary>
+		internal static byte[] ChildProgram(Action<Stream> writeGraph, ScriptCompileRequest request)
+		{
+			using var buffer = new MemoryStream();
+			writeGraph(buffer);
+			using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+				CompileDaemonProtocol.WriteRequest(writer, request);
+			return buffer.ToArray();
 		}
 
 		// The request is the one the program was compiled from, which Module.Import compiles against at run time.
