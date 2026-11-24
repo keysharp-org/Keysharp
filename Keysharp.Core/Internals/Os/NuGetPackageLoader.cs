@@ -390,9 +390,11 @@ namespace Keysharp.Internals.Os
 			(name.Name ?? "") + "\0" + (name.CultureName ?? "");
 
 		internal static nint ResolveNative(string name) =>
+			!nativeByName.TryGetValue(name ?? "", out var path) ? 0
+			// A single-file executable carries the library, which goes through the store to reach the disk.
+			: DeploymentPaths.IsCarried(path) ? DeploymentPaths.LoadNative(path)
 			// The Windows module loader rejects '/' separators; use the same path normalization as DllCall.
-			nativeByName.TryGetValue(name ?? "", out var path) && File.Exists(path)
-			? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
+			: File.Exists(path) ? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
 			: 0;
 
 		private static void InstallHooks()

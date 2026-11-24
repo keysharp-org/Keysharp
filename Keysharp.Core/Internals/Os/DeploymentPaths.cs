@@ -120,33 +120,66 @@ namespace Keysharp.Internals.Os
 		}
 
 		/// <summary>
-		/// Where the .NET host extracted a native library that a single-file executable carries for <paramref name="path"/>, or
-		/// null. The host adds the folder of each native library in the executable's dependency manifest to the native search
-		/// directories, and that folder ends with the library's own folder below the application folder.
+		/// Loads the native library a single-file executable carries at <paramref name="path"/>, written to the store with the
+		/// others of its folder (<see cref="Keysharp.Internals.Scripting.CompiledStore.LoadNative"/>). Throws
+		/// <see cref="DllNotFoundException"/> naming why it cannot.
 		/// </summary>
-		internal static string ExtractedNative(string path)
+		internal static nint LoadNative(string path) => payload.Value?.Find(path) is { } name && payload.Value.IsNative(name)
+			? payload.Value.LoadNative(name) : throw new DllNotFoundException($"{path} is no native library this program carries.");
+
+		/// <summary>The native library a single-file executable carries that a P/Invoke of <paramref name="name"/> means, loaded, or
+		/// 0 when it carries none of that name.</summary>
+		private static nint ResolveCarriedNative(string name) =>
+			payload.Value?.NativeNamed(name) is { } resource ? payload.Value.LoadNative(resource) : 0;
+
+		// In a single-file executable, an assembly the host serves that imports a native library the executable carries resolves it
+		// from there before any search, which could find a file of that name on the path. Packages, which may set a resolver of
+		// their own, resolve theirs through their loader's resolving event instead (NuGetPackageLoader.ResolveNative).
+#pragma warning disable CA2255 // Registered before an assembly that imports a carried library can call it.
+		[ModuleInitializer]
+#pragma warning restore CA2255
+		internal static void ResolveCarriedNatives()
 		{
-			if (payload.Value is not { } carried || carried.Relative(path) is not { } relative
-					|| AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is not string directories)
-				return null;
-			var folder = Path.DirectorySeparatorChar + Path.GetDirectoryName(relative.Replace('/', Path.DirectorySeparatorChar));
-			foreach (var directory in directories.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-				if (Path.TrimEndingDirectorySeparator(directory).EndsWith(folder, PathComparison)
-						&& Path.Combine(directory, Path.GetFileName(path)) is var extracted && File.Exists(extracted))
-					return extracted;
-			return null;
+			if (!string.IsNullOrEmpty(typeof(DeploymentPaths).Assembly.Location))
+				return;
+			AppDomain.CurrentDomain.AssemblyLoad += (_, loaded) => ResolveCarriedNatives(loaded.LoadedAssembly);
+			foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+				ResolveCarriedNatives(assembly);
+		}
+
+		private static unsafe void ResolveCarriedNatives(Assembly assembly)
+		{
+			// The payload itself is loaded while it is first opened.
+			if (assembly.IsDynamic || !string.IsNullOrEmpty(assembly.Location) || assembly.GetName().Name == PayloadName || Payload.Loading
+					|| AssemblyLoadContext.GetLoadContext(assembly) != AssemblyLoadContext.Default || payload.Value is not { } carried
+					|| carried.PathOf(assembly) != null || !assembly.TryGetRawMetadata(out var blob, out var length))
+				return;
+			var metadata = new MetadataReader(blob, length);
+			for (var row = 1; row <= metadata.GetTableRowCount(TableIndex.ModuleRef); row++)
+				if (carried.NativeNamed(metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name)) != null)
+				{
+					try
+					{
+						NativeLibrary.SetDllImportResolver(assembly, (name, _, _) => ResolveCarriedNative(name));
+					}
+					catch (InvalidOperationException)
+					{
+					}
+					return;
+				}
 		}
 
 		/// <summary>
 		/// Whether a single-file executable carries the support file deployed at <paramref name="relative"/> in its payload rather
-		/// than as a file of the executable: Keysharp's components and providers and the package assets, except native libraries,
-		/// which the .NET host extracts. Keysharp.Core and its dependencies are files of the executable, which the host serves.
+		/// than as a file of the executable: Keysharp's components and providers, the package assets and every native library.
+		/// Keysharp.Core and its managed dependencies are files of the executable, which the host serves.
 		/// </summary>
 		internal static bool IsPayloadFile(string relative, string source)
 		{
 			relative = relative.Replace('\\', '/');
-			return new[] { Keysharp.Internals.Scripting.ScriptingComponentRegistry.RelativeRoot, PackageProviderRegistry.RelativeRoot, PackageManifest.DeployedRoot }
-				.Any(root => relative.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase)) && !IsNativeBinary(source);
+			return IsNativeBinary(source)
+				|| new[] { Keysharp.Internals.Scripting.ScriptingComponentRegistry.RelativeRoot, PackageProviderRegistry.RelativeRoot, PackageManifest.DeployedRoot }
+					.Any(root => relative.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase));
 		}
 
 		/// <summary>A native library as the .NET bundler tells one: a PE image without metadata, or an ELF or Mach-O file.</summary>
@@ -181,8 +214,9 @@ namespace Keysharp.Internals.Os
 			foreach (var file in files.OrderBy(file => file.RelativePath.Replace('\\', '/'), StringComparer.Ordinal))
 			{
 				var bytes = File.ReadAllBytes(file.Source);
-				_ = metadata.AddManifestResource(ManifestResourceAttributes.Public, metadata.GetOrAddString(file.RelativePath.Replace('\\', '/')),
-					default, (uint)resources.Count);
+				// A native library is marked private, which is how a running executable tells one.
+				_ = metadata.AddManifestResource(IsNativeBinary(file.Source) ? ManifestResourceAttributes.Private : ManifestResourceAttributes.Public,
+					metadata.GetOrAddString(file.RelativePath.Replace('\\', '/')), default, (uint)resources.Count);
 				resources.WriteInt32(bytes.Length);
 				resources.WriteBytes(bytes);
 				resources.Align(8);
@@ -209,13 +243,55 @@ namespace Keysharp.Internals.Os
 			private readonly Dictionary<string, string> names = new(PathComparer);
 			private readonly ConditionalWeakTable<AssemblyLoadContext, ConcurrentDictionary<string, Assembly>> loaded = [];
 			private readonly ConditionalWeakTable<Assembly, string> paths = [];
+			// The native libraries, each by every name a P/Invoke may use for it, and those loaded.
+			private readonly Dictionary<string, string> nativeNames = new(StringComparer.OrdinalIgnoreCase);
+			private readonly HashSet<string> natives = new(PathComparer);
+			private readonly ConcurrentDictionary<string, nint> loadedNatives = new(PathComparer);
+			[ThreadStatic] private static bool loading;
 
-			private Payload(Assembly assembly)
+			private unsafe Payload(Assembly assembly)
 			{
 				Assembly = assembly;
 				foreach (var name in assembly.GetManifestResourceNames())
 					names[name] = name;
+				if (!assembly.TryGetRawMetadata(out var blob, out var length))
+					return;
+				var metadata = new MetadataReader(blob, length);
+				foreach (var handle in metadata.ManifestResources)
+				{
+					var resource = metadata.GetManifestResource(handle);
+					if ((resource.Attributes & ManifestResourceAttributes.VisibilityMask) != ManifestResourceAttributes.Private)
+						continue;
+					var name = metadata.GetString(resource.Name);
+					_ = natives.Add(name);
+					foreach (var alias in NuGetPackageLoader.NativeAliasesFor(name))
+						_ = nativeNames.TryAdd(alias, name);
+				}
 			}
+
+			internal bool IsNative(string resource) => natives.Contains(resource);
+
+			/// <summary>The native library a P/Invoke of <paramref name="name"/> means, or null.</summary>
+			internal string NativeNamed(string name) => !string.IsNullOrEmpty(name) && nativeNames.TryGetValue(name, out var resource) ? resource : null;
+
+			internal nint LoadNative(string resource) => loadedNatives.GetOrAdd(resource, _ =>
+			{
+				var folder = Path.GetDirectoryName(resource) ?? "";
+				var group = natives.Where(native => PathComparer.Equals(Path.GetDirectoryName(native) ?? "", folder))
+					.Select(native => (Path.GetFileName(native), ReadResource(native))).ToArray();
+				return Keysharp.Internals.Scripting.CompiledStore.LoadNative(group, Path.GetFileName(resource));
+			});
+
+			private byte[] ReadResource(string name)
+			{
+				using var stream = Assembly.GetManifestResourceStream(name);
+				var bytes = new byte[stream.Length];
+				stream.ReadExactly(bytes);
+				return bytes;
+			}
+
+			/// <summary>Whether this thread is loading an assembly from the payload.</summary>
+			internal static bool Loading => loading;
 
 			internal Assembly Assembly { get; }
 
@@ -252,9 +328,14 @@ namespace Keysharp.Internals.Os
 				loaded.GetOrCreateValue(context).GetOrAdd(Path.GetFullPath(path), full =>
 				{
 					using var stream = Assembly.GetManifestResourceStream(Find(full));
-					var assembly = context.LoadFromStream(stream);
-					paths.AddOrUpdate(assembly, full);
-					return assembly;
+					loading = true;
+					try
+					{
+						var assembly = context.LoadFromStream(stream);
+						paths.AddOrUpdate(assembly, full);
+						return assembly;
+					}
+					finally { loading = false; }
 				});
 
 			internal string PathOf(Assembly assembly) => paths.TryGetValue(assembly, out var path) ? path : null;

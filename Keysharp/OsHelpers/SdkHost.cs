@@ -184,9 +184,10 @@ internal sealed class SdkHost
 		{
 			["hostName"] = hostName,
 			["outputDir"] = outputDirectory,
-			// .NET's own single-file mode, in which the host serves managed code from the executable and extracts only native
-			// libraries. Any other file would be extracted too, so Keysharp carries its own in an assembly (DeploymentPaths).
-			["options"] = Enum.Parse(HostModelType("Bundle.BundleOptions"), "BundleNativeBinaries"),
+			// .NET's own single-file mode, in which the host serves managed code from the executable. It would extract any other
+			// file, and leaves one out instead, so Keysharp carries its own files, native libraries included, in an assembly
+			// (DeploymentPaths).
+			["options"] = Enum.Parse(HostModelType("Bundle.BundleOptions"), "None"),
 			["targetOS"] = (OSPlatform?)(OperatingSystem.IsWindows() ? OSPlatform.Windows : OperatingSystem.IsMacOS() ? OSPlatform.OSX : OSPlatform.Linux),
 			["targetArch"] = (Architecture?)RuntimeInformation.ProcessArchitecture,
 			["targetFrameworkVersion"] = new Version(Environment.Version.Major, Environment.Version.Minor),

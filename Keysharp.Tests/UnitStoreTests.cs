@@ -239,6 +239,54 @@ public class UnitStoreTests : TestRunner
 			Assert.That(Directory.GetFiles(CompiledStore.Folder).Select(Path.GetFileName), Is.EqualTo(new[] { key }), "one entry and no temporary file");
 	}
 
+	/// <summary>
+	/// A native library a single-file executable carries is written to the store with its group, replacing a damaged file, and
+	/// loaded from the file that was checked, which stays open so that nothing can write, rename or delete it (D13 on Windows).
+	/// Where the store has no folder to trust nothing is loaded, with an error that says why.
+	/// </summary>
+	[Test]
+	public void NativeLibrariesAreCheckedAndHeldWhileLoaded()
+	{
+		// Elsewhere the test store's folder is below the temporary folder, which a store on Linux and macOS does not use unless
+		// it is private all the way up; the executable tests load native libraries from the user's own cache folder there.
+		if (!OperatingSystem.IsWindows())
+			Assert.Ignore("tested through executables on Linux and macOS");
+		var source = CompilerHelper.ResolveAppNativeDependencyPath(AppContext.BaseDirectory, CompilerHelper.requiredNativeDependencies.Single());
+		if (!File.Exists(source))
+			Assert.Ignore($"no native library at {source}");
+		var library = File.ReadAllBytes(source);
+		// A name of its own, so that no module of the test host's is found in its place.
+		var name = "ks-native-" + Guid.NewGuid().ToString("N") + Path.GetExtension(source);
+		(string, byte[])[] group = [(name, library), ("companion.txt", "companion"u8.ToArray())];
+		var folder = Path.Combine(CompiledStore.Folder, CompiledStore.NativeFolder,
+			CompiledStore.NativeGroupFolder(group.Select(file => (file.Item1, System.Security.Cryptography.SHA256.HashData(file.Item2)))));
+		_ = Directory.CreateDirectory(folder);
+		var file = Path.Combine(folder, name);
+		File.WriteAllBytes(file, library[..^1]);
+
+		var handle = CompiledStore.LoadNative(group, name);
+		Assert.That(handle, Is.Not.EqualTo(nint.Zero));
+		Assert.That(File.ReadAllBytes(file), Is.EqualTo(library), "a damaged file is replaced");
+		Assert.That(File.ReadAllText(Path.Combine(folder, "companion.txt")), Is.EqualTo("companion"), "the group is written together");
+		Assert.That(CompiledStore.LoadNative(group, name), Is.EqualTo(handle));
+		Assert.Throws<IOException>(() => File.OpenWrite(file).Dispose(), "no write while it may be loaded");
+		Assert.Throws<IOException>(() => File.Move(file, file + ".moved"), "no rename while it may be loaded");
+#if WINDOWS
+		using (var read = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+			Assert.That(CompileDaemonSecurity.GetLabelLevel(read), Is.EqualTo(CompiledStore.Level), "labelled with the writer's level");
+#endif
+
+		var previous = CompiledStore.Folder;
+		try
+		{
+			CompiledStore.Folder = null;
+			var other = "ks-native-" + Guid.NewGuid().ToString("N") + Path.GetExtension(source);
+			var refused = Assert.Throws<DllNotFoundException>(() => CompiledStore.LoadNative([(other, library)], other));
+			Assert.That(refused.Message, Does.Contain(other).And.Contain("per-user cache folder"));
+		}
+		finally { CompiledStore.Folder = previous; }
+	}
+
 	[Test]
 	public void DamagedRenamedAndDeletedEntriesAreMisses()
 	{

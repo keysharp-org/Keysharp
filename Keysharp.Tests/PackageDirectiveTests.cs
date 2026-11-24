@@ -303,8 +303,8 @@ public class PackageDirectiveTests : TestRunner
 		"#Package SQLitePCLRaw.bundle_e_sqlite3 2.1.10\n#import \"Ks\" { Clr }\nClr.SQLitePCL.Batteries_V2.Init()\n"
 		+ "FileAppend(Clr.SQLitePCL.raw.sqlite3_libversion_number() > 3000000, \"*\")\nExitApp()\n", "1");
 
-	// Compiles the script with --compile:exe into an empty folder, and runs the one file it writes there, which extracts
-	// native libraries only.
+	// Compiles the script with --compile:exe into an empty folder, and runs the one file it writes there, from which the host
+	// extracts nothing.
 	private static void AssertSingleFileRun(string name, string body, string expected)
 	{
 		// Driven through the real launcher: running the executable is the whole point here.
@@ -330,8 +330,8 @@ public class PackageDirectiveTests : TestRunner
 			Assert.That(Run(exe, "--errorstdout", out var stdout, out var stderr, extraction: extraction), Is.Zero, stderr);
 			Assert.That(stdout.Trim(), Is.EqualTo(expected), "stderr: " + stderr);
 			var extracted = Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [];
-			Assert.That(extracted.Where(file => !Keysharp.Internals.Os.DeploymentPaths.IsNativeBinary(file)), Is.Empty,
-				"the host extracts native libraries only");
+			Assert.That(extracted, Is.Empty,
+				"the host extracts nothing: native libraries reach the disk through the store");
 		}
 		finally
 		{

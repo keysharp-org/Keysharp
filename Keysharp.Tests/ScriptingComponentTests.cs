@@ -1092,8 +1092,8 @@ public class ScriptingComponentTests : TestRunner
 	/// <summary>
 	/// An executable runs Keysharp's managed code, its components and its own program from inside itself, as .NET's single-file
 	/// mode does: compiling, running a child script, importing a module at run time and installing an embedded file all work,
-	/// and the .NET host extracts nothing but native libraries. A_KsCorePath names where the executable carries Keysharp.Core,
-	/// which Keysharp's own icon functions read though no file is there.
+	/// and the .NET host extracts nothing, as native libraries reach the disk through the store. A_KsCorePath names where the
+	/// executable carries Keysharp.Core, which Keysharp's own icon functions read though no file is there.
 	/// </summary>
 	[Test, NonParallelizable]
 	public void ExecutableRunsFromItself()
@@ -1114,6 +1114,8 @@ public class ScriptingComponentTests : TestRunner
 				+ "out .= '|' FileExist(A_KsCorePath) '|' CompileScript('x := 1').IsValid\n"
 				+ "child := RunScript(\"#NoTrayIcon`n#ErrorStdOut`n#Warn StdOut`n#Warn All, StdOut`nFileAppend 'child', '*'`nExitApp 3\", false)\n"
 				+ "out .= '|' child.ExitCode child.StdOut.Read() '|' Module.Import('mod').F()\n"
+				// A native library the executable carries, loaded from the store.
+				+ "out .= '|' RegExReplace('a-b', '-', '+')\n"
 				+ "FileInstall('data.txt', A_ScriptDir '/got.txt', 1)\n"
 				+ "FileAppend(out '|' FileRead(A_ScriptDir '/got.txt'), '*')\nExitApp()\n");
 			var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
@@ -1130,10 +1132,10 @@ public class ScriptingComponentTests : TestRunner
 				start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
 			});
 			Assert.That(ExitCode, Is.Zero, StdErr);
-			Assert.That(StdOut.Trim(), Is.EqualTo("1|11||1|3child|42|installed"), StdErr);
+			Assert.That(StdOut.Trim(), Is.EqualTo("1|11||1|3child|42|a+b|installed"), StdErr);
 			var extracted = Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [];
-			Assert.That(extracted.Where(file => !Keysharp.Internals.Os.DeploymentPaths.IsNativeBinary(file)), Is.Empty,
-				"the host extracts native libraries only");
+			Assert.That(extracted, Is.Empty,
+				"the host extracts nothing: native libraries reach the disk through the store");
 		}
 		finally
 		{

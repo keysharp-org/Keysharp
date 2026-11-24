@@ -154,17 +154,14 @@ public static class Program
 			if (CompiledScriptDeployment.Verify(() => compilation.SupportFiles, out var support) is { } supportError)
 				return Runner.ReportArtifactFailure(r, scriptPath, supportError);
 
-			// Keysharp's components and providers and the package assemblies are carried in the payload, with a copy of the
-			// program that a run-time import compiles against. Native libraries stay files of the executable, which the host
-			// extracts, and the packages' ones are listed in the dependency manifest so that the host says where.
+			// Keysharp's components and providers, the package assemblies and every native library are carried in the payload,
+			// with a copy of the program that a run-time import compiles against. Nothing is left for the host to extract.
 			var carried = support.Where(file => DeploymentPaths.IsPayloadFile(file.RelativePath, file.Source)).ToHashSet();
 			var payload = Path.Combine(staging, DeploymentPaths.PayloadName + ".dll");
 			DeploymentPaths.WritePayload(payload, carried.Append(new(dll, name + ".dll")));
-			var packageNatives = support.Where(file => !carried.Contains(file)
-				&& file.RelativePath.Replace('\\', '/').StartsWith(PackageManifest.DeployedRoot + "/", StringComparison.OrdinalIgnoreCase));
 			var dependencies = Path.Combine(staging, name + ".deps.json");
 			File.WriteAllText(dependencies, ApplicationDependencies(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, launcher + ".deps.json")),
-				launcher, name, packageNatives.Select(file => file.RelativePath.Replace('\\', '/'))));
+				launcher, name));
 
 			// Checked with the support files, so a script named after a file Keysharp needs, such as Semver, is reported as
 			// that clash.
@@ -216,28 +213,23 @@ public static class Program
 	}
 
 	// The launcher's dependencies with the script's assembly in the launcher's place. The host refuses to start when a
-	// listed file is missing and it checks for them, as it does with a shared store. The packages' native libraries are listed
-	// as a package's, whose assets the host finds by their path, so that it adds each one's folder to the native search
-	// directories, where Keysharp finds what the host extracted.
-	private static string ApplicationDependencies(string dependencies, string launcher, string name, IEnumerable<string> natives)
+	// listed file is missing and it checks for them, as it does with a shared store. The native libraries are left out: the
+	// payload carries them, and Keysharp writes them to the store itself.
+	private static string ApplicationDependencies(string dependencies, string launcher, string name)
 	{
-		const string nativeLibrary = "Keysharp.PackageNatives/1.0.0";
 		var manifest = System.Text.Json.Nodes.JsonNode.Parse(dependencies);
-		var native = new System.Text.Json.Nodes.JsonObject();
-		foreach (var path in natives)
-			native[path] = new System.Text.Json.Nodes.JsonObject { ["rid"] = RuntimeInformation.RuntimeIdentifier, ["assetType"] = "native" };
 
 		foreach (var target in manifest["targets"].AsObject())
-		{
 			foreach (var library in target.Value.AsObject())
+			{
 				if (library.Key.StartsWith(launcher + "/", StringComparison.Ordinal))
 					library.Value["runtime"] = new System.Text.Json.Nodes.JsonObject { [name + ".dll"] = new System.Text.Json.Nodes.JsonObject() };
-			if (native.Count != 0)
-				target.Value[nativeLibrary] = new System.Text.Json.Nodes.JsonObject { ["runtimeTargets"] = native.DeepClone() };
-		}
+				_ = library.Value.AsObject().Remove("native");
+				if (library.Value["runtimeTargets"] is System.Text.Json.Nodes.JsonObject targets)
+					foreach (var asset in targets.Where(asset => asset.Value?["assetType"]?.GetValue<string>() == "native").Select(asset => asset.Key).ToArray())
+						_ = targets.Remove(asset);
+			}
 
-		if (native.Count != 0)
-			manifest["libraries"][nativeLibrary] = new System.Text.Json.Nodes.JsonObject { ["type"] = "package", ["serviceable"] = false, ["sha512"] = "" };
 		return manifest.ToJsonString();
 	}
 

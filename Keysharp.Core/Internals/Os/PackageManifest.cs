@@ -286,8 +286,6 @@ namespace Keysharp.Internals.Os
 
 					if (Exists(candidate))
 						return Set(candidate, out path);
-					if (ExtractedNative(candidate) is { } extracted)
-						return Set(extracted, out path);
 				}
 				catch { }
 			}
