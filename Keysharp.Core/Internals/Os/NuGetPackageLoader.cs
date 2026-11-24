@@ -349,7 +349,7 @@ namespace Keysharp.Internals.Os
 		/// DllImport("libfoo.so.1") both have to find their file, and on Unix the "lib" prefix is conventionally
 		/// dropped in source.
 		/// </summary>
-		private static void AddNativeAliases(string path)
+		internal static void AddNativeAliases(string path)
 		{
 			foreach (var alias in NativeAliasesFor(path))
 				nativeByName[alias] = path;
@@ -389,23 +389,34 @@ namespace Keysharp.Internals.Os
 		private static string ManagedKey(AssemblyName name) =>
 			(name.Name ?? "") + "\0" + (name.CultureName ?? "");
 
+		/// <summary>
+		/// A package's native library of <paramref name="name"/>, loaded: in a single-file executable from the store, and otherwise
+		/// the file deployed or restored for it, whose own imports are found only beside it and in System32 on Windows. 0 for a name
+		/// no package has; throws <see cref="DllNotFoundException"/> when a package's library cannot be loaded, rather than letting
+		/// a search find another file of its name.
+		/// </summary>
 		internal static nint ResolveNative(string name) =>
 			!nativeByName.TryGetValue(name ?? "", out var path) ? 0
-			// A single-file executable carries the library, which goes through the store to reach the disk.
 			: DeploymentPaths.IsCarried(path) ? DeploymentPaths.LoadNative(path)
-			// The Windows module loader rejects '/' separators; use the same path normalization as DllCall.
-			: File.Exists(path) ? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
-			: 0;
+			: File.Exists(path) ? DeploymentPaths.LoadNativeFile(path)
+			: throw new DllNotFoundException($"{path}, the native library {name} of a package, was not found.");
 
 		/// <summary>
-		/// Loads a package's assembly and, before any of its code runs, has it resolve the packages' native libraries from where
-		/// they were deployed or, in a single-file executable, from the store, ahead of .NET's own search, which looks in the
-		/// working folder and on the path.
+		/// Whether a package's assembly resolves the packages' native libraries before .NET's own search, which looks in the
+		/// working folder and on the path: above medium integrity, and in a single-file executable, where they are only in the
+		/// store. Elsewhere a package loads as it would anywhere, and may resolve its native libraries itself.
+		/// </summary>
+		internal static bool GuardsNatives => PackageResolver.Elevated || DeploymentPaths.CarriesFiles;
+
+		/// <summary>
+		/// Loads a package's assembly and, where <see cref="GuardsNatives"/>, before any of its code runs, has it resolve the
+		/// packages' native libraries through <see cref="ResolveNative"/>.
 		/// </summary>
 		internal static Assembly LoadPackageAssembly(AssemblyLoadContext context, string path)
 		{
 			var assembly = DeploymentPaths.LoadAssembly(context, path);
-			DeploymentPaths.UseNativeResolver(assembly, name => nativeByName.ContainsKey(name), (name, _, _) => ResolveNative(name));
+			if (GuardsNatives)
+				DeploymentPaths.UseNativeResolver(assembly, name => nativeByName.ContainsKey(name), (name, _, _) => ResolveNative(name));
 			return assembly;
 		}
 

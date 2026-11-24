@@ -137,13 +137,18 @@ namespace Keysharp.Internals.Os
 		/// <summary>
 		/// Gives <paramref name="assembly"/> <paramref name="resolver"/> for its P/Invokes when it imports a native library that
 		/// <paramref name="ours"/> names, so that the library is found before .NET's own search, which looks in the working folder
-		/// and on the path. Throws when the assembly already resolves its native libraries itself, as such a library would then be
+		/// and on the path. Throws when the assembly resolves its native libraries itself, or would, as such a library would then be
 		/// searched for elsewhere.
 		/// </summary>
 		internal static void UseNativeResolver(Assembly assembly, Func<string, bool> ours, DllImportResolver resolver)
 		{
-			if (ImportedNative(assembly, ours) is not { } imported)
+			if (assembly.IsDynamic || RawMetadata(assembly) is not { } metadata || ImportedNative(metadata, ours) is not { } imported)
 				return;
+			var refusal = new InvalidOperationException($"{assembly.GetName().Name} imports the native library {imported}, which Keysharp loads for it, "
+				+ "but resolves its native libraries itself, which could load another file of that name. Above medium integrity and in an "
+				+ "executable built by --compile:exe such an assembly is not used.");
+			if (SetsOwnResolver(metadata))
+				throw refusal;
 			lock (nativeResolvers)
 			{
 				if (nativeResolvers.TryGetValue(assembly, out _))
@@ -154,24 +159,59 @@ namespace Keysharp.Internals.Os
 				}
 				catch (InvalidOperationException)
 				{
-					throw new InvalidOperationException($"{assembly.GetName().Name} imports the native library {imported}, which Keysharp loads for it, "
-						+ "but resolves its native libraries itself, which could load another file of that name. It is not used.");
+					throw refusal;
 				}
 				nativeResolvers.Add(assembly, null);
 			}
 		}
 
-		// The first native library the assembly imports that ours names, or null.
-		private static unsafe string ImportedNative(Assembly assembly, Func<string, bool> ours)
+		private static unsafe MetadataReader RawMetadata(Assembly assembly) =>
+			assembly.TryGetRawMetadata(out var blob, out var length) ? new MetadataReader(blob, length) : null;
+
+		// The first native library the metadata imports that ours names, or null.
+		private static string ImportedNative(MetadataReader metadata, Func<string, bool> ours)
 		{
-			if (assembly.IsDynamic || !assembly.TryGetRawMetadata(out var blob, out var length))
-				return null;
-			var metadata = new MetadataReader(blob, length);
 			for (var row = 1; row <= metadata.GetTableRowCount(TableIndex.ModuleRef); row++)
 				if (metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name) is var name && ours(name))
 					return name;
 			return null;
 		}
+
+		// Whether the code calls NativeLibrary.SetDllImportResolver, which fails for an assembly given ours first.
+		private static bool SetsOwnResolver(MetadataReader metadata)
+		{
+			foreach (var handle in metadata.MemberReferences)
+			{
+				var member = metadata.GetMemberReference(handle);
+				if (member.Parent.Kind == HandleKind.TypeReference && metadata.GetString(member.Name) == nameof(NativeLibrary.SetDllImportResolver)
+						&& metadata.GetTypeReference((TypeReferenceHandle)member.Parent) is var type
+						&& metadata.GetString(type.Name) == nameof(NativeLibrary) && metadata.GetString(type.Namespace) == "System.Runtime.InteropServices")
+					return true;
+			}
+			return false;
+		}
+
+		/// <summary>
+		/// Loads the native library file at <paramref name="path"/>. On Windows its own imports are found only in its folder and
+		/// System32, never in the working folder or on the path. Throws <see cref="DllNotFoundException"/> when it cannot.
+		/// </summary>
+		internal static nint LoadNativeFile(string path)
+		{
+			path = Path.GetFullPath(path);
+#if WINDOWS
+			const uint searchDllLoadDir = 0x100, searchSystem32 = 0x800;
+			var handle = LoadLibraryExW(path, 0, searchDllLoadDir | searchSystem32);
+			return handle != 0 ? handle
+				: throw new DllNotFoundException($"{path} or a library it imports cannot be loaded (error {Marshal.GetLastPInvokeError()}).");
+#else
+			return NativeLibrary.Load(path);
+#endif
+		}
+
+#if WINDOWS
+		[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+		private static extern nint LoadLibraryExW(string fileName, nint file, uint flags);
+#endif
 
 		// In a single-file executable, an assembly the host serves that imports a native library the executable carries resolves it
 		// from there before any search, which could find a file of that name on the path. Packages get theirs from their loader,

@@ -151,9 +151,15 @@ internal static partial class CompiledStore
 			}
 			// A library's own imports are taken from its folder, which only this level writes, and from System32, never from the
 			// working folder or the path.
-			var handle = LoadLibraryExW(path, 0, LoadLibrarySearchDllLoadDir | LoadLibrarySearchSystem32);
-			if (handle == 0)
-				throw NativeRefusal(name, $"{path} or a library it imports cannot be loaded (error {Marshal.GetLastPInvokeError()})");
+			nint handle;
+			try
+			{
+				handle = Keysharp.Internals.Os.DeploymentPaths.LoadNativeFile(path);
+			}
+			catch (DllNotFoundException error)
+			{
+				throw NativeRefusal(name, error.Message.TrimEnd('.'));
+			}
 			// The file the loader mapped is the one checked and held: a library loaded from anywhere else is not used.
 			if (!SameFile(handle, wanted))
 			{
@@ -172,8 +178,6 @@ internal static partial class CompiledStore
 				folder.Dispose();
 		}
 	}
-
-	private const uint LoadLibrarySearchDllLoadDir = 0x100, LoadLibrarySearchSystem32 = 0x800;
 
 	// A folder opened or created below parent; with a level, created with that label and refused when labelled below it.
 	private static SafeFileHandle OpenSubfolder(SafeFileHandle parent, string name, string account, uint? level = null)
@@ -299,9 +303,6 @@ internal static partial class CompiledStore
 
 	[LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
 	private static partial int GetModuleFileNameW(nint module, [Out] char[] fileName, int size);
-
-	[LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-	private static partial nint LoadLibraryExW(string fileName, nint file, uint flags);
 #else
 	// The folders are this user's own and closed to others (design 3.5), so a file that matches its content when checked is
 	// what is loaded, short of this user's own processes.
@@ -334,7 +335,7 @@ internal static partial class CompiledStore
 			if (!Matches(target, file.Hash))
 				throw NativeRefusal(name, $"{target} cannot be written");
 		}
-		var handle = NativeLibrary.Load(Path.Combine(group, name));
+		var handle = Keysharp.Internals.Os.DeploymentPaths.LoadNativeFile(Path.Combine(group, name));
 		try
 		{
 			if (DateTime.UtcNow - LastUse(new DirectoryInfo(group)) > RefreshInterval)

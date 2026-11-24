@@ -295,6 +295,135 @@ public class PackageDirectiveTests : TestRunner
 		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n", "[1,2,3]");
 
 	/// <summary>
+	/// A package that resolves its native libraries itself works in an ordinary run, where Keysharp leaves its native libraries
+	/// to it and to .NET's search, and is refused with a clear error above medium integrity, where Keysharp resolves them first.
+	/// The elevated standing is injected: the test does not run elevated.
+	/// </summary>
+	[Test, Category("Directives")]
+	public void APackageResolvesItsOwnNativesOnlyBelowTheBoundary()
+	{
+		var dir = FixedTestDirectory(nameof(APackageResolvesItsOwnNativesOnlyBelowTheBoundary));
+		var native = "ks_own_native_" + Guid.NewGuid().ToString("N");
+		Keysharp.Internals.Os.NuGetPackageLoader.AddNativeAliases(Path.Combine(dir, native + ".dll"));
+		string Build(string name)
+		{
+			var source = "using System;\nusing System.Runtime.InteropServices;\npublic static class Native\n{\n"
+				+ $"\t[DllImport(\"{native}\")] public static extern int Missing();\n"
+				+ "\tpublic static bool Register() { NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, (_, _, _) => IntPtr.Zero); return true; }\n}\n";
+			var framework = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
+				.Where(path => Path.GetFileNameWithoutExtension(path) is "System.Private.CoreLib" or "System.Runtime" or "System.Runtime.InteropServices")
+				.Select(path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));
+			var path = Path.Combine(dir, name + ".dll");
+			var emitted = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(name, [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source)], framework,
+				new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)).Emit(path);
+			Assert.That(emitted.Success, Is.True, string.Join(Environment.NewLine, emitted.Diagnostics));
+			return path;
+		}
+
+		var wasElevated = Keysharp.Internals.Os.PackageResolver.Elevated;
+		try
+		{
+			Keysharp.Internals.Os.PackageResolver.Elevated = false;
+			var ordinary = Keysharp.Internals.Os.NuGetPackageLoader.LoadPackageAssembly(System.Runtime.Loader.AssemblyLoadContext.Default,
+				Build("KsOwnResolver" + Guid.NewGuid().ToString("N")));
+			Assert.That(ordinary.GetType("Native").GetMethod("Register").Invoke(null, null), Is.EqualTo(true), "its own resolver is set");
+
+			Keysharp.Internals.Os.PackageResolver.Elevated = true;
+			var elevated = Build("KsOwnResolver" + Guid.NewGuid().ToString("N"));
+			Assert.That(() => Keysharp.Internals.Os.NuGetPackageLoader.LoadPackageAssembly(System.Runtime.Loader.AssemblyLoadContext.Default, elevated),
+				Throws.InvalidOperationException.With.Message.Contain("resolves its native libraries itself").And.Message.Contain(native));
+		}
+		finally
+		{
+			Keysharp.Internals.Os.PackageResolver.Elevated = wasElevated;
+		}
+	}
+
+	/// <summary>
+	/// A deployed package native's missing import is not supplied by the working folder or PATH when a .cks runs.
+	/// The offline fixture substitutes a System32 library whose import has a name used only by this test.
+	/// </summary>
+	[Test, Category("Directives")]
+	public void CompiledCksNativeImportsIgnoreWorkingFolderAndPath()
+	{
+#if !WINDOWS
+		Assert.Ignore("Windows native import search");
+#else
+		var launcher = Path.Combine(AppContext.BaseDirectory, "Keysharp.exe");
+		if (!File.Exists(launcher))
+			Assert.Ignore($"launcher not built at {launcher}");
+		var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+		var libraryPath = Path.Combine(system, "aadjcsp.dll");
+		var dependency = Path.Combine(system, "msvcp110_win.dll");
+		if (!File.Exists(libraryPath) || !File.Exists(dependency))
+			Assert.Ignore("no aadjcsp.dll importing msvcp110_win.dll in System32");
+		var library = File.ReadAllBytes(libraryPath);
+		var at = library.AsSpan().IndexOf(Encoding.ASCII.GetBytes("msvcp110_win.dll"));
+		if (at < 0)
+			Assert.Ignore("aadjcsp.dll does not name msvcp110_win.dll");
+		const string decoy = "ksdecoy2_win.dll";
+		Encoding.ASCII.GetBytes(decoy).CopyTo(library, at);
+		var dir = FixedTestDirectory(nameof(CompiledCksNativeImportsIgnoreWorkingFolderAndPath));
+		try
+		{
+			var feed = Path.Combine(dir, "feed");
+			OwnedPackageFeed.WritePackage(feed, "native-probe");
+			OwnedPackageFeed.Configure(dir, feed, Path.Combine(dir, "cache"));
+			var native = "ks-package-native-" + Guid.NewGuid().ToString("N");
+			var source = "using System; using System.Runtime.InteropServices; namespace Owned.Fixture { public static class Value {\n"
+				+ $"[DllImport(\"{native}\", EntryPoint = \"KeysharpMissingExport\")] private static extern void Missing();\n"
+				+ "public static string Get() { try { Missing(); return \"unexpected\"; } catch (DllNotFoundException) { return \"blocked\"; }"
+				+ " catch (EntryPointNotFoundException) { return \"loaded\"; } } } }";
+			var framework = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
+				.Where(path => Path.GetFileNameWithoutExtension(path) is "System.Private.CoreLib" or "System.Runtime" or "System.Runtime.InteropServices")
+				.Select(path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));
+			using (var managed = new MemoryStream())
+			{
+				var emitted = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("Owned.Fixture",
+					[Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source)], framework,
+					new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)).Emit(managed);
+				Assert.That(emitted.Success, Is.True, string.Join(Environment.NewLine, emitted.Diagnostics));
+				using var package = System.IO.Compression.ZipFile.Open(Path.Combine(feed, "owned.fixture.1.0.0.nupkg"), System.IO.Compression.ZipArchiveMode.Update);
+				package.GetEntry("lib/netstandard2.0/Owned.Fixture.dll").Delete();
+				package.GetEntry(OwnedPackageFeed.NativeAsset).Delete();
+				using (var entry = package.CreateEntry("lib/netstandard2.0/Owned.Fixture.dll").Open())
+					entry.Write(managed.ToArray());
+				using (var entry = package.CreateEntry($"runtimes/{RuntimeInformation.RuntimeIdentifier}/native/{native}.dll").Open())
+					entry.Write(library);
+			}
+			var script = Path.Combine(dir, "native-import.ks");
+			File.WriteAllText(script, "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n#SingleInstance Off\n"
+				+ OwnedPackageFeed.Directive + OwnedPackageFeed.InlineValue
+				+ $"FileAppend(PackageValue() \"|\" (DllCall(\"GetModuleHandleW\", \"str\", \"{decoy}\", \"ptr\") = 0), \"*\")\nExitApp()\n");
+			Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error, configure: start =>
+			{
+				start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+				start.Environment["KEYSHARP_DAEMON"] = "0";
+			}), Is.Zero, error);
+			foreach (var folder in new[] { "working", "path" })
+				File.Copy(dependency, Path.Combine(Directory.CreateDirectory(Path.Combine(dir, folder)).FullName, decoy));
+			void ConfigureRun(ProcessStartInfo start)
+			{
+				start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+				start.WorkingDirectory = Path.Combine(dir, "working");
+				start.Environment["PATH"] = Path.Combine(dir, "path") + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+			}
+			var arguments = $"--errorstdout \"{Path.ChangeExtension(script, ".cks")}\"";
+			Assert.That(Run(launcher, arguments, out var stdout, out error, configure: ConfigureRun), Is.Zero, error);
+			Assert.That(stdout.Trim(), Is.EqualTo("blocked|1"), "stderr: " + error);
+			var deployed = Directory.GetFiles(Path.Combine(dir, ".keysharp", "packages"), native + ".dll", SearchOption.AllDirectories).Single();
+			File.Copy(dependency, Path.Combine(Path.GetDirectoryName(deployed), decoy));
+			Assert.That(Run(launcher, arguments, out stdout, out error, configure: ConfigureRun), Is.Zero, error);
+			Assert.That(stdout.Trim(), Is.EqualTo("loaded|0"), "an import beside the deployed library is loaded; stderr: " + error);
+		}
+		finally
+		{
+			try { Directory.Delete(dir, true); } catch { }
+		}
+#endif
+	}
+
+	/// <summary>
 	/// A package's native library reaches the disk through the store, while its managed dependencies, deferred until a type
 	/// lookup needs them, load from inside the executable. On Windows a copy of the library in the working folder and another
 	/// on the path are not loaded: the store's is, before any search.

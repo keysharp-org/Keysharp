@@ -446,7 +446,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. An elevated process restores nothing and takes no package from the cache, only assets deployed beside a compiled script. A --compile:exe executable loads package assemblies from inside itself, so they have no file location. Windows verified.",
+                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. An elevated process restores nothing and takes no package from the cache, only assets deployed beside a compiled script. A --compile:exe executable loads package assemblies from inside itself, so they have no file location. Above medium integrity and in executables, a package that registers its own native-library resolver is refused; ordinary medium source and .cks runs leave its resolver in place. On Windows a package native loaded by Keysharp takes its own imports only from its folder and System32; a missing deployed file fails instead of being searched for. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {

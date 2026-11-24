@@ -314,9 +314,12 @@ public class UnitStoreTests : TestRunner
 	}
 
 	/// <summary>
-	/// A native library's own imports are taken from its group's folder and System32 only: an import that is neither, nor a
-	/// known DLL, is not taken from the working folder or the path. The library is a copy of System32's aadjcsp.dll whose import
-	/// of msvcp110_win.dll is renamed to a name that only those folders and the group hold.
+	/// A native library's own imports are taken from its own folder and System32 only: an import that is neither, nor a known
+	/// DLL, is not taken from the working folder or the path. That holds for a library of the store, which a single-file
+	/// executable carries, and for one deployed beside a .cks or restored for a source run, which a package's loader loads; and
+	/// a package's library that is missing fails rather than being searched for. The library is a copy of System32's
+	/// aadjcsp.dll whose import of msvcp110_win.dll is renamed to a name that only those folders hold, one per case, as a
+	/// module already loaded would answer for its name.
 	/// </summary>
 	[Test]
 	public void ANativeLibrarysImportsComeOnlyFromItsFolderAndSystem32()
@@ -327,34 +330,60 @@ public class UnitStoreTests : TestRunner
 		var (source, dependency) = (Path.Combine(system, "aadjcsp.dll"), Path.Combine(system, "msvcp110_win.dll"));
 		if (!File.Exists(source) || !File.Exists(dependency))
 			Assert.Ignore("no aadjcsp.dll importing msvcp110_win.dll in System32");
-		const string decoyName = "ksdecoy0_win.dll";
-		var library = File.ReadAllBytes(source);
-		var import = Encoding.ASCII.GetBytes("msvcp110_win.dll");
-		var at = library.AsSpan().IndexOf(import);
+		var original = File.ReadAllBytes(source);
+		var at = original.AsSpan().IndexOf(Encoding.ASCII.GetBytes("msvcp110_win.dll"));
 		if (at < 0)
 			Assert.Ignore("aadjcsp.dll does not name msvcp110_win.dll");
-		Encoding.ASCII.GetBytes(decoyName).CopyTo(library, at);
 		var decoy = File.ReadAllBytes(dependency);
+		// A copy importing decoyName, which has the length of the name it replaces, and the decoy in the working folder and on PATH.
+		byte[] Importing(string decoyName)
+		{
+			var library = (byte[])original.Clone();
+			Encoding.ASCII.GetBytes(decoyName).CopyTo(library, at);
+			foreach (var folder in new[] { "working", "path" })
+				File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(Path.Combine(root, folder)).FullName, decoyName), decoy);
+			return library;
+		}
+		bool Loaded(string module) => Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Any(loaded => loaded.ModuleName.Equals(module, StringComparison.OrdinalIgnoreCase));
+		string LoadedFrom(string module) => Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Single(loaded => loaded.ModuleName.Equals(module, StringComparison.OrdinalIgnoreCase)).FileName;
+		string Unique() => "ks-native-" + Guid.NewGuid().ToString("N") + ".dll";
 
-		var working = Directory.CreateDirectory(Path.Combine(root, "working")).FullName;
-		var onPath = Directory.CreateDirectory(Path.Combine(root, "path")).FullName;
-		File.WriteAllBytes(Path.Combine(working, decoyName), decoy);
-		File.WriteAllBytes(Path.Combine(onPath, decoyName), decoy);
 		var (previousDirectory, previousPath) = (Environment.CurrentDirectory, Environment.GetEnvironmentVariable("PATH"));
 		try
 		{
-			Environment.CurrentDirectory = working;
-			Environment.SetEnvironmentVariable("PATH", onPath + Path.PathSeparator + previousPath);
-			var alone = "ks-native-" + Guid.NewGuid().ToString("N") + ".dll";
-			Assert.Throws<DllNotFoundException>(() => CompiledStore.LoadNative([(alone, library)], alone),
-				"an import found only in the working folder or on the path is not loaded");
-			Assert.That(Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Any(module => module.ModuleName.Equals(decoyName, StringComparison.OrdinalIgnoreCase)),
-				Is.False, "nothing was loaded from there");
+			Environment.CurrentDirectory = Directory.CreateDirectory(Path.Combine(root, "working")).FullName;
+			Environment.SetEnvironmentVariable("PATH", Path.Combine(root, "path") + Path.PathSeparator + previousPath);
 
-			var grouped = "ks-native-" + Guid.NewGuid().ToString("N") + ".dll";
-			Assert.That(CompiledStore.LoadNative([(grouped, library), (decoyName, decoy)], grouped), Is.Not.EqualTo(nint.Zero));
-			var loaded = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Single(module => module.ModuleName.Equals(decoyName, StringComparison.OrdinalIgnoreCase));
-			Assert.That(loaded.FileName, Does.StartWith(Path.Combine(CompiledStore.Folder, CompiledStore.NativeFolder)).IgnoreCase, "the import comes from the group");
+			var stored = Importing("ksdecoy0_win.dll");
+			var alone = Unique();
+			Assert.Throws<DllNotFoundException>(() => CompiledStore.LoadNative([(alone, stored)], alone),
+				"an import found only in the working folder or on the path is not loaded");
+			Assert.That(Loaded("ksdecoy0_win.dll"), Is.False, "nothing was loaded from there");
+			var grouped = Unique();
+			Assert.That(CompiledStore.LoadNative([(grouped, stored), ("ksdecoy0_win.dll", decoy)], grouped), Is.Not.EqualTo(nint.Zero));
+			Assert.That(LoadedFrom("ksdecoy0_win.dll"), Does.StartWith(Path.Combine(CompiledStore.Folder, CompiledStore.NativeFolder)).IgnoreCase,
+				"the import comes from the group");
+
+			var deployed = Importing("ksdecoy1_win.dll");
+			var lone = Directory.CreateDirectory(Path.Combine(root, "deployed-alone")).FullName;
+			var name = Unique();
+			File.WriteAllBytes(Path.Combine(lone, name), deployed);
+			Keysharp.Internals.Os.NuGetPackageLoader.AddNativeAliases(Path.Combine(lone, name));
+			Assert.Throws<DllNotFoundException>(() => Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(Path.GetFileNameWithoutExtension(name)),
+				"a deployed library's import found only in the working folder or on the path is not loaded");
+			Assert.That(Loaded("ksdecoy1_win.dll"), Is.False, "nothing was loaded from there");
+			var beside = Directory.CreateDirectory(Path.Combine(root, "deployed-beside")).FullName;
+			name = Unique();
+			File.WriteAllBytes(Path.Combine(beside, name), deployed);
+			File.WriteAllBytes(Path.Combine(beside, "ksdecoy1_win.dll"), decoy);
+			Keysharp.Internals.Os.NuGetPackageLoader.AddNativeAliases(Path.Combine(beside, name));
+			Assert.That(Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(Path.GetFileNameWithoutExtension(name)), Is.Not.EqualTo(nint.Zero));
+			Assert.That(LoadedFrom("ksdecoy1_win.dll"), Does.StartWith(beside).IgnoreCase, "the import comes from beside it");
+
+			name = Unique();
+			Keysharp.Internals.Os.NuGetPackageLoader.AddNativeAliases(Path.Combine(root, "missing", name));
+			Assert.Throws<DllNotFoundException>(() => Keysharp.Internals.Os.NuGetPackageLoader.ResolveNative(Path.GetFileNameWithoutExtension(name)),
+				"a package's library that is missing is not searched for");
 		}
 		finally
 		{
