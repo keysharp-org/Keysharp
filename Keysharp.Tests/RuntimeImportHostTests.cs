@@ -5,19 +5,21 @@ public class RuntimeImportHostTests
 {
 	private const string Directives = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
 
-	[TestCase("source"), TestCase("cks"), TestCase("exe"), TestCase("RunScript"), TestCase("own-package")]
+	[TestCase("source"), TestCase("cks"), TestCase("exe"), TestCase("RunScript"), TestCase("own-package"), TestCase("exe-own-package")]
 	public void SourceImportsUseLoadedHostAndPackages(string mode)
 	{
 		var directory = Path.Combine(Path.GetTempPath(), "Keysharp-Import-Host-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(directory);
 		try
 		{
+			var ownPackage = mode is "own-package" or "exe-own-package";
+			var executableHost = mode is "exe" or "exe-own-package";
 			var feed = Path.Combine(directory, "feed");
 			var cache = Path.Combine(directory, "cache");
-			OwnedPackageFeed.WritePackage(feed, "host-package", referenceAssemblies: mode == "exe");
+			OwnedPackageFeed.WritePackage(feed, "host-package", referenceAssemblies: executableHost);
 			OwnedPackageFeed.Configure(directory, feed, cache);
 			File.WriteAllText(Path.Combine(directory, "Plugin.ahk"), Directives
-				+ (mode == "own-package" ? OwnedPackageFeed.Directive : "") + OwnedPackageFeed.InlineValue + """
+				+ (ownPackage ? OwnedPackageFeed.Directive : "") + OwnedPackageFeed.InlineValue + """
 				#Import __Main { HostBase }
 				#Startup StartupValue := PackageValue()
 				Make() => Derived()
@@ -27,7 +29,7 @@ public class RuntimeImportHostTests
 				""");
 			var host = Path.Combine(directory, "Host.ahk");
 			File.WriteAllText(host, Directives + "#App { ConsoleApp: true }\n"
-				+ (mode == "own-package" ? "" : OwnedPackageFeed.Directive) + """
+				+ (ownPackage ? "" : OwnedPackageFeed.Directive) + """
 				plugin := Module.Import("Plugin.ahk")
 				if !(plugin.Make() is HostBase) || plugin.Value() != "host-package"
 				    throw Error("Source import did not use the loaded host and its packages")
@@ -36,15 +38,18 @@ public class RuntimeImportHostTests
 				}
 				""");
 			(int ExitCode, string Output, string Error) result;
-			if (mode is "cks" or "exe")
+			if (mode == "cks" || executableHost)
 			{
 				var executable = Path.Combine(directory, OperatingSystem.IsWindows() ? "host.exe" : "host");
 				var built = mode == "cks" ? Launch(directory, "--compile", host)
 					: Launch(directory, "--compile:exe", "--dest", executable, host);
 				Assert.That(built.ExitCode, Is.Zero, built.Error);
 				File.Delete(host);
-				Directory.Delete(feed, true);
-				Directory.Delete(cache, true);
+				if (!ownPackage)
+				{
+					Directory.Delete(feed, true);
+					Directory.Delete(cache, true);
+				}
 				result = mode == "cks" ? Launch(directory, Path.ChangeExtension(host, ".cks"))
 					: LaunchExecutable(directory, executable);
 			}

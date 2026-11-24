@@ -457,8 +457,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Executables carry managed assets without extraction and use a checked private cache for native libraries. Windows verified.",
-                     "tested-by":  "PackageDirectiveTests.cs"
+                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Executables carry managed assets without extraction and use a checked private cache for native libraries. An executable including the compiler also carries NuGet for new source dependencies. Windows verified.",
+                     "tested-by":  "PackageDirectiveTests.cs; RuntimeImportHostTests.SourceImportsUseLoadedHostAndPackages"
                  },
                  {
                      "category":  "Environment/System",

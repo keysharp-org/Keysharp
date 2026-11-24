@@ -108,7 +108,10 @@ public sealed class CompilerComponent : IScriptCompiler
 				return packageError;
 
 
-			foreach (var provider in request.Output == ScriptCompilationOutput.Executable ? compilation.RequiredProviders : [])
+			foreach (var provider in request.Output == ScriptCompilationOutput.Executable
+				? compilation.RequiredProviders.Union(compilation.RequiredComponents.Contains(ScriptingComponentIds.Compiler, StringComparer.OrdinalIgnoreCase)
+					? ["nuget"] : [], StringComparer.OrdinalIgnoreCase)
+				: [])
 			{
 				if (!PackageProviderRegistry.TryGetPayload(provider, out var payload)) return $"Package provider '{provider}' is missing.";
 				if (CopyPayload(destination, payload.Root, payload.Files, PackageProviderRegistry.RelativeDirectory(provider)) is { } failure) return failure;
