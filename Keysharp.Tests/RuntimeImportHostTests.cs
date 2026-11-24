@@ -5,7 +5,7 @@ public class RuntimeImportHostTests
 {
 	private const string Directives = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
 
-	[TestCase("source"), TestCase("cks"), TestCase("exe"), TestCase("RunScript")]
+	[TestCase("source"), TestCase("cks"), TestCase("exe"), TestCase("RunScript"), TestCase("own-package")]
 	public void SourceImportsUseLoadedHostAndPackages(string mode)
 	{
 		var directory = Path.Combine(Path.GetTempPath(), "Keysharp-Import-Host-" + Guid.NewGuid().ToString("N"));
@@ -16,7 +16,8 @@ public class RuntimeImportHostTests
 			var cache = Path.Combine(directory, "cache");
 			OwnedPackageFeed.WritePackage(feed, "host-package", referenceAssemblies: mode == "exe");
 			OwnedPackageFeed.Configure(directory, feed, cache);
-			File.WriteAllText(Path.Combine(directory, "Plugin.ahk"), Directives + OwnedPackageFeed.InlineValue + """
+			File.WriteAllText(Path.Combine(directory, "Plugin.ahk"), Directives
+				+ (mode == "own-package" ? OwnedPackageFeed.Directive : "") + OwnedPackageFeed.InlineValue + """
 				#Import __Main { HostBase }
 				#Startup StartupValue := PackageValue()
 				Make() => Derived()
@@ -25,7 +26,8 @@ public class RuntimeImportHostTests
 				}
 				""");
 			var host = Path.Combine(directory, "Host.ahk");
-			File.WriteAllText(host, Directives + "#App { ConsoleApp: true }\n" + OwnedPackageFeed.Directive + """
+			File.WriteAllText(host, Directives + "#App { ConsoleApp: true }\n"
+				+ (mode == "own-package" ? "" : OwnedPackageFeed.Directive) + """
 				plugin := Module.Import("Plugin.ahk")
 				if !(plugin.Make() is HostBase) || plugin.Value() != "host-package"
 				    throw Error("Source import did not use the loaded host and its packages")
