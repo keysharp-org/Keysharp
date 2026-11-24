@@ -71,7 +71,8 @@ public partial class CompilerHelper
 	/// </summary>
 	internal sealed class UnitEntry(byte[] image, LoweredUnit[] files, ImmutableArray<CompiledModuleInterface> inlineInterfaces, string[] inlineWarnings)
 	{
-		private const int Version = 1;
+		// An entry starts with its image, which a launch record reads alone (CompiledStore.ReadUnitImage).
+		private const int Version = CompiledStore.UnitEntryVersion;
 		internal byte[] Image { get; } = image;
 		internal LoweredUnit[] Files { get; } = files;
 		internal string[] InlineWarnings { get; } = inlineWarnings;

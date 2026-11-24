@@ -86,6 +86,7 @@ namespace Keysharp.Compilation.Syntax
 				var payload = CompiledArtifactReader.Read(file, CompiledUnitFormat.MaximumArtifactBytes, CompiledUnitFormat.MaximumArtifactBytes, name =>
 						name.StartsWith(AppManifest.FileResourcePrefix, StringComparison.Ordinal) || name == Keysharp.Internals.Os.PackageManifest.ResourceName)
 					?? throw new System.IO.InvalidDataException("the file is not a compiled Keysharp artifact.");
+				CompileInputs.Content(file, payload.FileHash);
 				var graph = CompiledUnitFormat.Unpack(payload.Payload);
 				// A transpiled project's output carries no module names to bind against.
 				if (graph.Units.Any(unit => unit.Descriptor.Modules.Any(module => module.Names.IsDefault)))

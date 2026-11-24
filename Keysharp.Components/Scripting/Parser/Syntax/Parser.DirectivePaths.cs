@@ -31,9 +31,9 @@ namespace Keysharp.Parsing.Syntax
 					try { path = Path.GetFullPath(Path.Combine(dir, name)); }
 					catch { continue; }
 					if (path.IsNamedPipe()) continue;
-					if (!compatible && File.Exists(path)) return path;
+					if (!compatible && Keysharp.Internals.Scripting.CompileInputs.FileExists(path)) return path;
 					foreach (var extension in extensions)
-						if (File.Exists(path + extension)) return path + extension;
+						if (Keysharp.Internals.Scripting.CompileInputs.FileExists(path + extension)) return path + extension;
 				}
 				var underscore = name.LastIndexOf('_');
 				if (!compatible || underscore < 0) return null;

@@ -997,11 +997,11 @@ public partial class CompilerHelper
 		if (compilation.Manifest is { } manifest)
 		{
 			if (manifest.IconSourcePath is { } icon)
-				resources.Add(Keysharp.Internals.Scripting.AppManifest.IconResourceName, File.ReadAllBytes(icon));
+				resources.Add(Keysharp.Internals.Scripting.AppManifest.IconResourceName, CompileInputs.ReadAllBytes(icon));
 			if (manifest.HasCustomTrayIcon && manifest.TrayIconBytes is { } tray)
 				resources.Add(Keysharp.Internals.Scripting.AppManifest.TrayIconResourceName, tray);
 			foreach (var (name, file) in manifest.FileSources)
-				resources.Add(Keysharp.Internals.Scripting.AppManifest.FileResourceName(name), File.ReadAllBytes(file));
+				resources.Add(Keysharp.Internals.Scripting.AppManifest.FileResourceName(name), CompileInputs.ReadAllBytes(file));
 		}
 		compilation.ResourceSnapshot = resources;
 	}

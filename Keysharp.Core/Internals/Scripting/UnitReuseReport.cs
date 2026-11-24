@@ -14,6 +14,8 @@ public sealed record UnitReuseReport
 	public UnitImageReport[] Images { get; init; } = Array.Empty<UnitImageReport>();
 	/// <summary>The images a run loads merged, in graph order.</summary>
 	public MergedImageReport[] Merged { get; init; } = Array.Empty<MergedImageReport>();
+	/// <summary>The key of the launch record the program was loaded from, which compiled nothing, or null.</summary>
+	public string LaunchRecord { get; init; }
 
 	/// <summary>Creates the report of <paramref name="graph"/>, whose first <paramref name="pinnedInstances"/> instances
 	/// come from imported artifacts and whose others were compiled from source.</summary>

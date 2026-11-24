@@ -33,6 +33,10 @@ public static class Program
 		MacHelper.HandleCommand(command);
 #endif
 
+		// An unchanged script launches from its launch record, which needs neither the daemon nor the compiler.
+		if (Runner.TryLaunchRecorded(command, out var recorded))
+			return recorded;
+
 		// Daemon fast path: a source run - or --validate, the same compile without the run - can offload
 		// compilation to the shared daemon, so this lean launcher never loads the parser/Roslyn.
 		// KEYSHARP_DAEMON forces it on/off; if unset, release builds use it and debug builds do not.

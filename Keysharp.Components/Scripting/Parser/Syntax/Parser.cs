@@ -1147,7 +1147,7 @@ namespace Keysharp.Parsing.Syntax
 			{
 				includeFile = System.IO.Path.GetFullPath(includeFile);
 
-				if (!includeFile.IsNamedPipe() && !System.IO.File.Exists(includeFile))
+				if (!includeFile.IsNamedPipe() && !Keysharp.Internals.Scripting.CompileInputs.FileExists(includeFile))
 					throw new Keysharp.Builtins.ParseException($"--include file not found: {includeFile}");
 
 				if (AddIncluded(declarationRoot, includeFile))
@@ -1226,7 +1226,7 @@ namespace Keysharp.Parsing.Syntax
 						var path = ResolveIncludePath(fileToks, curDir, t, declarationModule, backCompat, out var ignoreMissing);
 						if (path == null) continue;
 						var isPipe = path.IsNamedPipe();
-						if (!isPipe && System.IO.Directory.Exists(path))
+						if (!isPipe && Keysharp.Internals.Scripting.CompileInputs.DirectoryExists(path))
 						{
 							_scratchListTokens.Return(fileToks);
 							curDir = path;
@@ -1234,7 +1234,7 @@ namespace Keysharp.Parsing.Syntax
 						}
 						// Missing *i paths also count as included; #IncludeAgain can retry them.
 						if (!AddIncluded(declarationModule, path) && !nameTok.IsKeyword("includeagain")) continue;
-						if (!isPipe && !System.IO.File.Exists(path))
+						if (!isPipe && !Keysharp.Internals.Scripting.CompileInputs.FileExists(path))
 						{
 							_scratchListTokens.Return(fileToks);
 							if (!ignoreMissing) throw IncludeNotFound(t, path);
@@ -1415,7 +1415,7 @@ namespace Keysharp.Parsing.Syntax
 		// An included file's EOF is dropped where it is preprocessed, which is also where a file's lexing resumes.
 		private List<Token> LexIncludedFile(string path, out Lexer lexer)
 		{
-			var text = _includedSources[path] = System.IO.File.ReadAllText(path);
+			var text = _includedSources[path] = Keysharp.Internals.Scripting.CompileInputs.ReadAllText(path);
 			lexer = new Lexer(text, path);
 			return LexForParsing(lexer);
 		}

@@ -662,10 +662,10 @@ namespace Keysharp.Compilation.Syntax
 			if (string.IsNullOrEmpty(file) || file == "*") return "*";
 			var name = System.IO.Path.GetFileName(file);
 			var directory = System.IO.Path.GetDirectoryName(file);
-			if (name.Length == 0 || name.AsSpan().IndexOfAny('*', '?') >= 0 || !File.Exists(file)) return name;
+			if (name.Length == 0 || name.AsSpan().IndexOfAny('*', '?') >= 0 || !CompileInputs.FileExists(file)) return name;
 			try
 			{
-				var found = Directory.GetFiles(string.IsNullOrEmpty(directory) ? "." : directory, name);
+				var found = CompileInputs.GetFiles(string.IsNullOrEmpty(directory) ? "." : directory, name);
 				return found.Length == 1 ? System.IO.Path.GetFileName(found[0]) : name;
 			}
 			catch (Exception error) when (error is IOException or UnauthorizedAccessException)

@@ -49,6 +49,8 @@ namespace Keysharp.Internals.Scripting
 		internal bool SyntaxOnly;
 		internal bool Transpile;
 		internal bool ReportUnitReuse = Conversions.ParseBoolish(Environment.GetEnvironmentVariable(Runner.UnitReuseReportVariable)?.Trim()) ?? false;
+		// Its launch record was looked for, which a launch does once.
+		internal bool LaunchRecordTried;
 		// The launcher's daemon compile, which can also start a daemon; without it, artifact compiles try only a running one.
 		internal Func<ScriptCompileRequest, string, DaemonReply> DaemonCompile;
 		// A stdin script has no file of its own, so a daemon compile borrows this directory for its includes.
@@ -546,16 +548,76 @@ namespace Keysharp.Internals.Scripting
 			}
 			catch (Exception ex)
 			{
-				if (ex is TargetInvocationException)
-					ex = ex.InnerException;
-
-				var error = new StringBuilder();
-				_ = error.AppendLine("Execution error:\n");
-				_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
-				_ = error.AppendLine();
-				_ = error.AppendLine(ex.StackTrace);
-				return Message(error.ToString(), true);
+				return ExecutionError(ex);
 			}
+		}
+
+		private static int ExecutionError(Exception ex)
+		{
+			if (ex is TargetInvocationException)
+				ex = ex.InnerException;
+
+			var error = new StringBuilder();
+			_ = error.AppendLine("Execution error:\n");
+			_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
+			_ = error.AppendLine();
+			_ = error.AppendLine(ex.StackTrace);
+			return Message(error.ToString(), true);
+		}
+
+		/// <summary>
+		/// Runs or validates the command's script from its launch record when the record describes the script as it is now
+		/// (stage K), with neither the compile daemon nor the compiler. Returns false, having done nothing the launch shows,
+		/// when there is no such record: the script is then compiled as usual.
+		/// </summary>
+		internal static bool TryLaunchRecorded(CliCommand command, out int result)
+		{
+			result = 0;
+			if (command.LaunchRecordTried || command.Kind != CliCommandKind.RunSource || command.Transpile || command.SyntaxOnly || command.FromStdin)
+				return false;
+			command.LaunchRecordTried = true;
+			var start = DateTime.UtcNow;
+			var phase = LaunchDiagnostics.Start();
+			var request = command.CreateCompileRequest();
+			var hit = LaunchRecord.Find(request);
+			LaunchDiagnostics.End("launch-record", phase);
+			if (hit == null)
+				return false;
+
+			// As a run the daemon compiled: this process runs the source the user launched, which the compiled "*" names.
+			ScriptExecutionState.SourcePath = command.ScriptName;
+			ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
+			Assembly entry;
+			try
+			{
+				entry = CompiledUnitLoader.Snapshot.FromGraph(hit.Graph).Load(isCompiled: false);
+			}
+			catch (Exception e) when (e is InvalidDataException or BadImageFormatException or FileLoadException or TypeLoadException)
+			{
+				return false;
+			}
+			// Module.Import compiles against the request, as for a run the daemon compiled.
+			ScriptExecutionState.CompileRequest = request;
+			ScriptExecutionState.Assembly = entry;
+			if (!string.IsNullOrEmpty(hit.Warnings))
+				Console.Error.WriteLine(hit.Warnings);
+			if (command.ReportUnitReuse)
+				WriteUnitReuse(hit.Report().ToJson());
+
+			if (command.Validate)
+			{
+				Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
+				return true;
+			}
+			try
+			{
+				result = CompiledUnitLoader.Execute(entry, command.ScriptArgs);
+			}
+			catch (Exception ex)
+			{
+				result = ExecutionError(ex);
+			}
+			return true;
 		}
 
 		internal static int Run(string[] args) => Execute(Parse(args));
@@ -741,6 +803,9 @@ namespace Keysharp.Internals.Scripting
 			// Emitting assemblies shares only the compile call with running one, and needs it in a loop.
 			if (command.Kind == CliCommandKind.CompileAsm)
 				return CompileToAssemblies(command);
+
+			if (TryLaunchRecorded(command, out var recorded))
+				return recorded;
 
 			// Tell the (about-to-run) compiled assembly where it is actually running from: the script file's full
 			// path, or null for stdin so the compiled "*" marker stands. Drives A_ScriptFullPath/A_ScriptDir.

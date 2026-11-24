@@ -346,7 +346,7 @@ namespace Keysharp.Compilation.Syntax
 								_moduleFiles.Add(file, group);
 								try
 								{
-									var text = System.IO.File.ReadAllText(file);
+									var text = CompileInputs.ReadAllText(file);
 									var (program, diagnostics) = Parser.ParseWithDiagnostics(text, group.Root.Dir, file, _defines, MainScriptPath,
 										scriptDir: _includeDir, imported: true, firstSite: _sourceSites.Count);
 									_errorStdOutActive |= program.ErrorStdOut;

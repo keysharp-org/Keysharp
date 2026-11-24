@@ -8,10 +8,11 @@ namespace Keysharp.Internals.Scripting;
 
 /// <summary>
 /// Compiled code kept for runs that compile the same input again, by a key that names everything the code was made from,
-/// the build included: compiled units and the merged images made of them (D10, D18), in bounded memory over the per-user
-/// cache folder (D14), shared by the compile daemon and compiles in a script's own process. An entry is checked whole and
-/// for its key, and anything wrong with it is a miss. Writing is best effort: a failure costs the next run a compile,
-/// never this one. The folder is bounded at <see cref="Limit"/>, least recently used first.
+/// the build included: compiled units and the merged images made of them (D10, D18), with the launch records that name them
+/// (<see cref="LaunchRecord"/>), in bounded memory over the per-user cache folder (D14), shared by the compile daemon and
+/// compiles in a script's own process. An entry is checked whole and for its key, and anything wrong with it is a miss.
+/// Writing is best effort: a failure costs the next run a compile, never this one. The folder is bounded at
+/// <see cref="Limit"/>, least recently used first.
 /// <para>On Windows an entry follows D13. It is labelled with the integrity level of the process that wrote it when it is
 /// created, is used only by a process at that level or below, and is read with its label through one handle, on the
 /// local system volume. Every folder from the user's local application data down, and every entry, is opened from the
@@ -86,28 +87,64 @@ internal static class CompiledStore
 	}
 
 	/// <summary>Keeps <paramref name="content"/> under <paramref name="key"/>, on disk too unless <paramref name="persist"/> is
-	/// false, as for code compiled from source without a file.</summary>
-	internal static void Write(string key, byte[] content, bool persist = true)
+	/// false, as for code compiled from source without a file. A key names its content, so an entry is kept as it is unless
+	/// <paramref name="replace"/>, as a launch record's key names a script, whose content changes: such an entry is replaced
+	/// unless it is labelled above the writer.</summary>
+	internal static void Write(string key, byte[] content, bool persist = true, bool replace = false)
 	{
 		if (!IsKey(key) || content is not { Length: > 0 and <= MaximumContent }) return;
-		Remember(key, content);
+		Remember(key, content, replace);
 		if (!persist || Folder == null) return;
 		try
 		{
-			WriteEntry(key, content);
+			WriteEntry(key, content, replace);
 		}
 		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
 		{
 		}
 	}
 
-	private static void Remember(string key, byte[] content)
+	/// <summary>The version of a unit's entry, which starts with the unit's image, as <see cref="ReadUnitImage"/> reads it.</summary>
+	internal const int UnitEntryVersion = 1;
+
+	/// <summary>The image of the unit whose entry is kept under <paramref name="key"/>, or null.</summary>
+	internal static byte[] ReadUnitImage(string key)
+	{
+		if (Read(key) is not { Length: >= 8 } content || BinaryPrimitives.ReadInt32LittleEndian(content) != UnitEntryVersion) return null;
+		var length = BinaryPrimitives.ReadInt32LittleEndian(content.AsSpan(4));
+		return length > 0 && length <= content.Length - 8 ? content.AsSpan(8, length).ToArray() : null;
+	}
+
+	/// <summary>Refreshes the last use of the entries under <paramref name="keys"/> that a launch depends on without reading
+	/// them, so they age with the entries it reads.</summary>
+	internal static void Touch(IEnumerable<string> keys)
+	{
+		if (Folder == null) return;
+		try
+		{
+			using var folder = OpenFolder(create: false);
+			if (folder == null) return;
+			foreach (var key in keys)
+				if (IsKey(key)) TouchIn(folder, key);
+		}
+		catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentOutOfRangeException)
+		{
+		}
+	}
+
+	private static void Remember(string key, byte[] content, bool replace = false)
 	{
 		if (content.Length > MemoryBudget) return;
 		lock (memoryLock)
 		{
 			for (var node = recent.First; node != null; node = node.Next)
-				if (node.Value.Key == key) return;
+				if (node.Value.Key == key)
+				{
+					if (!replace) return;
+					memoryUsed -= node.Value.Content.Length;
+					recent.Remove(node);
+					break;
+				}
 			recent.AddFirst((key, content));
 			memoryUsed += content.Length;
 			while (memoryUsed > MemoryBudget && recent.Last is { } oldest)
@@ -280,7 +317,15 @@ internal static class CompiledStore
 		_ = SetFileInformationByHandle(file, BasicInformation, &basic, sizeof(FileBasicInfo));
 	}
 
-	private static unsafe void WriteEntry(string key, byte[] content)
+	private static void TouchIn(SafeFileHandle folder, string key)
+	{
+		bool due;
+		using (var file = OpenIn(folder, key, ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null))
+			due = file != null && IsPlainFile(file, out var written) && (ulong)DateTime.UtcNow.ToFileTimeUtc() - (ulong)written > (ulong)RefreshInterval.Ticks;
+		if (due) Refresh(folder, key);
+	}
+
+	private static unsafe void WriteEntry(string key, byte[] content, bool replace)
 	{
 		if (Level is not { } level) return;
 		string account;
@@ -297,12 +342,13 @@ internal static class CompiledStore
 		{
 			RandomAccess.Write(file, Encode(key, content), 0);
 			if (Rename(file, folder, key, replace: false)) return;
-			// An entry exists: it is replaced only when it is labelled below this writer or is damaged.
-			bool replace;
+			// An entry exists: it is replaced only when it is labelled below this writer or is damaged, or at the writer's level
+			// when it may be replaced.
+			bool replaces;
 			using (var existing = OpenIn(folder, key, GenericRead | Synchronize, ShareRead | ShareDelete, FileOpen, null))
-				replace = existing != null && IsPlainFile(existing, out _) && (CompileDaemonSecurity.GetLabelLevel(existing) is not { } label || label < level
-					|| ReadTrusted(existing, key, label) == null);
-			if (replace && Rename(file, folder, key, replace: true)) return;
+				replaces = existing != null && IsPlainFile(existing, out _) && (CompileDaemonSecurity.GetLabelLevel(existing) is not { } label || label < level
+					|| replace && label == level || ReadTrusted(existing, key, label) == null);
+			if (replaces && Rename(file, folder, key, replace: true)) return;
 		}
 		catch
 		{
@@ -529,7 +575,14 @@ internal static class CompiledStore
 		return content;
 	}
 
-	private static void WriteEntry(string key, byte[] content)
+	private static void TouchIn(PrivateFolder folder, string key)
+	{
+		var file = new FileInfo(Path.Combine(Folder, key));
+		if (file.Exists && file.LinkTarget == null && DateTime.UtcNow - LastUse(file) > RefreshInterval)
+			File.SetLastWriteTimeUtc(file.FullName, DateTime.UtcNow);
+	}
+
+	private static void WriteEntry(string key, byte[] content, bool replace)
 	{
 		if (!IsOwnFolder(create: true)) return;
 		var path = Path.Combine(Folder, key);
@@ -542,9 +595,9 @@ internal static class CompiledStore
 				File.Move(temporary, path, overwrite: false);
 				return;
 			}
-			// An entry exists: it is replaced only when it is damaged.
+			// An entry exists: it is replaced only when it is damaged, or when it may be replaced.
 			var existing = new FileInfo(path);
-			if (existing.LinkTarget == null && Decode(key, File.ReadAllBytes(path)) == null)
+			if (existing.LinkTarget == null && (replace || Decode(key, File.ReadAllBytes(path)) == null))
 				File.Move(temporary, path, overwrite: true);
 		}
 		catch (IOException)

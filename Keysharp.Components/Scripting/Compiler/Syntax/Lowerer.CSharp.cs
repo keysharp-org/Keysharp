@@ -53,7 +53,7 @@ namespace Keysharp.Compilation.Syntax
 
 				try
 				{
-					d.Code = System.IO.File.ReadAllText(path);
+					d.Code = CompileInputs.ReadAllText(path);
 				}
 				catch (System.Exception ex)
 				{
@@ -95,7 +95,7 @@ namespace Keysharp.Compilation.Syntax
 
 			if (System.IO.Path.IsPathRooted(raw))
 			{
-				if (raw.IsNamedPipe() || System.IO.File.Exists(raw))
+				if (raw.IsNamedPipe() || CompileInputs.FileExists(raw))
 					return System.IO.Path.GetFullPath(raw);
 
 				Diag($"{NodeAnchor(d)}#CSharp: cannot find '{raw}'");
@@ -132,7 +132,7 @@ namespace Keysharp.Compilation.Syntax
 
 				foreach (var c in cands)
 				{
-					if (!c.IsNamedPipe() && (System.IO.File.Exists(c) || HostModule(c) != null))
+					if (!c.IsNamedPipe() && (CompileInputs.FileExists(c) || HostModule(c) != null))
 						return c;
 
 					if (tried != null && !tried.Contains(c, SourcePathComparer))

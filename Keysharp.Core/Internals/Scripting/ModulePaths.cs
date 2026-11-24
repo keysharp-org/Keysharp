@@ -26,9 +26,8 @@ internal static class ModulePaths
 	// The Lib folders searched after the script's own. Compiled output names a file in one by its marker, not its path.
 	internal static IEnumerable<(string Dir, string Marker)> SharedLibraryDirectories()
 	{
-		string docs = null, exeDir = null;
-		try { docs = Keysharp.Builtins.Accessors.A_MyDocuments; } catch { }
-		try { exeDir = Path.GetDirectoryName(Environment.ProcessPath); } catch { }
+		var docs = CompileInputs.Variable("A_MyDocuments");
+		var exeDir = CompileInputs.Variable(CompileInputs.ProcessDirectory);
 		if (!string.IsNullOrEmpty(docs))
 		{
 			yield return (Path.Combine(docs, "Keysharp", "Lib"), "<UserLib>/");
@@ -41,20 +40,20 @@ internal static class ModulePaths
 	{
 		if (moduleFile == "*") moduleFile = null;
 		var moduleDir = Path.GetDirectoryName(moduleFile);
-		if (string.IsNullOrEmpty(moduleDir)) moduleDir = scriptDir ?? Directory.GetCurrentDirectory();
+		if (string.IsNullOrEmpty(moduleDir)) moduleDir = scriptDir ?? CompileInputs.Variable(CompileInputs.CurrentDirectory);
 		var dirs = new List<string>();
 		void Add(string path)
 		{
 			try
 			{
 				path = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(moduleDir, path));
-				if (!path.IsNamedPipe() && Directory.Exists(path) && !dirs.Contains(path, Comparer)) dirs.Add(path);
+				if (!path.IsNamedPipe() && CompileInputs.DirectoryExists(path) && !dirs.Contains(path, Comparer)) dirs.Add(path);
 			}
 			catch { }
 		}
 		Add(include ? Path.Combine(moduleDir, "Lib") : moduleDir);
 		if (!string.IsNullOrEmpty(scriptDir)) Add(include ? Path.Combine(scriptDir, "Lib") : scriptDir);
-		var spec = Environment.GetEnvironmentVariable("AhkLibPath");
+		var spec = CompileInputs.EnvironmentVariable("AhkLibPath");
 		if (string.IsNullOrEmpty(spec))
 			foreach (var library in SharedLibraryDirectories()) Add(library.Dir);
 		else
@@ -155,18 +154,11 @@ internal static partial class PathVariables
 			if (scriptValue(name) is { } value)
 				return value;
 
-			try
-			{
-				return SystemValue(name) ?? match.Value;
-			}
-			catch
-			{
-				return match.Value;
-			}
+			return CompileInputs.Variable(name) ?? match.Value;
 		});
 	}
 
-	private static string SystemValue(string name) => name.ToUpperInvariant() switch
+	internal static string SystemValue(string name) => name.ToUpperInvariant() switch
 	{
 		"A_AHKPATH" => Keysharp.Builtins.Accessors.A_AhkPath,
 		"A_APPDATA" => Keysharp.Builtins.Accessors.A_AppData,

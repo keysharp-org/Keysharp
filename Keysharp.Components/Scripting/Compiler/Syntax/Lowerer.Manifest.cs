@@ -142,11 +142,14 @@ namespace Keysharp.Compilation.Syntax
 				return;
 			}
 
-			if (!System.IO.File.Exists(physical))
+			if (!CompileInputs.FileExists(physical))
 			{
 				Diag($"{anchor}#TrayIcon file not found: {physical}");
 				return;
 			}
+
+			// The manifest reads the icon itself, so its bytes are recorded before.
+			CompileInputs.Content(physical);
 
 			object selector = null;
 
@@ -300,7 +303,7 @@ namespace Keysharp.Compilation.Syntax
 				if (ResolveAppPath(p) is not string full)
 				{ Diag($"{anchor}#App '{keyName}' path cannot be resolved without a source or include directory"); return null; }
 
-				if (!System.IO.File.Exists(full))
+				if (!CompileInputs.FileExists(full))
 				{ Diag($"{anchor}#App '{keyName}' file not found: {full}"); return null; }
 
 				return full;
@@ -416,7 +419,7 @@ namespace Keysharp.Compilation.Syntax
 
 			if (file.IndexOfAny(['*', '?']) >= 0)
 			{
-				var matches = System.IO.Directory.Exists(dir) ? System.IO.Directory.GetFiles(dir, file) : System.Array.Empty<string>();
+				var matches = CompileInputs.DirectoryExists(dir) ? CompileInputs.GetFiles(dir, file) : System.Array.Empty<string>();
 
 				if (matches.Length == 0)
 					Diag($"{anchor}#App 'Files' pattern matches no files: {entry}");
@@ -424,7 +427,7 @@ namespace Keysharp.Compilation.Syntax
 					foreach (var m in matches.OrderBy(p => p, System.StringComparer.OrdinalIgnoreCase))
 						Add(m);
 			}
-			else if (!System.IO.File.Exists(full))
+			else if (!CompileInputs.FileExists(full))
 				Diag($"{anchor}#App 'Files' file not found: {full}");
 			else
 				Add(full);

@@ -604,7 +604,7 @@ namespace Keysharp.Compilation
 			{
 				// A leading BOM is not program text: File.ReadAllText strips one, but in-memory source (stdin, or a
 				// host handing over decoded text) keeps it, where it lexes as an identifier and eats line 1's directive.
-				var source = isFile ? File.ReadAllText(fileName, codePage == 0 ? Encoding.Default : Encoding.GetEncoding(codePage))
+				var source = isFile ? CompileInputs.ReadAllText(fileName, codePage == 0 ? Encoding.Default : Encoding.GetEncoding(codePage))
 							 : fileName.Length > 0 && fileName[0] == '\uFEFF' ? fileName[1..] : fileName;
 				// Editors can supply an include base for in-memory source; otherwise it is the working directory,
 				// which is what A_ScriptDir reports for such a script. Leaving it null instead disabled #Include
@@ -737,10 +737,16 @@ namespace Keysharp.Compilation
 			var asm = Assembly.GetExecutingAssembly();
 			exeDir ??= Path.GetFullPath(Path.GetDirectoryName(asm.Location.IsNullOrEmpty() ? Environment.ProcessPath : asm.Location));
 			var writesArtifact = output != ScriptCompilationOutput.InMemory;
+			var reusesUnits = output == ScriptCompilationOutput.InMemory && !emitCode && diagnosticSink == null;
+			// A compile that keeps its units also keeps a launch record of what it read.
+			using var inputs = reusesUnits ? CompileInputs.Start() : null;
 			var compilation = CreateCompilationUnit(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory,
-				codePage, includeFile, reusesUnits: output == ScriptCompilationOutput.InMemory && !emitCode && diagnosticSink == null);
-			return BuildLowered(compilation, nameNoExt, exeDir, emitCode, defines, includeComponents, excludeComponents,
+				codePage, includeFile, reusesUnits);
+			var built = BuildLowered(compilation, nameNoExt, exeDir, emitCode, defines, includeComponents, excludeComponents,
 				emitArtifact, reportUnitReuse, diagnosticSink, writesArtifact);
+			if (inputs != null && built.Bytes != null)
+				KeepLaunchRecord(compilation, inputs, nameNoExt, defines, codePage, includeFile);
+			return built;
 		}
 
 		/// <summary>

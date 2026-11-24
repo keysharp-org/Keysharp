@@ -480,6 +480,10 @@ public class DaemonCompilationTests
 			var main = Path.Combine(directory, "main.ahk");
 			File.WriteAllText(main, Directives + "#Import \"a.ahk\" {A}\n#Import \"b.ahk\" {B}\nFileAppend(A() B(), '*')\n");
 			var expected = nonce + "2";
+			// An unchanged launch without a daemon takes its launch record (stage K), which a step that tests the daemon removes.
+			var record = LaunchRecord.KeyOf(main, "main", [], 0, null);
+			_ = kept.Add(record);
+			string launchedFrom = null;
 
 			// The status of the run's one merged image, and its key. The files whose units this run lowered are in lowered.
 			var lowered = new List<string>();
@@ -498,6 +502,7 @@ public class DaemonCompilationTests
 				Assert.That(report.Instances.All(instance => instance.Lowered == instance.Emitted && instance.Lowered != instance.Reused), Is.True);
 				lowered.Clear();
 				lowered.AddRange(report.Instances.Where(instance => instance.Lowered).Select(instance => Path.GetFileName(instance.Files.Single())).Order());
+				launchedFrom = report.LaunchRecord;
 				return (merged.Status, merged.CodeId);
 			}
 			Process StartDaemon()
@@ -523,6 +528,7 @@ public class DaemonCompilationTests
 			Assert.That(lowered, Is.Empty, "a second process takes every unit from the disk store");
 			Assert.That(File.ReadAllBytes(entry), Is.EqualTo(first), "separate processes merge the same input to the same bytes");
 			Assert.That(Launch("0").Status, Is.EqualTo("kept"), "an unchanged run without a daemon");
+			Assert.That(launchedFrom, Is.EqualTo(record), "from its launch record");
 
 			var damaged = (byte[])first.Clone();
 			damaged[damaged.Length / 2] ^= 0xFF;
@@ -531,6 +537,7 @@ public class DaemonCompilationTests
 			Assert.That(File.ReadAllBytes(entry), Is.EqualTo(first), "and is replaced");
 
 			daemon = StartDaemon();
+			File.Delete(Path.Combine(store, record));
 			Assert.That(Launch("1").Status, Is.EqualTo("kept"), "a daemon finds the entry");
 			Assert.That(lowered, Is.Empty, "a new daemon takes every unit from the disk store");
 			File.WriteAllText(Path.Combine(directory, "b.ahk"), "B() => 3\n");
@@ -566,6 +573,78 @@ public class DaemonCompilationTests
 		}
 	}
 #endif
+
+	// An unchanged launch takes its program from its launch record with nothing compiled (stage K), also for --validate,
+	// and repeats the compile's warnings; Module.Import in it compiles as in a run the daemon compiled. --compile neither
+	// uses nor replaces the record (D18), and an edit compiles again. The entries are in the user's store, so the test
+	// removes what it kept.
+	[Test, Category("Misc")]
+	public void UnchangedLaunchesTakeTheirLaunchRecord()
+	{
+		var launcherName = OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp";
+		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
+			Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Directory.CreateTempSubdirectory("keysharp-launch-record-").FullName;
+		var store = Path.Combine(Keysharp.Internals.Os.CacheFolder.Root, "compiled");
+		var kept = new HashSet<string>();
+		try
+		{
+			var installation = Path.Combine(directory, "host");
+			CopyInstallation(installation);
+			CreatePrivateDirectory(Path.Combine(directory, "runtime"));
+			var launcher = Path.Combine(installation, launcherName);
+			var nonce = Guid.NewGuid().ToString("N");
+			File.WriteAllText(Path.Combine(directory, "lib.ahk"), $"Value() => \"{nonce}\"\n");
+			File.WriteAllText(Path.Combine(directory, "dynamic.ahk"), "Twice(x) => x * 2\n");
+			var main = Path.Combine(directory, "main.ahk");
+			File.WriteAllText(main, Directives + "#Warning launch-warning\n#Import \"lib\" { Value }\nFileAppend(Value() Module.Import(\"dynamic\").Twice(21), '*')\n");
+			var record = LaunchRecord.KeyOf(main, "main", [], 0, null);
+			_ = kept.Add(record);
+			(string Output, string Error, UnitReuseReport Report) Launch(params string[] arguments)
+			{
+				var start = StartInfo(launcher, directory, "0", true, ["--errorstdout", .. arguments, main]);
+				start.Environment[Runner.UnitReuseReportVariable] = "1";
+				var (exitCode, output, error) = RunBytes(start);
+				Assert.That(exitCode, Is.Zero, error);
+				var line = error.Split('\n').First(text => text.StartsWith(Runner.UnitReuseReportPrefix, StringComparison.Ordinal));
+				var report = UnitReuseReport.FromJson(line[Runner.UnitReuseReportPrefix.Length..].Trim());
+				foreach (var image in report.Images) _ = kept.Add(image.Key);
+				foreach (var merged in report.Merged) _ = kept.Add(merged.CodeId);
+				return (Encoding.UTF8.GetString(output).Trim(), error, report);
+			}
+
+			var expected = nonce + "42";
+			var first = Launch();
+			Assert.That((first.Output, first.Report.LaunchRecord), Is.EqualTo((expected, (string)null)), "a first launch compiles");
+			Assert.That(first.Error, Does.Contain("launch-warning"));
+			var second = Launch();
+			Assert.That((second.Output, second.Report.LaunchRecord), Is.EqualTo((expected, record)), "an unchanged launch, with Module.Import");
+			Assert.That(second.Error, Does.Contain("launch-warning"), "the compile's warnings");
+			Assert.That(second.Report.Instances.Any(instance => instance.Lowered || !instance.Reused), Is.False, "nothing compiled");
+			var validated = Launch("--validate");
+			Assert.That(validated.Output, Does.StartWith("Compilation succeeded"));
+			Assert.That(validated.Report.LaunchRecord, Is.EqualTo(record), "--validate");
+
+			var compiled = Launch("--compile");
+			Assert.That(compiled.Report.LaunchRecord, Is.Null, "--compile");
+			Assert.That(compiled.Report.Instances.All(instance => instance.Lowered), Is.True, "--compile compiles everything");
+			File.Delete(Path.ChangeExtension(main, ".cks"));
+			Assert.That(Launch().Report.LaunchRecord, Is.EqualTo(record), "--compile left the record");
+
+			File.WriteAllText(Path.Combine(directory, "lib.ahk"), $"Value() => \"{nonce}-edited\"\n");
+			var edited = Launch();
+			Assert.That((edited.Output, edited.Report.LaunchRecord), Is.EqualTo((nonce + "-edited42", (string)null)), "an edit compiles");
+			Assert.That(edited.Report.Instances.Where(instance => instance.Lowered).Select(instance => Path.GetFileName(instance.Files.Single())),
+				Is.EqualTo(new[] { "lib.ahk" }), "an edit compiles its own file");
+			Assert.That(Launch().Report.LaunchRecord, Is.EqualTo(record), "and records it again");
+		}
+		finally
+		{
+			foreach (var key in kept.Where(key => key?.Length == 64))
+				File.Delete(Path.Combine(store, key));
+			Directory.Delete(directory, true);
+		}
+	}
 
 #if !WINDOWS
 	// What can be at the lock file's path, and a daemon folder that is not this user's own directory.
