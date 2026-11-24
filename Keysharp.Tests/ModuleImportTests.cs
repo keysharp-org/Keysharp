@@ -5,6 +5,31 @@ public partial class ModuleTests
 	private const string ImportHeader = "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n";
 
 	[Test, Category("Module")]
+	public void ImportLoadedDirectoryAfterDeletion()
+	{
+		var root = Path.Combine(Path.GetTempPath(), "Keysharp-Import-" + Guid.NewGuid().ToString("N"));
+		Directory.CreateDirectory(Path.Combine(root, "Library"));
+		try
+		{
+			File.WriteAllText(Path.Combine(root, "Library", "__Init.ks"), ImportHeader + "Value := { Marker: 42 }\nclass Base {\n}\n");
+			File.WriteAllText(Path.Combine(root, "Plugin.ahk"), ImportHeader + "#Import \"Library\" { Base, Value }\nMake() => Base()\nCurrent() => Value\n");
+			var host = Path.Combine(root, "Host.ahk");
+			File.WriteAllText(host, ImportHeader + """
+				#Import "Library" as Library
+				DirDelete(A_ScriptDir "/Library", true)
+				plugin := Module.Import("Plugin.ahk")
+				if !(plugin.Make() is Library.Base) || plugin.Current() != Library.Value
+				    throw Error("The deleted directory module lost its loaded class or variable identity")
+				if Module.Import("Library") != Library
+				    throw Error("The deleted directory module was imported again")
+				FileAppend("pass", "*")
+				""");
+			Assert.That(RunScript(host, "import_deleted_directory", true, false), Is.EqualTo("pass"));
+		}
+		finally { Directory.Delete(root, true); }
+	}
+
+	[Test, Category("Module")]
 	public void ImportSourceLifecycle()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "Keysharp-Import-" + Guid.NewGuid().ToString("N"));

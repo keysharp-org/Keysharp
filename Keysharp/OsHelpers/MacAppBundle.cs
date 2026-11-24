@@ -9,7 +9,7 @@ namespace Keysharp.Main;
 internal static class MacAppBundle
 {
 	/// <summary>The #App manifest of an executable's compiled <paramref name="image"/> and its icon, each null without one.</summary>
-	internal static (AppManifest Manifest, byte[] Icon) ReadApplication(byte[] image, string name)
+	internal static (AppManifest Manifest, byte[] Icon) ReadApplication(byte[] image)
 	{
 		using var pe = new PEReader(System.Collections.Immutable.ImmutableArray.Create(image));
 		var metadata = pe.GetMetadataReader();
@@ -45,7 +45,7 @@ internal static class MacAppBundle
 		if (Directory.Exists(appPath) && !File.Exists(Path.Combine(appPath, "Contents", "Info.plist")) && Directory.EnumerateFileSystemEntries(appPath).Any())
 			return $"{appPath} exists and is not an application bundle, so it was left alone.";
 
-		var (manifest, icon) = ReadApplication(image, name);
+		var (manifest, icon) = ReadApplication(image);
 		var building = Path.Combine(staging, Path.GetFileName(appPath));
 		var contents = Path.Combine(building, "Contents");
 		sdk.Bundle(host, name, name, Directory.CreateDirectory(Path.Combine(contents, "MacOS")).FullName, files);

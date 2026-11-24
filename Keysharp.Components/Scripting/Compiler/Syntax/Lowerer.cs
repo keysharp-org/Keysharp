@@ -452,8 +452,6 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		// File names tried for a module reference, Keysharp-native first then AHK-compatible.
-		private static readonly string[] moduleExts = { ".ks", ".ahk" };
-		private static readonly string[] moduleInitNames = { "__Init.ks", "__Init.ahk" };
 
 		private static IEnumerable<(string Name, string Alias)> NamedImports(string names)
 		{
@@ -468,8 +466,8 @@ namespace Keysharp.Compilation.Syntax
 
 		// Resolves an `#import <name>` to a module file, mirroring AutoHotkey's FindModuleFileIndex: the importing file's
 		// own directory is searched first, then each directory of the module search path in order. Within a directory the
-		// candidates are tried as: <name> (an exact existing file), then <name>\__Init.ks/.ahk (when <name> is a
-		// directory), then <name>.ks/.ahk. Returns the full path of the first match, or null.
+		// candidates are tried as: <name>, then <name>\__Init.ks/.ahk, then <name>.ks/.ahk. A loaded module can still
+		// supply its file after its source directory is gone. Returns the full path of the first match, or null.
 		private string ResolveModuleFile(string modName, string localDir, ModuleGroup group)
 		{
 			if (string.IsNullOrEmpty(modName)) return null;
@@ -481,17 +479,7 @@ namespace Keysharp.Compilation.Syntax
 
 			// The directory walk itself lives in SearchModulePath, shared with the `#CSharp "file.cs"` form; only
 			// these candidates are specific to a module NAME.
-			return SearchModulePath(localDir, group, dir =>
-			{
-				var exact = System.IO.Path.Combine(dir, modName);
-				var cands = new List<string> { exact };                                   // <name> exact file
-
-				if (!exact.IsNamedPipe() && System.IO.Directory.Exists(exact))              // <name>\__Init.ks/.ahk
-					cands.AddRange(moduleInitNames.Select(init => System.IO.Path.Combine(exact, init)));
-
-				cands.AddRange(moduleExts.Select(ext => exact + ext));                    // <name>.ks/.ahk
-				return cands;
-			});
+			return SearchModulePath(localDir, group, dir => Keysharp.Internals.Scripting.ModulePaths.FileCandidates(dir, modName));
 		}
 
 		// AHK processes `#import` directives at load time regardless of nesting, so an import inside a block / if / loop

@@ -24,7 +24,7 @@ internal sealed class ModuleImports
 	{
 		this.script = script;
 		programs = script.ProgramType == null ? [] : [script.ProgramType];
-		modules = programs.SelectMany(FindModules).ToArray();
+		modules = Variables.FindModules(script.ProgramType, BindingFlags.Public).ToArray();
 		if (programs.Length == 0) return;
 		var assembly = script.ProgramType.Assembly;
 		assemblies.Add((assembly, ScriptExecutionState.Assembly == assembly ? ScriptExecutionState.AssemblyImage : null));
@@ -32,11 +32,10 @@ internal sealed class ModuleImports
 		if (ScriptPath is { } path && MainModule is { } main) files[path] = main;
 	}
 
-	internal Type[] ProgramTypes => programs;
-	internal Type[] ModuleTypes => modules;
+	internal Type[] ProgramTypes => Volatile.Read(ref programs);
 	internal Type MainModule => script.ProgramType?.GetNestedType(Keywords.MainModuleName) ?? modules.FirstOrDefault();
 	internal Type Canonical(Type module) => module != null && extensions.TryGetValue(module, out var owner) ? owner : module;
-	internal bool Owns(Type type) => type != null && programs.Any(program => program.Assembly == type.Assembly);
+	internal bool Owns(Type type) => type != null && ProgramTypes.Any(program => program.Assembly == type.Assembly);
 	private string ScriptPath => (ScriptExecutionState.SourcePath ?? Accessors.A_ScriptFullPath) is { Length: > 0 } path && path != "*"
 		? Path.GetFullPath(path) : null;
 	private string ScriptDirectory => Path.GetDirectoryName(ScriptPath) ?? ScriptExecutionState.LaunchContext?.IncludeDirectory ?? Environment.CurrentDirectory;
@@ -123,14 +122,15 @@ internal sealed class ModuleImports
 					&& !Keysharp.Internals.Os.NuGetPackageLoader.Load(assembly, ErrorMode.Return)) return Script.DefaultObject;
 				lock (gate)
 				{
-					var added = FindModules(program).ToArray();
+					var added = Variables.FindModules(program, BindingFlags.Public).ToArray();
 					foreach (var type in added)
 						if (type.GetCustomAttribute<ModuleExtensionAttribute>() is { } extension)
 							extensions[type] = Canonical(extension.Module);
 					assemblies.Add((assembly, result.AssemblyBytes));
-					programs = [.. programs, program];
 					modules = [.. modules, .. added];
 					script.AppendSources(program);
+					// Debugger readers may use the new program's file indices as soon as they see it.
+					Volatile.Write(ref programs, [.. programs, program]);
 					RecordFiles(added);
 					script.Vars.AddImportedModules(added);
 					generation++;
@@ -159,8 +159,6 @@ internal sealed class ModuleImports
 			: Child(root, head) ?? Reflections.BuiltinModules.FirstOrDefault(type => Module.QualifiedName(type).Equals(head, StringComparison.OrdinalIgnoreCase));
 		if (named != null) return (Descendant(named, segments), null, segments);
 		head = ModulePaths.NormalizeSeparators(head);
-		if (head.EndsWith(".cks", StringComparison.OrdinalIgnoreCase) || head.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-			return (null, null, segments);
 		foreach (var directory in ModulePaths.SearchDirectories(false, ScriptDirectory, callerFile, ScriptPath))
 			foreach (var candidate in ModulePaths.FileCandidates(directory, head))
 			{
@@ -187,16 +185,6 @@ internal sealed class ModuleImports
 		foreach (var type in added)
 			if (type.GetCustomAttribute<ModuleFileAttribute>() is { Path.Length: > 0 } file)
 				files.TryAdd(Path.GetFullPath(Path.Combine(ScriptDirectory, file.Path)), type);
-	}
-
-	private static IEnumerable<Type> FindModules(Type program)
-	{
-		foreach (var type in program.GetNestedTypes(BindingFlags.Public))
-			if (Script.IsModule(type))
-			{
-				yield return type;
-				foreach (var nested in FindModules(type)) yield return nested;
-			}
 	}
 
 	private (Assembly Assembly, byte[] Image)[] OriginalAssemblies()

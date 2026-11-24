@@ -54,7 +54,7 @@ public class ExecutableBuildTests : TestRunner
 				Output = ScriptCompilationOutput.Executable,
 			});
 			Assert.That(compilation.Success, Is.True, compilation.ErrorText);
-			var (manifest, bytes) = Keysharp.Main.MacAppBundle.ReadApplication(compilation.AssemblyBytes, "main");
+			var (manifest, bytes) = Keysharp.Main.MacAppBundle.ReadApplication(compilation.AssemblyBytes);
 			Assert.That(manifest.DesktopEntry, Is.EqualTo("com.example.Bundle"));
 			Assert.That(bytes, Is.EqualTo(File.ReadAllBytes(icon)));
 		}

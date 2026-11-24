@@ -118,7 +118,7 @@ internal static class ModulePaths
 	private static bool HasNonIdentifier(ReadOnlySpan<char> text)
 	{
 		foreach (var c in text)
-			if (!(c == '_' || c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' || c >= 0x80)) return true;
+			if (!c.IsIdentifierChar()) return true;
 		return false;
 	}
 }

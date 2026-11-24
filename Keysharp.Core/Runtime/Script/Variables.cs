@@ -42,23 +42,20 @@ namespace Keysharp.Runtime
 			defaultModuleType = main != null && Script.IsModule(main) ? main : programModules.Value.FirstOrDefault();
 		}
 
-		private Type[] FindProgramModules()
+		private Type[] FindProgramModules() =>
+			FindModules(script.ProgramType, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).ToArray();
+
+		internal static IEnumerable<Type> FindModules(Type program, BindingFlags flags)
 		{
-			var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+			if (program == null) yield break;
 			// A module class can be declared inside another: a nested module's in its parent's, and an imported file's other
 			// modules' in the file's initial module's.
-			var found = new List<Type>();
-			void AddModules(Type[] types)
-			{
-				foreach (var type in types)
-					if (Script.IsModule(type))
-					{
-						found.Add(type);
-						AddModules(type.GetNestedTypes(flags));
-					}
-			}
-			if (script.ProgramType != null) AddModules(script.ProgramType.GetNestedTypes(flags));
-			return [.. found];
+			foreach (var type in program.GetNestedTypes(flags))
+				if (Script.IsModule(type))
+				{
+					yield return type;
+					foreach (var nested in FindModules(type, flags)) yield return nested;
+				}
 		}
 
 		// Only classes the script uses need registry entries. A class is the script's when it and each type around it, up

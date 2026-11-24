@@ -21,7 +21,7 @@ namespace Keysharp.Internals.Os
 		private static readonly Lazy<Payload> payload = new(Payload.Open);
 
 		/// <summary>Whether <paramref name="relative"/> names a file below whatever folder it is combined with.</summary>
-		internal static bool IsSafeRelative(string relative) =>
+		private static bool IsSafeRelative(string relative) =>
 			!string.IsNullOrEmpty(relative) && !Path.IsPathRooted(relative) && !(OperatingSystem.IsWindows() && relative.Contains(':'))
 			&& !relative.Split('/', '\\').Contains("..");
 
@@ -52,28 +52,21 @@ namespace Keysharp.Internals.Os
 		internal static Assembly LoadAssembly(AssemblyLoadContext context, string path) => payload.Value is { } carried && carried.Find(path) != null
 			? carried.Load(context, path) : context.LoadFromAssemblyPath(path);
 
-		/// <summary>
-		/// Where <paramref name="assembly"/> is in the deployment: its file, or in a single-file executable the path below the
-		/// application folder that the executable carries it at. Null for an assembly that is neither, as one compiled in memory.
-		/// </summary>
-		internal static string PathOf(Assembly assembly)
+		/// <summary>The path of Keysharp.Core.dll, virtual when the single-file host serves it from the executable.</summary>
+		internal static string CorePath
 		{
-			if (assembly == null || assembly.IsDynamic)
-				return null;
-			if (assembly.Location is { Length: > 0 } location)
-				return location;
-			if (payload.Value is not { } carried)
-				return null;
-			if (carried.PathOf(assembly) is { } loaded)
-				return loaded;
-			// The .NET host runs an executable's program from the assembly named after the executable.
-			var entry = assembly == Assembly.GetEntryAssembly();
-			var path = Path.Combine(AppContext.BaseDirectory, (entry ? Path.GetFileNameWithoutExtension(Environment.ProcessPath) : assembly.GetName().Name) + ".dll");
-			return entry || BundledAssembly(path) == assembly ? path : null;
+			get
+			{
+				var core = typeof(DeploymentPaths).Assembly;
+				if (core.Location is { Length: > 0 } location)
+					return location;
+				var path = Path.Combine(AppContext.BaseDirectory, core.GetName().Name + ".dll");
+				return BundledAssembly(path) == core ? path : null;
+			}
 		}
 
 		/// <summary>The folder Keysharp.Core is in, or that a single-file executable carries it in: the application folder.</summary>
-		internal static string RuntimeDirectory => Path.GetDirectoryName(PathOf(typeof(DeploymentPaths).Assembly));
+		internal static string RuntimeDirectory => Path.GetDirectoryName(CorePath);
 
 		/// <summary>
 		/// The assembly that a single-file executable's .NET host serves from the executable for <paramref name="path"/>, as it
@@ -221,17 +214,10 @@ namespace Keysharp.Internals.Os
 				(name, owner, search) => ResolveCarriedNative(name) is var native && native != 0 ? native : ResolveSystemNative(name, owner, search));
 		}
 
-		private static bool IsSystemNative(string name) =>
-#if LINUX
-			name is "libkeysharp-input.so.1" or "libkeysharp-desktop.so.1";
-#else
-			false;
-#endif
-
 		private static nint ResolveSystemNative(string name, Assembly assembly, DllImportSearchPath? search)
 		{
 #if LINUX
-			if (IsSystemNative(name))
+			if (name is "libkeysharp-input.so.1" or "libkeysharp-desktop.so.1")
 			{
 				if (NativeLibrary.TryLoad(name, assembly, search, out var loaded)) return loaded;
 				if (NativeLibrary.TryLoad(Path.Combine("/run/current-system/sw/lib", name), out loaded)) return loaded;
@@ -280,7 +266,7 @@ namespace Keysharp.Internals.Os
 		}
 
 		/// <summary>A native library as the .NET bundler tells one: a PE image without metadata, or an ELF or Mach-O file.</summary>
-		internal static bool IsNativeBinary(string path)
+		private static bool IsNativeBinary(string path)
 		{
 			using var stream = File.OpenRead(path);
 			Span<byte> magic = stackalloc byte[4];

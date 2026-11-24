@@ -1953,7 +1953,7 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The full path of Keysharp.Core.dll, the assembly holding the engine and its built-in library.
 		/// </summary>
-		public static string A_KsCorePath => DeploymentPaths.PathOf(typeof(Accessors).Assembly);
+		public static string A_KsCorePath => DeploymentPaths.CorePath;
 
 #if WINDOWS
 		/// <summary>

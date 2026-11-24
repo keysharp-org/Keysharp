@@ -23,10 +23,10 @@ internal static partial class NativeLibraryStore
 	private static bool trimmed;
 	private static readonly TimeSpan RefreshInterval = TimeSpan.FromDays(1);
 #if WINDOWS
-	internal static uint? Level { get; set; } = CompileDaemonSecurity.IntegrityLevel;
+	internal static uint? Level { get; } = CompileDaemonSecurity.IntegrityLevel;
 #endif
 
-	internal const string NativeFolder = "natives";
+	private const string NativeFolder = "natives";
 	private static readonly Lock nativeLock = new();
 	private static readonly Dictionary<string, nint> loadedNatives = new(StringComparer.Ordinal);
 	// The open files that keep the loaded libraries as they were checked, for the life of the process.
@@ -64,16 +64,16 @@ internal static partial class NativeLibraryStore
 	}
 
 	/// <summary>The name of a group's folder: a hash of each file's name and content hash.</summary>
-	internal static string NativeGroupFolder(IEnumerable<(string Name, byte[] Hash)> files)
+	private static string NativeGroupFolder(IEnumerable<(string Name, byte[] Hash)> files)
 	{
 		var id = new StringBuilder();
-		foreach (var (name, hash) in files.OrderBy(file => file.Name, StringComparer.Ordinal))
+		foreach (var (name, hash) in files)
 			_ = id.Append(name).Append('\0').Append(Convert.ToHexString(hash)).Append('\0');
 		return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id.ToString())));
 	}
 
 	/// <summary>The folders from the store's folder down to the group <paramref name="id"/> of this process.</summary>
-	internal static string[] NativeGroupPath(string id) =>
+	private static string[] NativeGroupPath(string id) =>
 #if WINDOWS
 		[NativeFolder, Level?.ToString(CultureInfo.InvariantCulture) ?? "unknown", id];
 #else
@@ -205,7 +205,7 @@ internal static partial class NativeLibraryStore
 		var file = OpenIn(folder, name, GenericRead | Synchronize, ShareRead, FileOpen, null);
 		if (file == null)
 			return null;
-		if (IsPlainFile(file, out _) && CompileDaemonSecurity.GetLabelLevel(file) is { } label && label >= level && MatchesHash(file, hash))
+		if (IsPlainFile(file) && CompileDaemonSecurity.GetLabelLevel(file) is { } label && label >= level && MatchesHash(file, hash))
 			return file;
 		file.Dispose();
 		return null;
@@ -228,7 +228,7 @@ internal static partial class NativeLibraryStore
 				return;
 			bool replaces;
 			using (var existing = OpenIn(folder, name, GenericRead | Synchronize, ShareRead | ShareDelete, FileOpen, null))
-				replaces = existing != null && IsPlainFile(existing, out _)
+				replaces = existing != null && IsPlainFile(existing)
 					&& (CompileDaemonSecurity.GetLabelLevel(existing) is not { } label || label < level || !MatchesHash(existing, hash));
 			if (replaces && Rename(file, folder, name, replace: true))
 				return;
@@ -470,12 +470,8 @@ internal static partial class NativeLibraryStore
 	private static bool IsFolder(SafeFileHandle handle) => GetFileInformationByHandle(handle, out var information)
 		&& (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == DirectoryAttribute && information.VolumeSerialNumber == systemVolume;
 
-	private static bool IsPlainFile(SafeFileHandle handle, out long written)
-	{
-		var found = GetFileInformationByHandle(handle, out var information);
-		written = information.LastWriteTime;
-		return found && (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == 0 && information.VolumeSerialNumber == systemVolume;
-	}
+	private static bool IsPlainFile(SafeFileHandle handle) => GetFileInformationByHandle(handle, out var information)
+		&& (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == 0 && information.VolumeSerialNumber == systemVolume;
 
 	/// <summary>Opens or creates <paramref name="name"/> in the folder <paramref name="parent"/> is open on, never through a
 	/// link, with the security descriptor <paramref name="security"/> if it creates it, or returns null.</summary>

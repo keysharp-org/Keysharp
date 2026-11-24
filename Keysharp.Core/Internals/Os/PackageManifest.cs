@@ -181,9 +181,9 @@ namespace Keysharp.Internals.Os
 				foreach (var entry in Packages)
 				{
 					var package = new PackageResolver.ResolvedPackage { Provider = entry.Provider, Id = entry.Id, Version = entry.Resolved };
-					var ok = LocateAll(scriptAssembly, besides, entry.Managed, package.Managed, package.ManagedKeys)
-							 && LocateAll(scriptAssembly, besides, entry.Resources, package.Resources, package.ManagedKeys)
-							 && LocateAll(scriptAssembly, besides, entry.Native, package.Native);
+					var ok = LocateAll(besides, entry.Managed, package.Managed, package.ManagedKeys)
+							 && LocateAll(besides, entry.Resources, package.Resources, package.ManagedKeys)
+							 && LocateAll(besides, entry.Native, package.Native);
 
 					if (ok)
 					{
@@ -207,7 +207,7 @@ namespace Keysharp.Internals.Os
 			}
 		}
 
-		private static bool LocateAll(Assembly scriptAssembly, string[] besides, IEnumerable<Asset> assets, List<string> into,
+		private static bool LocateAll(string[] besides, IEnumerable<Asset> assets, List<string> into,
 			Dictionary<string, string> managedKeys = null)
 		{
 			foreach (var asset in assets)
@@ -251,10 +251,8 @@ namespace Keysharp.Internals.Os
 		}
 
 #if WINDOWS
-		private const StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
 		private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 #else
-		private const StringComparison PathComparison = StringComparison.Ordinal;
 		private static readonly StringComparer PathComparer = StringComparer.Ordinal;
 #endif
 	}
