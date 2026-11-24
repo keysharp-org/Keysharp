@@ -765,13 +765,20 @@ public sealed class ScriptUnits
 		if (stream == null) return null;
 		var graph = CompiledUnitFormat.Read(stream);
 		// The program's own unit is the file it runs from, which an import's code may be compiled against. A single-file
-		// executable carries a copy of it, as the .NET host serves the program itself only to be loaded.
+		// executable carries a copy of it, as the .NET host serves the program itself only to be loaded, and takes no file
+		// beside itself for it, whatever the executable is called.
 		if (graph.Units.Any(unit => unit.IsCarrier))
 		{
-			var file = Keysharp.Internals.Os.DeploymentPaths.PathOf(ArtifactOwner) ?? ScriptExecutionState.SourcePath;
-			if (string.IsNullOrEmpty(file) || !Keysharp.Internals.Os.DeploymentPaths.Exists(file))
+			byte[] image;
+			if (Keysharp.Internals.Os.DeploymentPaths.CarriesFiles)
+				image = Keysharp.Internals.Os.DeploymentPaths.CarriedProgram(ArtifactOwner);
+			else
+			{
+				var file = !string.IsNullOrEmpty(ArtifactOwner.Location) ? ArtifactOwner.Location : ScriptExecutionState.SourcePath;
+				image = string.IsNullOrEmpty(file) || !File.Exists(file) ? null : File.ReadAllBytes(file);
+			}
+			if (image == null)
 				return null;
-			var image = Keysharp.Internals.Os.DeploymentPaths.ReadAllBytes(file);
 			graph = graph with { Units = [.. graph.Units.Select(unit => unit.IsCarrier ? unit with { CodeImage = image } : unit)] };
 		}
 		using var packageStream = OpenApplicationResource(PackageManifest.ResourceName);

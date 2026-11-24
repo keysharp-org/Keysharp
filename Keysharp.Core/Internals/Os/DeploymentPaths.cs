@@ -128,13 +128,54 @@ namespace Keysharp.Internals.Os
 			? payload.Value.LoadNative(name) : throw new DllNotFoundException($"{path} is no native library this program carries.");
 
 		/// <summary>The native library a single-file executable carries that a P/Invoke of <paramref name="name"/> means, loaded, or
-		/// 0 when it carries none of that name.</summary>
-		private static nint ResolveCarriedNative(string name) =>
+		/// 0 when it carries none of that name. Throws <see cref="DllNotFoundException"/> when it carries one that cannot be loaded.</summary>
+		internal static nint ResolveCarriedNative(string name) =>
 			payload.Value?.NativeNamed(name) is { } resource ? payload.Value.LoadNative(resource) : 0;
 
+		private static readonly ConditionalWeakTable<Assembly, object> nativeResolvers = [];
+
+		/// <summary>
+		/// Gives <paramref name="assembly"/> <paramref name="resolver"/> for its P/Invokes when it imports a native library that
+		/// <paramref name="ours"/> names, so that the library is found before .NET's own search, which looks in the working folder
+		/// and on the path. Throws when the assembly already resolves its native libraries itself, as such a library would then be
+		/// searched for elsewhere.
+		/// </summary>
+		internal static void UseNativeResolver(Assembly assembly, Func<string, bool> ours, DllImportResolver resolver)
+		{
+			if (ImportedNative(assembly, ours) is not { } imported)
+				return;
+			lock (nativeResolvers)
+			{
+				if (nativeResolvers.TryGetValue(assembly, out _))
+					return;
+				try
+				{
+					NativeLibrary.SetDllImportResolver(assembly, resolver);
+				}
+				catch (InvalidOperationException)
+				{
+					throw new InvalidOperationException($"{assembly.GetName().Name} imports the native library {imported}, which Keysharp loads for it, "
+						+ "but resolves its native libraries itself, which could load another file of that name. It is not used.");
+				}
+				nativeResolvers.Add(assembly, null);
+			}
+		}
+
+		// The first native library the assembly imports that ours names, or null.
+		private static unsafe string ImportedNative(Assembly assembly, Func<string, bool> ours)
+		{
+			if (assembly.IsDynamic || !assembly.TryGetRawMetadata(out var blob, out var length))
+				return null;
+			var metadata = new MetadataReader(blob, length);
+			for (var row = 1; row <= metadata.GetTableRowCount(TableIndex.ModuleRef); row++)
+				if (metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name) is var name && ours(name))
+					return name;
+			return null;
+		}
+
 		// In a single-file executable, an assembly the host serves that imports a native library the executable carries resolves it
-		// from there before any search, which could find a file of that name on the path. Packages, which may set a resolver of
-		// their own, resolve theirs through their loader's resolving event instead (NuGetPackageLoader.ResolveNative).
+		// from there before any search, which could find a file of that name on the path. Packages get theirs from their loader,
+		// which knows the native libraries of every package of the program (NuGetPackageLoader).
 #pragma warning disable CA2255 // Registered before an assembly that imports a carried library can call it.
 		[ModuleInitializer]
 #pragma warning restore CA2255
@@ -147,27 +188,43 @@ namespace Keysharp.Internals.Os
 				ResolveCarriedNatives(assembly);
 		}
 
-		private static unsafe void ResolveCarriedNatives(Assembly assembly)
+		private static void ResolveCarriedNatives(Assembly assembly)
 		{
-			// The payload itself is loaded while it is first opened.
-			if (assembly.IsDynamic || !string.IsNullOrEmpty(assembly.Location) || assembly.GetName().Name == PayloadName || Payload.Loading
+			// The payload is not asked about what loads while it is first opened, the payload itself included, nor about the
+			// packages it carries while they are loaded from it.
+			if (assembly.IsDynamic || !string.IsNullOrEmpty(assembly.Location) || Payload.Opening || Payload.Loading
 					|| AssemblyLoadContext.GetLoadContext(assembly) != AssemblyLoadContext.Default || payload.Value is not { } carried
-					|| carried.PathOf(assembly) != null || !assembly.TryGetRawMetadata(out var blob, out var length))
+					|| carried.PathOf(assembly) != null)
 				return;
-			var metadata = new MetadataReader(blob, length);
-			for (var row = 1; row <= metadata.GetTableRowCount(TableIndex.ModuleRef); row++)
-				if (carried.NativeNamed(metadata.GetString(metadata.GetModuleReference(MetadataTokens.ModuleReferenceHandle(row)).Name)) != null)
-				{
-					try
-					{
-						NativeLibrary.SetDllImportResolver(assembly, (name, _, _) => ResolveCarriedNative(name));
-					}
-					catch (InvalidOperationException)
-					{
-					}
-					return;
-				}
+			UseNativeResolver(assembly, name => carried.NativeNamed(name) != null, (name, _, _) => ResolveCarriedNative(name));
 		}
+
+		/// <summary>Where a single-file executable carries a copy of its program, which a run-time import compiles against.</summary>
+		internal const string ProgramCopy = ".keysharp/program.dll";
+
+		/// <summary>
+		/// The image of <paramref name="program"/>, the program a single-file executable runs, from the copy it carries, when that
+		/// copy is the loaded program by its module version id; otherwise null. Null too outside such an executable.
+		/// </summary>
+		internal static byte[] CarriedProgram(Assembly program)
+		{
+			if (payload.Value is not { } carried || carried.Find(Path.Combine(AppContext.BaseDirectory, ProgramCopy)) is not { } name)
+				return null;
+			var image = carried.ReadResource(name);
+			try
+			{
+				using var pe = new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(image));
+				var metadata = pe.GetMetadataReader();
+				return metadata.GetGuid(metadata.GetModuleDefinition().Mvid) == program.ManifestModule.ModuleVersionId ? image : null;
+			}
+			catch (BadImageFormatException)
+			{
+				return null;
+			}
+		}
+
+		/// <summary>Whether this process is a single-file executable that carries files of its own.</summary>
+		internal static bool CarriesFiles => payload.Value != null;
 
 		/// <summary>
 		/// Whether a single-file executable carries the support file deployed at <paramref name="relative"/> in its payload rather
@@ -199,8 +256,14 @@ namespace Keysharp.Internals.Os
 				}
 				catch (BadImageFormatException) { return false; }
 			}
-			return magic[0] == 0x7F && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F'
-				|| BitConverter.ToUInt32(magic) is 0xFEEDFACE or 0xFEEDFACF or 0xCEFAEDFE or 0xCFFAEDFE or 0xCAFEBABE or 0xBEBAFECA;
+			if (magic[0] == 0x7F && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F'
+					|| BitConverter.ToUInt32(magic) is 0xFEEDFACE or 0xFEEDFACF or 0xCEFAEDFE or 0xCFFAEDFE)
+				return true;
+			if (!(magic[0] == 0xCA && magic[1] == 0xFE && magic[2] == 0xBA && magic[3] == 0xBE))
+				return false;
+			// A universal Mach-O file counts its architectures where a Java class file has its version, 45 or more.
+			Span<byte> count = stackalloc byte[4];
+			return stream.ReadAtLeast(count, 4, throwOnEndOfStream: false) == 4 && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(count) < 20;
 		}
 
 		/// <summary>
@@ -282,7 +345,7 @@ namespace Keysharp.Internals.Os
 				return Keysharp.Internals.Scripting.CompiledStore.LoadNative(group, Path.GetFileName(resource));
 			});
 
-			private byte[] ReadResource(string name)
+			internal byte[] ReadResource(string name)
 			{
 				using var stream = Assembly.GetManifestResourceStream(name);
 				var bytes = new byte[stream.Length];
@@ -293,6 +356,11 @@ namespace Keysharp.Internals.Os
 			/// <summary>Whether this thread is loading an assembly from the payload.</summary>
 			internal static bool Loading => loading;
 
+			/// <summary>Whether this thread is opening the payload, which no load it causes may ask for again.</summary>
+			internal static bool Opening => opening;
+
+			[ThreadStatic] private static bool opening;
+
 			internal Assembly Assembly { get; }
 
 			// Keysharp.Core has a file everywhere except inside a single-file executable, whose .NET host serves the payload from
@@ -301,6 +369,7 @@ namespace Keysharp.Internals.Os
 			{
 				if (!string.IsNullOrEmpty(typeof(DeploymentPaths).Assembly.Location))
 					return null;
+				opening = true;
 				try
 				{
 					var assembly = AssemblyLoadContext.Default.LoadFromAssemblyName(new AssemblyName(PayloadName));
@@ -310,6 +379,7 @@ namespace Keysharp.Internals.Os
 				{
 					return null;
 				}
+				finally { opening = false; }
 			}
 
 			/// <summary><paramref name="path"/> relative to the application folder with '/' separators, or null outside it.</summary>

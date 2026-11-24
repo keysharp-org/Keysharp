@@ -37,7 +37,17 @@ internal static partial class CompiledStore
 				return loaded;
 			if (Folder == null)
 				throw NativeRefusal(name, "this process does not trust the per-user cache folder, as above medium integrity when the local application data folder is not inside the user's own profile");
-			var handle = ProvideNatives(NativeGroupPath(id), files, name);
+			nint handle;
+			try
+			{
+				handle = ProvideNatives(NativeGroupPath(id), files, name);
+			}
+			catch (DllNotFoundException)
+			{
+				// A trim in another process can delete the group between this process's checks, which a second try writes again.
+				Thread.Sleep(100);
+				handle = ProvideNatives(NativeGroupPath(id), files, name);
+			}
 			loadedNatives[id + "/" + name] = handle;
 			return handle;
 		}
@@ -67,15 +77,21 @@ internal static partial class CompiledStore
 		var natives = new DirectoryInfo(Path.Combine(store.FullName, NativeFolder));
 		if (!natives.Exists || IsLink(natives))
 			return groups;
+		void Add(DirectoryInfo group, string[] path) =>
+			groups.Add((path, group.EnumerateFiles().Where(file => !IsLink(file)).Sum(file => file.Length), LastUse(group)));
+		foreach (var child in natives.EnumerateDirectories().Where(child => !IsLink(child)))
+		{
 #if WINDOWS
-		var parents = natives.EnumerateDirectories().Where(level => !IsLink(level)).Select(level => (Folder: level, Path: new[] { NativeFolder, level.Name }));
-#else
-		(DirectoryInfo Folder, string[] Path)[] parents = [(natives, [NativeFolder])];
+			// A level's folder holds groups; a group of the earlier layout without levels is trimmed as well.
+			if (!IsKey(child.Name))
+			{
+				foreach (var group in child.EnumerateDirectories().Where(group => !IsLink(group)))
+					Add(group, [NativeFolder, child.Name, group.Name]);
+				continue;
+			}
 #endif
-		foreach (var (parent, path) in parents)
-			foreach (var group in parent.EnumerateDirectories())
-				if (!IsLink(group))
-					groups.Add(([.. path, group.Name], group.EnumerateFiles().Where(file => !IsLink(file)).Sum(file => file.Length), LastUse(group)));
+			Add(child, [NativeFolder, child.Name]);
+		}
 		return groups;
 	}
 
@@ -108,15 +124,15 @@ internal static partial class CompiledStore
 		try
 		{
 			var current = account == null ? null : OpenFolder(create: true, account);
-			foreach (var segment in groupPath)
+			for (var index = 0; index < groupPath.Length && current != null; index++)
 			{
-				if (current == null)
-					break;
 				folders.Add(current);
-				current = OpenSubfolder(current, segment, account);
+				// The level's folder and the group's are labelled as their files are, so that no lower process can add a file
+				// that a library's own imports would be found as.
+				current = OpenSubfolder(current, groupPath[index], account, index == 0 ? null : level);
 			}
 			if (current == null)
-				throw NativeRefusal(name, $"its folder below {Folder} cannot be opened or created");
+				throw NativeRefusal(name, $"its folder below {Folder} cannot be opened or created, or is labelled below this process");
 			using var group = current;
 			SafeFileHandle wanted = null;
 			foreach (var file in files)
@@ -133,7 +149,11 @@ internal static partial class CompiledStore
 				if (file.Name == name)
 					wanted = held;
 			}
-			var handle = NativeLibrary.Load(path);
+			// A library's own imports are taken from its folder, which only this level writes, and from System32, never from the
+			// working folder or the path.
+			var handle = LoadLibraryExW(path, 0, LoadLibrarySearchDllLoadDir | LoadLibrarySearchSystem32);
+			if (handle == 0)
+				throw NativeRefusal(name, $"{path} or a library it imports cannot be loaded (error {Marshal.GetLastPInvokeError()})");
 			// The file the loader mapped is the one checked and held: a library loaded from anywhere else is not used.
 			if (!SameFile(handle, wanted))
 			{
@@ -153,10 +173,14 @@ internal static partial class CompiledStore
 		}
 	}
 
-	private static SafeFileHandle OpenSubfolder(SafeFileHandle parent, string name, string account)
+	private const uint LoadLibrarySearchDllLoadDir = 0x100, LoadLibrarySearchSystem32 = 0x800;
+
+	// A folder opened or created below parent; with a level, created with that label and refused when labelled below it.
+	private static SafeFileHandle OpenSubfolder(SafeFileHandle parent, string name, string account, uint? level = null)
 	{
-		var folder = OpenIn(parent, name, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpenIf, $"O:{account}", folder: true);
-		if (folder != null && !IsFolder(folder))
+		var folder = OpenIn(parent, name, ListDirectory | Traverse | ReadAttributes | ReadControl | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpenIf,
+			level is { } label ? $"O:{account}S:(ML;;NW;;;S-1-16-{label})" : $"O:{account}", folder: true);
+		if (folder != null && (!IsFolder(folder) || level != null && (CompileDaemonSecurity.GetLabelLevel(folder) is not { } found || found < level)))
 		{
 			folder.Dispose();
 			return null;
@@ -275,6 +299,9 @@ internal static partial class CompiledStore
 
 	[LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
 	private static partial int GetModuleFileNameW(nint module, [Out] char[] fileName, int size);
+
+	[LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+	private static partial nint LoadLibraryExW(string fileName, nint file, uint flags);
 #else
 	// The folders are this user's own and closed to others (design 3.5), so a file that matches its content when checked is
 	// what is loaded, short of this user's own processes.

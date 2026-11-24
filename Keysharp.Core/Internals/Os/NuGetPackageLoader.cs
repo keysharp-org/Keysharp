@@ -286,6 +286,9 @@ namespace Keysharp.Internals.Os
 		private static string Apply(List<PackageResolver.ResolvedPackage> resolved, List<PackageResolver.PackageRef> wanted)
 		{
 			InstallHooks();
+			// Every package's native libraries are known before any assembly loads, as one package's code may import another's.
+			foreach (var path in resolved.SelectMany(pkg => pkg.Native))
+				AddNativeAliases(path);
 
 			foreach (var pkg in resolved)
 			{
@@ -300,9 +303,6 @@ namespace Keysharp.Internals.Os
 
 				foreach (var path in pkg.Managed.Concat(pkg.Resources))
 					managedByName[pkg.ManagedKeys.GetValueOrDefault(path) ?? ManagedKeyFor(path)] = path;
-
-				foreach (var path in pkg.Native)
-					AddNativeAliases(path);
 
 				// What this package itself contributed, so Clr.LoadPackage can hand back exactly those assemblies
 				// rather than the whole closure.
@@ -319,7 +319,7 @@ namespace Keysharp.Internals.Os
 
 					try
 					{
-						loaded.Add(DeploymentPaths.LoadAssembly(AssemblyLoadContext.Default, path));
+						loaded.Add(LoadPackageAssembly(AssemblyLoadContext.Default, path));
 					}
 					catch (Exception e)
 					{
@@ -397,6 +397,18 @@ namespace Keysharp.Internals.Os
 			: File.Exists(path) ? NativeLibrary.Load(NativeLibraryResolver.NormalizeLoaderPath(path))
 			: 0;
 
+		/// <summary>
+		/// Loads a package's assembly and, before any of its code runs, has it resolve the packages' native libraries from where
+		/// they were deployed or, in a single-file executable, from the store, ahead of .NET's own search, which looks in the
+		/// working folder and on the path.
+		/// </summary>
+		internal static Assembly LoadPackageAssembly(AssemblyLoadContext context, string path)
+		{
+			var assembly = DeploymentPaths.LoadAssembly(context, path);
+			DeploymentPaths.UseNativeResolver(assembly, name => nativeByName.ContainsKey(name), (name, _, _) => ResolveNative(name));
+			return assembly;
+		}
+
 		private static void InstallHooks()
 		{
 			if (hooksInstalled)
@@ -406,7 +418,7 @@ namespace Keysharp.Internals.Os
 
 			AssemblyLoadContext.Default.Resolving += (ctx, name) =>
 				managedByName.TryGetValue(ManagedKey(name), out var path) && DeploymentPaths.Exists(path)
-				? DeploymentPaths.LoadAssembly(ctx, path)
+				? LoadPackageAssembly(ctx, path)
 				: null;
 			AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, name) => ResolveNative(name);
 		}

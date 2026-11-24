@@ -229,7 +229,9 @@ namespace Keysharp.Internals.Os
 			}
 
 			protected override nint LoadUnmanagedDll(string unmanagedDllName) =>
-				resolver?.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
+				// A carried assembly takes a carried native library from the store, never from a search.
+				resolver == null ? DeploymentPaths.ResolveCarriedNative(unmanagedDllName)
+				: resolver.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
 		}
 
 #if WINDOWS

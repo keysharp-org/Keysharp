@@ -1125,17 +1125,27 @@ public class ScriptingComponentTests : TestRunner
 			Assert.That(built.ExitCode, Is.Zero, built.StdErr);
 
 			var extraction = Path.Combine(root, "extracted");
-			var (ExitCode, StdOut, StdErr) = RunProcess(executable, [], start =>
+			(int ExitCode, string StdOut, string StdErr) Run(string file) => RunProcess(file, [], start =>
 			{
 				start.WorkingDirectory = output;
 				start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = extraction;
 				start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
 			});
+			var (ExitCode, StdOut, StdErr) = Run(executable);
 			Assert.That(ExitCode, Is.Zero, StdErr);
 			Assert.That(StdOut.Trim(), Is.EqualTo("1|11||1|3child|42|a+b|installed"), StdErr);
 			var extracted = Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [];
 			Assert.That(extracted, Is.Empty,
 				"the host extracts nothing: native libraries reach the disk through the store");
+
+			// Renamed, it still imports against the copy of the program it carries, and an unrelated assembly named after it
+			// beside it is not taken for the program.
+			var renamed = Path.Combine(output, OperatingSystem.IsWindows() ? "renamed.exe" : "renamed");
+			File.Copy(executable, renamed);
+			File.Copy(Path.Combine(AppContext.BaseDirectory, "Semver.dll"), Path.Combine(output, "renamed.dll"));
+			(ExitCode, StdOut, StdErr) = Run(renamed);
+			Assert.That(ExitCode, Is.Zero, StdErr);
+			Assert.That(StdOut.Trim(), Is.EqualTo("1|11||1|3child|42|a+b|installed"), StdErr);
 		}
 		finally
 		{

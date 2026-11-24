@@ -170,7 +170,7 @@ namespace Keysharp.Builtins
 
 			try
 			{
-				_ = DeploymentPaths.LoadAssembly(AssemblyLoadContext.Default, path);
+				_ = NuGetPackageLoader.LoadPackageAssembly(AssemblyLoadContext.Default, path);
 				return true;
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }

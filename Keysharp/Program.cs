@@ -158,7 +158,7 @@ public static class Program
 			// with a copy of the program that a run-time import compiles against. Nothing is left for the host to extract.
 			var carried = support.Where(file => DeploymentPaths.IsPayloadFile(file.RelativePath, file.Source)).ToHashSet();
 			var payload = Path.Combine(staging, DeploymentPaths.PayloadName + ".dll");
-			DeploymentPaths.WritePayload(payload, carried.Append(new(dll, name + ".dll")));
+			DeploymentPaths.WritePayload(payload, carried.Append(new(dll, DeploymentPaths.ProgramCopy)));
 			var dependencies = Path.Combine(staging, name + ".deps.json");
 			File.WriteAllText(dependencies, ApplicationDependencies(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, launcher + ".deps.json")),
 				launcher, name));

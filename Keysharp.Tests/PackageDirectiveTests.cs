@@ -295,17 +295,34 @@ public class PackageDirectiveTests : TestRunner
 		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([1, 2, 3]), \"*\")\nExitApp()\n", "[1,2,3]");
 
 	/// <summary>
-	/// A package's native library reaches the disk, extracted by the .NET host, while its managed dependencies, deferred
-	/// until a type lookup needs them, load from inside the executable.
+	/// A package's native library reaches the disk through the store, while its managed dependencies, deferred until a type
+	/// lookup needs them, load from inside the executable. On Windows a copy of the library in the working folder and another
+	/// on the path are not loaded: the store's is, before any search.
 	/// </summary>
 	[Test, Category("NuGet"), NonParallelizable]
-	public void CompiledNativePackage() => AssertSingleFileRun(nameof(CompiledNativePackage),
-		"#Package SQLitePCLRaw.bundle_e_sqlite3 2.1.10\n#import \"Ks\" { Clr }\nClr.SQLitePCL.Batteries_V2.Init()\n"
-		+ "FileAppend(Clr.SQLitePCL.raw.sqlite3_libversion_number() > 3000000, \"*\")\nExitApp()\n", "1");
+	public void CompiledNativePackage()
+	{
+		var decoy = Path.Combine(Environment.GetEnvironmentVariable("NUGET_PACKAGES") is { Length: > 0 } packages ? packages
+			: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages"),
+			"sqlitepclraw.lib.e_sqlite3", "2.1.10", "runtimes", RuntimeInformation.RuntimeIdentifier, "native", "e_sqlite3.dll");
+		var windows = OperatingSystem.IsWindows() && File.Exists(decoy);
+		AssertSingleFileRun(nameof(CompiledNativePackage),
+			"#Package SQLitePCLRaw.bundle_e_sqlite3 2.1.10\n#import \"Ks\" { Clr }\nClr.SQLitePCL.Batteries_V2.Init()\n"
+			+ "out := Clr.SQLitePCL.raw.sqlite3_libversion_number() > 3000000\n"
+			+ (windows ? "buf := Buffer(65536)\nlength := DllCall('GetModuleFileNameW', 'ptr', DllCall('GetModuleHandleW', 'str', 'e_sqlite3.dll', 'ptr'), 'ptr', buf, 'uint', 32768, 'uint')\n"
+				+ "out .= '|' (InStr(StrGet(buf, length), '\\compiled\\natives\\') > 0)\n" : "")
+			+ "FileAppend(out, \"*\")\nExitApp()\n", windows ? "1|1" : "1", windows ? (dir, start) =>
+			{
+				foreach (var folder in new[] { "cwd", "path" })
+					File.Copy(decoy, Path.Combine(Directory.CreateDirectory(Path.Combine(dir, folder)).FullName, "e_sqlite3.dll"));
+				start.WorkingDirectory = Path.Combine(dir, "cwd");
+				start.Environment["PATH"] = Path.Combine(dir, "path") + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+			} : null);
+	}
 
 	// Compiles the script with --compile:exe into an empty folder, and runs the one file it writes there, from which the host
 	// extracts nothing.
-	private static void AssertSingleFileRun(string name, string body, string expected)
+	private static void AssertSingleFileRun(string name, string body, string expected, Action<string, ProcessStartInfo> setUp = null)
 	{
 		// Driven through the real launcher: running the executable is the whole point here.
 		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
@@ -327,7 +344,8 @@ public class PackageDirectiveTests : TestRunner
 			var exe = Path.Combine(output, OperatingSystem.IsWindows() ? "compiled.exe" : "compiled");
 			Assert.That(Directory.GetFileSystemEntries(output), Is.EqualTo(new[] { exe }), "the executable must be the only output");
 			var extraction = Path.Combine(dir, "extracted");
-			Assert.That(Run(exe, "--errorstdout", out var stdout, out var stderr, extraction: extraction), Is.Zero, stderr);
+			Assert.That(Run(exe, "--errorstdout", out var stdout, out var stderr, extraction: extraction,
+				configure: setUp == null ? null : start => setUp(dir, start)), Is.Zero, stderr);
 			Assert.That(stdout.Trim(), Is.EqualTo(expected), "stderr: " + stderr);
 			var extracted = Directory.Exists(extraction) ? Directory.GetFiles(extraction, "*", SearchOption.AllDirectories) : [];
 			Assert.That(extracted, Is.Empty,
@@ -1318,7 +1336,8 @@ public class PackageDirectiveTests : TestRunner
 	private static string Packages() =>
 		"LoadPackages(" + string.Join(", ", lastPackages.Select(p => $"(\"{p.Id}\", \"{p.Version}\", {(p.Optional ? "true" : "false")})")) + ")";
 
-	private static int Run(string exe, string args, out string stdout, out string stderr, int timeoutMs = 240000, string extraction = null)
+	private static int Run(string exe, string args, out string stdout, out string stderr, int timeoutMs = 240000, string extraction = null,
+		Action<ProcessStartInfo> configure = null)
 	{
 		var start = new ProcessStartInfo(exe, args)
 		{
@@ -1329,6 +1348,7 @@ public class PackageDirectiveTests : TestRunner
 		};
 		if (extraction != null)
 			start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = extraction;
+		configure?.Invoke(start);
 		using var proc = Process.Start(start);
 		var o = proc.StandardOutput.ReadToEndAsync();
 		var e = proc.StandardError.ReadToEndAsync();

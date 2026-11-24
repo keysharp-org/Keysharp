@@ -313,6 +313,56 @@ public class UnitStoreTests : TestRunner
 		finally { CompiledStore.Folder = previous; }
 	}
 
+	/// <summary>
+	/// A native library's own imports are taken from its group's folder and System32 only: an import that is neither, nor a
+	/// known DLL, is not taken from the working folder or the path. The library is a copy of System32's aadjcsp.dll whose import
+	/// of msvcp110_win.dll is renamed to a name that only those folders and the group hold.
+	/// </summary>
+	[Test]
+	public void ANativeLibrarysImportsComeOnlyFromItsFolderAndSystem32()
+	{
+		if (!OperatingSystem.IsWindows())
+			Assert.Ignore("the search of a library's imports is Windows' own");
+		var system = Environment.SystemDirectory;
+		var (source, dependency) = (Path.Combine(system, "aadjcsp.dll"), Path.Combine(system, "msvcp110_win.dll"));
+		if (!File.Exists(source) || !File.Exists(dependency))
+			Assert.Ignore("no aadjcsp.dll importing msvcp110_win.dll in System32");
+		const string decoyName = "ksdecoy0_win.dll";
+		var library = File.ReadAllBytes(source);
+		var import = Encoding.ASCII.GetBytes("msvcp110_win.dll");
+		var at = library.AsSpan().IndexOf(import);
+		if (at < 0)
+			Assert.Ignore("aadjcsp.dll does not name msvcp110_win.dll");
+		Encoding.ASCII.GetBytes(decoyName).CopyTo(library, at);
+		var decoy = File.ReadAllBytes(dependency);
+
+		var working = Directory.CreateDirectory(Path.Combine(root, "working")).FullName;
+		var onPath = Directory.CreateDirectory(Path.Combine(root, "path")).FullName;
+		File.WriteAllBytes(Path.Combine(working, decoyName), decoy);
+		File.WriteAllBytes(Path.Combine(onPath, decoyName), decoy);
+		var (previousDirectory, previousPath) = (Environment.CurrentDirectory, Environment.GetEnvironmentVariable("PATH"));
+		try
+		{
+			Environment.CurrentDirectory = working;
+			Environment.SetEnvironmentVariable("PATH", onPath + Path.PathSeparator + previousPath);
+			var alone = "ks-native-" + Guid.NewGuid().ToString("N") + ".dll";
+			Assert.Throws<DllNotFoundException>(() => CompiledStore.LoadNative([(alone, library)], alone),
+				"an import found only in the working folder or on the path is not loaded");
+			Assert.That(Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Any(module => module.ModuleName.Equals(decoyName, StringComparison.OrdinalIgnoreCase)),
+				Is.False, "nothing was loaded from there");
+
+			var grouped = "ks-native-" + Guid.NewGuid().ToString("N") + ".dll";
+			Assert.That(CompiledStore.LoadNative([(grouped, library), (decoyName, decoy)], grouped), Is.Not.EqualTo(nint.Zero));
+			var loaded = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Single(module => module.ModuleName.Equals(decoyName, StringComparison.OrdinalIgnoreCase));
+			Assert.That(loaded.FileName, Does.StartWith(Path.Combine(CompiledStore.Folder, CompiledStore.NativeFolder)).IgnoreCase, "the import comes from the group");
+		}
+		finally
+		{
+			Environment.CurrentDirectory = previousDirectory;
+			Environment.SetEnvironmentVariable("PATH", previousPath);
+		}
+	}
+
 	[Test]
 	public void DamagedRenamedAndDeletedEntriesAreMisses()
 	{
