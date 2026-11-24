@@ -139,7 +139,7 @@ public class DaemonCompilationTests
 			Assert.That(SpinWait.SpinUntil(() => File.Exists(ready) || client.HasExited, 30000), Is.True,
 				"The script did not start.");
 			Assert.That(File.Exists(ready), Is.True, error.IsCompletedSuccessfully ? error.Result : "The script exited before startup.");
-			var ownerFile = Directory.GetFiles(Path.Combine(directory, "runtime"), "keysharp-compile-server-*.lock").Single();
+			var ownerFile = Directory.GetFiles(Path.Combine(directory, "runtime", "keysharp"), "keysharp-compile-server-*.lock").Single();
 			var owner = File.ReadAllText(ownerFile);
 			daemon = Process.GetProcessById(int.Parse(owner.Split('|')[0]));
 
