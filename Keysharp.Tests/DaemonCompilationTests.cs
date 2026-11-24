@@ -6,8 +6,8 @@ public class DaemonCompilationTests
 	public void ExistingDaemonAndLocalFallback()
 	{
 #if WINDOWS
-		if (CompileDaemonSecurity.IsElevated)
-			Assert.Ignore("The integration fixture owns its server process; elevation uses a detached unelevated daemon.");
+		if (CompileDaemonSecurity.IsAboveMedium)
+			Assert.Ignore("The integration fixture owns its server process; processes above medium integrity compile locally.");
 #endif
 		var launcherName = OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp";
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
@@ -223,11 +223,12 @@ public class DaemonCompilationTests
 		}
 	}
 
-	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n";
+	private const string Directives = "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
 
 	private const string ParentSource = """
 		#NoTrayIcon
 		#ErrorStdOut
+		#Warn StdOut
 		#Warn All, StdOut
 		#Import Ks { RunScript, CompileScript }
 		#CSharp
@@ -259,7 +260,7 @@ public class DaemonCompilationTests
 
 		Check(CompilationAssemblies() == "", "caller loaded compilation components before the nested compile")
 		expectLocal := EnvGet("KEYSHARP_TEST_EXPECT_LOCAL") == "1"
-		headless := "#NoTrayIcon`n#ErrorStdOut`n#Warn All, StdOut`n"
+		headless := "#NoTrayIcon`n#ErrorStdOut`n#Warn StdOut`n#Warn All, StdOut`n"
 		child := headless '
 		(
 			#if DAEMON_TEST

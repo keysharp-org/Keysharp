@@ -8,24 +8,31 @@ internal static class CompileDaemonClient
 {
 	private static readonly Lazy<CompileDaemonEndpoint> installedEndpoint = new(FindInstalledEndpoint);
 
-	internal static bool Enabled => Conversions.ParseBoolish(Environment.GetEnvironmentVariable("KEYSHARP_DAEMON")?.Trim())
+	internal static bool Enabled => IsRequested && IsPermitted;
+
+	/// <summary>
+	/// Whether this process may use, start or be a daemon. On Windows none above medium integrity may, elevated or not:
+	/// a client runs the code a daemon returns, and other processes of the user can write a medium one's memory. On Linux
+	/// and macOS none may unless the daemon's folder is this user's private one, created here if missing, where no other
+	/// user can put a record, a link or a socket.
+	/// </summary>
+	internal static bool IsPermitted =>
+#if WINDOWS
+		!CompileDaemonSecurity.IsAboveMedium;
+#else
+		CompileDaemonSecurity.TryEnsurePrivateFolder(CompileDaemonProtocol.RuntimeDirectory);
+#endif
+
+	private static bool IsRequested => Conversions.ParseBoolish(Environment.GetEnvironmentVariable("KEYSHARP_DAEMON")?.Trim())
 #if DEBUG
 		?? false;
 #else
 		?? true;
 #endif
 
-	internal static bool ShouldRetryLocally(DaemonReply reply, bool allowPackageRestore)
-	{
-		if (reply == null || reply.Status == CompileDaemonStatus.Unavailable
-			|| (reply.Status == CompileDaemonStatus.PackageRestoreNeeded && allowPackageRestore))
-			return true;
-#if WINDOWS
-		if (CompileDaemonSecurity.IsElevated && reply.Status is (CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded))
-			return true;
-#endif
-		return false;
-	}
+	internal static bool ShouldRetryLocally(DaemonReply reply, bool allowPackageRestore) =>
+		reply == null || reply.Status == CompileDaemonStatus.Unavailable
+		|| (reply.Status == CompileDaemonStatus.PackageRestoreNeeded && allowPackageRestore);
 
 	// Wait for a recorded owner's pipe between requests, without delaying local compilation when no daemon exists.
 	internal static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs = 50) =>
@@ -35,11 +42,9 @@ internal static class CompileDaemonClient
 	internal static DaemonReply TryCompile(ScriptCompileRequest request, CompileDaemonEndpoint endpoint,
 		int connectTimeoutMs = 0, string workingDirectory = null)
 	{
-		if (endpoint?.PipeName == null || request.Output != ScriptCompilationOutput.InMemory || request.EmitGeneratedCode)
+		if (!IsPermitted || endpoint?.PipeName == null || request.Output != ScriptCompilationOutput.InMemory || request.EmitGeneratedCode)
 			return DaemonReply.Unavailable;
 #if WINDOWS
-		if (CompileDaemonSecurity.IsElevated && Path.GetFileNameWithoutExtension(Environment.ProcessPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-			return DaemonReply.Unavailable;
 		using var client = new NamedPipeClientStream(".", endpoint.PipeName, PipeDirection.InOut,
 			PipeOptions.None, TokenImpersonationLevel.Identification);
 #else
@@ -161,8 +166,12 @@ internal static class CompileDaemonProtocol
 	];
 	internal static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(60);
 	internal static readonly string RuntimeDirectory =
-		Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } directory && Directory.Exists(directory)
-		? directory : Path.GetTempPath();
+#if WINDOWS
+		Path.GetFullPath(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } directory && Directory.Exists(directory)
+		? directory : Path.GetTempPath());
+#else
+		CompileDaemonSecurity.UserFolder;
+#endif
 	internal static readonly string UserKey = unchecked((uint)CompileDaemonFingerprint.Hash(Encoding.UTF8.GetBytes(
 #if WINDOWS
 		CompileDaemonSecurity.AccountId
@@ -212,17 +221,37 @@ internal sealed record DaemonReply(CompileDaemonStatus Status, byte[] AssemblyBy
 	internal static readonly DaemonReply Unavailable = new(CompileDaemonStatus.Unavailable);
 }
 
-internal sealed record CompileDaemonOwner(int Pid, string ProcName, long StartStamp, string Pipe)
+/// <param name="LabelLevel">On Windows, the level of the lock file's label, or null when it cannot be read.</param>
+internal sealed record CompileDaemonOwner(int Pid, string ProcName, long StartStamp, string Pipe, uint? LabelLevel)
 {
+	private const int MaximumRecordLength = 4096;
+
+	/// <summary>The record in the lock file, or null without one. A file that is not this user's holds none.</summary>
 	internal static CompileDaemonOwner Read()
 	{
 		try
 		{
+			uint? label = null;
+#if WINDOWS
 			if (!File.Exists(CompileDaemonProtocol.LockFile))
 				return null;
-			var parts = File.ReadAllText(CompileDaemonProtocol.LockFile).Split('|');
+			using var file = new FileStream(CompileDaemonProtocol.LockFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+			// Owner and label from the handle the content is read from, as another file can take this one's place at the path.
+			if (!CompileDaemonSecurity.IsOwnFile(file.SafeFileHandle))
+				return null;
+			label = CompileDaemonSecurity.GetLabelLevel(file.SafeFileHandle);
+#else
+			using var handle = CompileDaemonSecurity.OpenRecord(CompileDaemonProtocol.LockFile);
+			if (handle == null)
+				return null;
+			using var file = new FileStream(handle, FileAccess.Read);
+#endif
+			using var reader = new StreamReader(file);
+			// Whatever is at the path can be of any size.
+			var text = new char[MaximumRecordLength];
+			var parts = new string(text, 0, reader.ReadBlock(text)).Split('|');
 			if (parts.Length >= 4 && int.TryParse(parts[0], out var pid) && long.TryParse(parts[2], out var stamp))
-				return new(pid, parts[1], stamp, parts[3]);
+				return new(pid, parts[1], stamp, parts[3], label);
 		}
 		catch { }
 		return null;

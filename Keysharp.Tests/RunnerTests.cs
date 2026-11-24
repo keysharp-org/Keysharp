@@ -360,16 +360,12 @@ public class RunnerTests : TestRunner
 	[Test, Category("Internal")]
 	public void DaemonFallback()
 	{
-		var retryFailure = false;
-#if WINDOWS
-		retryFailure = CompileDaemonSecurity.IsElevated;
-#endif
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(null, false), Is.True);
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(DaemonReply.Unavailable, false), Is.True);
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.Compiled), true), Is.False);
 		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), true), Is.True);
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), false), Is.EqualTo(retryFailure));
-		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.CompileFailed), true), Is.EqualTo(retryFailure));
+		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.PackageRestoreNeeded), false), Is.False);
+		Assert.That(CompileDaemonClient.ShouldRetryLocally(new(CompileDaemonStatus.CompileFailed), true), Is.False);
 	}
 
 	[Test, Category("Internal"), Category("Curated")]

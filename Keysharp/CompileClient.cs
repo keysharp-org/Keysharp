@@ -64,6 +64,8 @@ internal static class CompileClient
 	/// <returns></returns>
 	internal static bool TrySpawnServer()
 	{
+		if (!CompileDaemonClient.IsPermitted) return false;
+
 		try
 		{
 			var processPath = Environment.ProcessPath;
@@ -101,11 +103,6 @@ internal static class CompileClient
 			// two or three, but on one CPU the tier-1 compiles slow the first compile instead.
 			if (Environment.ProcessorCount > 1)
 				psi.Environment.TryAdd("DOTNET_TC_CallCountingDelayMs", "0");
-
-#if WINDOWS
-			if (CompileDaemonSecurity.IsElevated)
-				return CompileDaemonSecurity.TryStartUnelevated(psi);
-#endif
 
 			// Windows copies inheritable handles even when the child's streams are redirected. Clear inheritance
 			// on our standard handles so the daemon cannot keep pipelines and files open after the caller exits.

@@ -1,24 +1,33 @@
 #if WINDOWS
 
 using System.IO.Pipes;
+using System.Security.AccessControl;
 
 namespace Keysharp.Internals.Scripting;
 
 internal static class CompileDaemonSecurity
 {
 	internal static readonly string AccountId;
-	internal static readonly bool IsElevated;
-	private const int CreateNoWindow = 0x08000000;
-	private const int CreateUnicodeEnvironment = 0x400;
-	private const int StartUseShowWindow = 1;
-	private const int TokenElevation = 20;
-	private const int TokenLinkedToken = 19;
+	internal static readonly bool IsAboveMedium;
+	internal const uint MediumIntegrity = 0x2000;
+	private const uint CreateNew = 1;
+	private const uint GenericWrite = 0x40000000;
+	private const int KernelObject = 6;
+	private const int LabelSecurityInformation = 0x10;
+	private const int OwnerSecurityInformation = 1;
+	private const uint PersistentAcls = 8;
+	private const byte InheritOnlyAce = 8;
+	private const byte MandatoryLabelAce = 0x11;
+	private const int TokenIntegrityLevel = 25;
 	private const int TokenQuery = 8;
+	private static readonly uint? ownLevel;
+	internal static uint? IntegrityLevel => ownLevel;
 	static CompileDaemonSecurity()
 	{
 		using var identity = WindowsIdentity.GetCurrent();
 		AccountId = identity.User.Value;
-		IsElevated = IsElevatedToken(identity.AccessToken);
+		ownLevel = GetIntegrityLevel(identity.AccessToken);
+		IsAboveMedium = IsAboveMediumLevel(ownLevel);
 	}
 
 	internal static bool HasDaemonArguments(string commandLine, string image, string entryAssembly)
@@ -41,7 +50,7 @@ internal static class CompileDaemonSecurity
 
 	internal static bool IsExpectedServer(NamedPipeClientStream pipe, string pipeName, string image, string launcherAssembly, string alternateImage = null)
 	{
-		if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid))
+		if (!IsAtClientLevelOrAbove(pipe.SafePipeHandle) || !GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid))
 			return false;
 
 		// One handle serves every check: Process.GetProcessById snapshots every process on the system to validate an id.
@@ -55,15 +64,8 @@ internal static class CompileDaemonSecurity
 			if (!HasCompatiblePointerSize(process)
 				|| !GetProcessTimes(process, out var created, out _, out _, out _)
 				|| !CompileDaemonOwner.IsOwner(pipeName, (int)pid, DateTime.FromFileTimeUtc(created).Ticks)
-				|| !OpenProcessToken(process, TokenQuery, out var token))
+				|| !IsOwnUserAtOrBelow(process, MediumIntegrity))
 				return false;
-
-			using (token)
-			using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-			{
-				if (identity.User.Value != AccountId || IsElevatedToken(token))
-					return false;
-			}
 
 			var commandLine = ReadCommandLine(process);
 			return MatchesServerImage(process, image, launcherAssembly, commandLine)
@@ -76,9 +78,7 @@ internal static class CompileDaemonSecurity
 	}
 
 	private static bool MatchesServerImage(nint process, string image, string launcherAssembly, string commandLine) =>
-		!string.IsNullOrEmpty(image)
-		&& !(IsElevated && Path.GetFileNameWithoutExtension(image).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-		&& HasImage(process, image) && HasDaemonArguments(commandLine, image, launcherAssembly);
+		!string.IsNullOrEmpty(image) && HasImage(process, image) && HasDaemonArguments(commandLine, image, launcherAssembly);
 
 	internal static unsafe bool HasImage(nint process, string expected)
 	{
@@ -108,63 +108,132 @@ internal static class CompileDaemonSecurity
 				&& read == (nuint)bytes.Length ? Encoding.Unicode.GetString(bytes) : null;
 	}
 
-	internal static unsafe bool TryStartUnelevated(ProcessStartInfo startInfo)
+	/// <summary>
+	/// Whether a client may take code from the pipe of this handle: it is labelled at the client's own level or above, and
+	/// both levels can be read. No process can label a pipe above itself, so this holds whatever process id the pipe
+	/// reports for its server.
+	/// </summary>
+	internal static bool IsAtClientLevelOrAbove(SafePipeHandle pipe) => GetLabelLevel(pipe) >= ownLevel;
+
+	/// <summary>Whether a process is this user's and at or below a level. False when either cannot be read.</summary>
+	internal static bool IsOwnUserAtOrBelow(nint process, uint? level)
 	{
-		// The linked-token path starts an apphost with one fixed argument; hosted launches compile locally.
-		if (startInfo.ArgumentList.Count != 1 || startInfo.ArgumentList[0] != "--daemon"
-			|| Path.GetFileNameWithoutExtension(startInfo.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+		if (!OpenProcessToken(process, TokenQuery, out var token))
 			return false;
+		using (token)
+		using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+			return identity.User.Value == AccountId && GetIntegrityLevel(token) <= level;
+	}
 
-		using var identity = WindowsIdentity.GetCurrent();
-		if (!GetTokenInformation(identity.AccessToken, TokenLinkedToken, out nint linked, IntPtr.Size, out _))
-			return false;
-		using var token = new SafeAccessTokenHandle(linked);
-		using var normalIdentity = new WindowsIdentity(linked);
-		// Credential elevation can belong to a different account from the interactive shell.
-		if (normalIdentity.User != identity.User || IsElevatedToken(token))
-			return false;
-
-		var commandLine = new StringBuilder($"\"{startInfo.FileName}\" --daemon");
-		if (commandLine.Length >= 1024)
-			return false;
-
-		fixed (char* environment = string.Join('\0', startInfo.Environment
-			.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).Select(pair => $"{pair.Key}={pair.Value}")) + "\0\0")
+	/// <summary>
+	/// Whether a file is this user's. A volume without persistent ACLs keeps no owner, so every file on one counts.
+	/// </summary>
+	internal static bool IsOwnFile(SafeFileHandle file)
+	{
+		if (GetSecurityInfo(file, KernelObject, OwnerSecurityInformation, out var owner, 0, 0, out _, out var descriptor) == 0)
 		{
-			var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Flags = StartUseShowWindow, ShowWindow = 0 };
-			if (!CreateProcessWithTokenW(token, 0, startInfo.FileName, commandLine, CreateNoWindow | CreateUnicodeEnvironment,
-				(nint)environment, startInfo.WorkingDirectory, ref startup, out var process))
-				return false;
-			_ = WindowsAPI.CloseHandle(process.Thread);
-			_ = WindowsAPI.CloseHandle(process.Process);
-			return true;
+			try
+			{
+				if (owner != 0 && new SecurityIdentifier(owner).Value == AccountId)
+					return true;
+			}
+			finally
+			{
+				_ = LocalFree(descriptor);
+			}
+		}
+
+		return GetVolumeInformationByHandleW(file, 0, 0, 0, 0, out var flags, 0, 0) && (flags & PersistentAcls) == 0;
+	}
+
+	/// <summary>
+	/// Replaces a file with one of this user's, labelled at this process's level from its creation. Writing over it would
+	/// keep the old owner and label. A new file without its own gets the token's default owner, which can be a group such
+	/// as Administrators, and can inherit a lower label from the folder.
+	/// </summary>
+	internal static unsafe void ReplaceAtOwnLevel(string path, string text)
+	{
+		var descriptor = new RawSecurityDescriptor($"O:{AccountId}S:(ML;;NW;;;S-1-16-{ownLevel})");
+		var binary = new byte[descriptor.BinaryLength];
+		descriptor.GetBinaryForm(binary, 0);
+		if (File.Exists(path))
+		{
+			// Only what could be written over is replaced: a folder can let a lower process delete what it cannot write.
+			File.OpenHandle(path, FileMode.Open, FileAccess.Write).Dispose();
+			File.Delete(path);
+		}
+		fixed (byte* pointer = binary)
+		{
+			var attributes = new SecurityAttributes { Length = sizeof(SecurityAttributes), Descriptor = (nint)pointer };
+			using var file = new SafeFileHandle(WindowsAPI.CreateFile(path, GenericWrite, 0, (nint)(&attributes), CreateNew, 0, 0), true);
+			if (file.IsInvalid)
+				throw new Win32Exception();
+			RandomAccess.Write(file, Encoding.UTF8.GetBytes(text), 0);
 		}
 	}
+
+	// A level that cannot be read counts as above medium.
+	private static bool IsAboveMediumLevel(uint? level) => level is null or > MediumIntegrity;
+
+	/// <summary>
+	/// The level the mandatory label of a pipe or file gives it, inherited or not, medium without one, or null when it
+	/// cannot be read.
+	/// </summary>
+	internal static unsafe uint? GetLabelLevel(SafeHandle handle)
+	{
+		if (GetSecurityInfo(handle, KernelObject, LabelSecurityInformation, out _, 0, 0, out var sacl, out var descriptor) != 0)
+			return null;
+		try
+		{
+			if (sacl == 0)
+				return MediumIntegrity;
+			// An 8-byte ACL header with the count at 4, then entries of type, flags, size, mask and SID.
+			var ace = (byte*)sacl + 8;
+			for (var count = ((ushort*)sacl)[2]; count > 0; count--, ace += ((ushort*)ace)[1])
+				if (ace[0] == MandatoryLabelAce)
+					return (ace[1] & InheritOnlyAce) != 0 ? null : ReadLevel(ace + 8);
+			return MediumIntegrity;
+		}
+		finally
+		{
+			_ = LocalFree(descriptor);
+		}
+	}
+
+	/// <summary>The mandatory integrity level of a token, or null when it cannot be read.</summary>
+	internal static unsafe uint? GetIntegrityLevel(SafeAccessTokenHandle token)
+	{
+		// A TOKEN_MANDATORY_LABEL, followed by the SID its first field points to.
+		var label = stackalloc nint[32];
+		if (!GetTokenInformation(token, TokenIntegrityLevel, (nint)label, 32 * sizeof(nint), out _))
+			return null;
+		return ReadLevel((byte*)label[0]);
+	}
+
+	// The level is the last subauthority, after the SID's 8-byte header. Its second byte counts them.
+	private static unsafe uint? ReadLevel(byte* sid) => sid[1] == 0 ? null : ((uint*)(sid + 8))[sid[1] - 1];
 
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 	private static extern nint CommandLineToArgvW(string commandLine, out int count);
 
-	[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-	private static extern bool CreateProcessWithTokenW(SafeAccessTokenHandle token, int logonFlags, string application,
-		StringBuilder commandLine, int creationFlags, nint environment, string directory,
-		ref StartupInfo startup, out ProcessInformation process);
-
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+	[DllImport("advapi32.dll")]
+	private static extern uint GetSecurityInfo(SafeHandle handle, int objectType, int information,
+		out nint owner, nint group, nint dacl, out nint sacl, out nint descriptor);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, nint name, int nameLength, nint serial,
+		nint componentLength, out uint flags, nint fileSystem, int fileSystemLength);
 
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool GetProcessTimes(nint process, out long creation, out long exit, out long kernel, out long user);
 
 	[DllImport("advapi32.dll", SetLastError = true)]
 	private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int informationClass,
-		out int information, int informationLength, out int returnLength);
+		nint information, int informationLength, out int returnLength);
 
-	[DllImport("advapi32.dll", SetLastError = true)]
-	private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int informationClass,
-		out nint information, int informationLength, out int returnLength);
-
-	private static bool IsElevatedToken(SafeAccessTokenHandle token) =>
-											!GetTokenInformation(token, TokenElevation, out int elevated, sizeof(int), out _) || elevated != 0;
 	private static bool HasCompatiblePointerSize(nint process) =>
 		!Environment.Is64BitOperatingSystem || (IsWow64Process(process, out var wow64) && wow64 == !Environment.Is64BitProcess);
 
@@ -206,13 +275,6 @@ internal static class CompileDaemonSecurity
 		internal nint Reserved1, Peb, Reserved2, Reserved3, ProcessId, Reserved4;
 	}
 	[StructLayout(LayoutKind.Sequential)]
-	private struct ProcessInformation
-	{
-		internal nint Process, Thread;
-		internal int ProcessId, ThreadId;
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
 	private unsafe struct ProcessParameters
 	{
 		internal fixed byte Reserved1[16];
@@ -220,14 +282,12 @@ internal static class CompileDaemonSecurity
 		internal UnicodeString Image, CommandLine;
 	}
 
-	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-	private struct StartupInfo
+	[StructLayout(LayoutKind.Sequential)]
+	private struct SecurityAttributes
 	{
-		internal int Size;
-		internal string Reserved, Desktop, Title;
-		internal int X, Y, Width, Height, CharacterWidth, CharacterHeight, FillAttribute, Flags;
-		internal short ShowWindow, ReservedSize;
-		internal nint ReservedBytes, StandardInput, StandardOutput, StandardError;
+		internal int Length;
+		internal nint Descriptor;
+		internal int InheritHandle;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

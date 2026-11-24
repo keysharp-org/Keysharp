@@ -477,7 +477,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Determines whether a script may run again while the same script path is running. Without the directive it acts as Prompt, as in AutoHotkey. Prompt acts as Off when no desktop is available. A replaced instance exits with OnExit reason Single. Windows matches the main window's default title, which includes the Keysharp version for scripts run by Keysharp.exe. A headless launch can also find a previous instance without a main window through its socket. A desktop launch can run alongside a previous instance that has no main window. Failed retirement ends the replacement with exit code 2. Headless runs and #ErrorStdOut use a bounded wait without retry dialogs.",
+                     "notes":  "Determines whether a script may run again while the same script path is running. Without the directive it acts as Prompt, as in AutoHotkey. Prompt acts as Off when no desktop is available. A replaced instance exits with OnExit reason Single. Windows matches the main window\u0027s default title, which includes the Keysharp version for scripts run by Keysharp.exe. A headless launch can also find a previous instance without a main window through its socket. A desktop launch can run alongside a previous instance that has no main window. Failed retirement ends the replacement with exit code 2. Headless runs and #ErrorStdOut use a bounded wait without retry dialogs. On Linux and macOS, socket discovery and connections require the same effective user and a verified private folder; no discovery is available when that folder cannot be used.",
                      "tested-by":  "RunnerTests.HeadlessSingleInstance; RunnerTests.WindowSingleInstance; RunnerTests.InstanceReplacementWaitTimeout"
                  },
                  {
@@ -12226,7 +12226,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "unknown",
-                     "notes":  "A running script bound to its original process, never a later process reusing its PID. Discovery and messages use the current user's socket folder, separated by logon session on Windows. Every script opens its socket as the auto-execute section starts. RunScript's ScriptProcess is one too. Messages and Script.Exit requests check the original process's identity.",
+                     "notes":  "A running script bound to its original process, never a later process reusing its PID. Discovery and messages use the current user\u0027s socket folder, separated by logon session on Windows. Every script opens its socket as the auto-execute section starts. RunScript\u0027s ScriptProcess is one too. Messages and Script.Exit requests check the original process\u0027s identity. On Linux and macOS, socket discovery and connections require the same effective user and a verified private folder; no discovery is available when that folder cannot be used.",
                      "tested-by":  "ProcessTests.ProcessRunScript; process-runscript.ahk; ProcessTests.ScriptMessages; process-script-messages.ahk"
                  },
                  {

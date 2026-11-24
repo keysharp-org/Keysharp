@@ -31,6 +31,15 @@ namespace Keysharp.Internals.Scripting
 
 		internal readonly record struct Peer(int Pid, string FullPath, long ProcessStartTicks, string ScriptPath);
 
+		// A socket bound to a UnixDomainSocketEndPoint deletes that path when it closes, whatever the folder has become.
+		private sealed class ListeningEndPoint(string path) : EndPoint
+		{
+			private readonly UnixDomainSocketEndPoint address = new(path);
+			public override AddressFamily AddressFamily => AddressFamily.Unix;
+			public override SocketAddress Serialize() => address.Serialize();
+			public override EndPoint Create(SocketAddress socketAddress) => address.Create(socketAddress);
+		}
+
 		private ScriptEndpoint(Script script, Socket listener, string socketPath)
 		{
 			this.script = script;
@@ -83,15 +92,19 @@ namespace Keysharp.Internals.Scripting
 				local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
 			return Path.Combine(local, "Keysharp", "Scripts", session.ToString(CultureInfo.InvariantCulture));
-#elif LINUX
-			var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-			return string.IsNullOrEmpty(runtime) ? Path.Combine(Path.GetTempPath(), $"keysharp-{Platform.Process.EffectiveUserId()}")
-				   : Path.Combine(runtime, "keysharp");
 #else
-			// macOS gives each user a temporary folder of their own.
-			return Path.Combine(Path.GetTempPath(), "keysharp");
+			return CompileDaemonSecurity.UserFolder;
 #endif
 		}
+
+#if WINDOWS
+		// The folder is in the user's profile, which other ordinary users cannot write.
+		private static bool CanUseFolder => true;
+		private static bool IsUsersPeer(Socket socket) => true;
+#else
+		private static bool CanUseFolder => CompileDaemonSecurity.IsPrivateFolder(Folder);
+		private static bool IsUsersPeer(Socket socket) => CompileDaemonSecurity.IsOwnPeer(socket);
+#endif
 
 		internal static string PathFor(long pid) => Path.Combine(Folder, pid.ToString(CultureInfo.InvariantCulture));
 
@@ -99,30 +112,20 @@ namespace Keysharp.Internals.Scripting
 		/// unreachable but otherwise unaffected.</summary>
 		internal static ScriptEndpoint Start(Script script)
 		{
-			var path = PathFor(Environment.ProcessId);
 			Socket socket = null;
 
 			try
 			{
+				var path = PathFor(Environment.ProcessId);
 #if WINDOWS
 				_ = Directory.CreateDirectory(Folder);
 #else
-				if (!OperatingSystem.IsWindows())
-				{
-					const UnixFileMode permissions = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-					_ = Directory.CreateDirectory(Folder, permissions);
-
-					// Existing fallback directories must be owned by this user and private too.
-					if ((File.GetAttributes(Folder) & FileAttributes.ReparsePoint) != 0)
-						throw new UnauthorizedAccessException("The script endpoint folder cannot be a symbolic link.");
-
-					File.SetUnixFileMode(Folder, permissions);
-				}
+				CompileDaemonSecurity.EnsurePrivateFolder(Folder);
 #endif
 				// A socket left by an earlier process with this PID, or by an earlier script of this one.
 				File.Delete(path);
 				socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-				socket.Bind(new UnixDomainSocketEndPoint(path));
+				socket.Bind(new ListeningEndPoint(path));
 				socket.Listen();
 				var endpoint = new ScriptEndpoint(script, socket, path);
 				_ = endpoint.AcceptAsync();
@@ -143,7 +146,8 @@ namespace Keysharp.Internals.Scripting
 
 			try
 			{
-				File.Delete(socketPath);
+				if (CanUseFolder)
+					File.Delete(socketPath);
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 			{
@@ -171,6 +175,9 @@ namespace Keysharp.Internals.Scripting
 			{
 				using (client)
 				{
+					if (!IsUsersPeer(client))
+						return;
+
 					await using var stream = new NetworkStream(client, ownsSocket: false);
 					var request = await ReadFrameAsync(stream, stopping.Token).ConfigureAwait(false);
 
@@ -291,6 +298,9 @@ namespace Keysharp.Internals.Scripting
 
 			try
 			{
+				if (!CanUseFolder)
+					return [];
+
 				foreach (var file in Directory.GetFiles(Folder))
 					if (int.TryParse(Path.GetFileName(file.AsSpan()), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0)
 						queries.Add(QueryAsync(pid));
@@ -407,8 +417,16 @@ namespace Keysharp.Internals.Scripting
 
 		private static async Task<byte[]> ExchangeAsync(long pid, byte[] request, CancellationToken token)
 		{
+			// As without a socket, since a child may not have created the folder yet.
+			if (!CanUseFolder)
+				throw new SocketException((int)SocketError.AddressNotAvailable);
+
 			using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 			await socket.ConnectAsync(new UnixDomainSocketEndPoint(PathFor(pid)), token).ConfigureAwait(false);
+
+			if (!IsUsersPeer(socket))
+				throw new IOException($"The socket of PID {pid} is another user's.");
+
 			await using var stream = new NetworkStream(socket, ownsSocket: false);
 			await WriteFrameAsync(stream, request, token).ConfigureAwait(false);
 			return await ReadFrameAsync(stream, token).ConfigureAwait(false);

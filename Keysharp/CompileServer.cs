@@ -52,15 +52,15 @@ internal static class CompileServer
 			return 1;
 		}
 #endif
-#if WINDOWS
-		if (CompileDaemonSecurity.IsElevated)
+		if (!CompileDaemonClient.IsPermitted)
 		{
-			if (CompileClient.TrySpawnServer())
-				return 0;
-			Log("a normal compile daemon could not be started; scripts will compile in the requesting process.");
+#if WINDOWS
+			Log("a compile daemon does not run above medium integrity, where scripts compile in the requesting process; exiting.");
+#else
+			Log($"a compile daemon does not run where another user could replace its files ('{RuntimeDirectory}'), and scripts compile in the requesting process there; exiting.");
+#endif
 			return 1;
 		}
-#endif
 
 		if (PipeName == null)
 		{
