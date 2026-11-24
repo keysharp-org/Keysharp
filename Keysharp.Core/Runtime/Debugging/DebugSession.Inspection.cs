@@ -613,7 +613,7 @@ namespace Keysharp.Runtime.Debugging
 			var page = command.TryInt('p', out var p) ? Math.Max(0, p) : 0;
 			object value = null;
 			var found = PropertyPath.TryParse(name, out var root, out var path) && TryRoot(root, context, frame, out value);
-			value = found ? PropertyPath.Navigate(value, path, out found) : null;
+			value = found ? PropertyPath.Navigate(value, path, out _) : null;
 
 			var tid = Dbgp.Escape(command.TransactionId);
 

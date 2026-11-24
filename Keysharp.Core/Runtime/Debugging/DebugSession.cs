@@ -79,42 +79,18 @@ namespace Keysharp.Runtime.Debugging
 			host = DefaultHost;
 			port = DefaultPort;
 
-			if (string.IsNullOrEmpty(value))
+			var authority = value?.Trim();
+			if (string.IsNullOrEmpty(authority))
 				return true;
 
-			var text = value.Trim();
-			string portText = null;
-
-			if (text.StartsWith('['))
-			{
-				var close = text.IndexOf(']');
-
-				if (close < 0)
-					return false;
-
-				host = text[1..close];
-				var rest = text[(close + 1)..];
-
-				if (rest.Length != 0)
-				{
-					if (rest[0] != ':')
-						return false;
-
-					portText = rest[1..];
-				}
-			}
-			else if (text.LastIndexOf(':') is var colon and >= 0)
-			{
-				host = colon == 0 ? DefaultHost : text[..colon];
-				portText = text[(colon + 1)..];
-			}
-			else
-				host = text;
-
-			if (host.Length == 0)
-				host = DefaultHost;
-
-			return portText is null or "" || int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is > 0 and < 65536;
+			if (authority[0] == ':') authority = DefaultHost + authority;
+			if (authority.AsSpan().IndexOfAny("/\\?#@") >= 0
+				|| !Uri.TryCreate("tcp://" + authority, UriKind.Absolute, out var endpoint)
+				|| endpoint.UserInfo.Length != 0 || endpoint.AbsolutePath != "/")
+				return false;
+			host = endpoint.DnsSafeHost;
+			port = endpoint.Port < 0 ? DefaultPort : endpoint.Port;
+			return port is > 0 and < 65536;
 		}
 
 		/// <summary>
@@ -292,6 +268,17 @@ namespace Keysharp.Runtime.Debugging
 
 		private void Dispatch(DbgpCommand command)
 		{
+			try
+			{
+				_ = System.Xml.XmlConvert.VerifyXmlChars(command.Name);
+				_ = System.Xml.XmlConvert.VerifyXmlChars(command.TransactionId);
+			}
+			catch (System.Xml.XmlException)
+			{
+				OnDisconnected();
+				return;
+			}
+
 			lock (gate)
 			{
 				if (state == State.Closed)
@@ -313,11 +300,14 @@ namespace Keysharp.Runtime.Debugging
 		{
 			try
 			{
-				handle(command);
+				if (command.Malformed)
+					SendError(command, DbgpError.Parse);
+				else
+					handle(command);
 			}
 			catch (Exception ex) when (!Keysharp.Internals.Flow.TryGetException<Keysharp.Builtins.Flow.UserRequestedExitException>(ex, out _))
 			{
-				SendError(command, DbgpError.Internal, ex.Message);
+				SendError(command, DbgpError.Internal, ex is System.Xml.XmlException ? "The response contains a character XML cannot represent." : ex.Message);
 			}
 		}
 
@@ -330,12 +320,6 @@ namespace Keysharp.Runtime.Debugging
 		// A command that arrives while the script runs. Nothing here reads the script thread's frames.
 		private void HandleWhileRunning(DbgpCommand command)
 		{
-			if (command.Malformed)
-			{
-				SendError(command, DbgpError.Parse);
-				return;
-			}
-
 			switch (command.Name)
 			{
 				case "status":
@@ -477,12 +461,6 @@ namespace Keysharp.Runtime.Debugging
 
 		private Outcome HandleInLoop(DbgpCommand command)
 		{
-			if (command.Malformed)
-			{
-				SendError(command, DbgpError.Parse);
-				return Outcome.Stay;
-			}
-
 			switch (command.Name)
 			{
 				case "run":

@@ -190,14 +190,13 @@ namespace Keysharp.Runtime.Debugging
 	/// </summary>
 	internal static class PropertyPath
 	{
+		private static readonly Regex stepPattern = new("""\G(?:\.(?<member>[^.\[]+)|\[(?:"(?<key>(?:[^"]|"")*)"|(?<number>[^\]]*))\])""", RegexOptions.CultureInvariant);
+
 		internal static bool TryParse(string fullname, out string root, out List<object> steps)
 		{
 			steps = [];
-			var i = 0;
-
-			while (i < fullname.Length && fullname[i] is not ('.' or '['))
-				i++;
-
+			var i = fullname.AsSpan().IndexOfAny('.', '[');
+			if (i < 0) i = fullname.Length;
 			root = fullname[..i].Trim();
 
 			if (root.Length == 0)
@@ -205,70 +204,21 @@ namespace Keysharp.Runtime.Debugging
 
 			while (i < fullname.Length)
 			{
-				if (fullname[i] == '.')
-				{
-					var start = ++i;
-
-					while (i < fullname.Length && fullname[i] is not ('.' or '['))
-						i++;
-
-					if (i == start)
-						return false;
-
-					steps.Add(new Member(fullname[start..i]));
-					continue;
-				}
-
-				// '['
-				i++;
-
-				if (i < fullname.Length && fullname[i] == '"')
-				{
-					var sb = new StringBuilder();
-					i++;
-
-					while (true)
-					{
-						if (i >= fullname.Length)
-							return false;
-
-						if (fullname[i] == '"')
-						{
-							if (i + 1 < fullname.Length && fullname[i + 1] == '"')
-							{
-								_ = sb.Append('"');
-								i += 2;
-								continue;
-							}
-
-							break;
-						}
-
-						_ = sb.Append(fullname[i++]);
-					}
-
-					if (++i >= fullname.Length || fullname[i] != ']')
-						return false;
-
-					i++;
-					steps.Add(sb.ToString());
-					continue;
-				}
-
-				var close = fullname.IndexOf(']', i);
-
-				if (close < 0)
+				var match = stepPattern.Match(fullname, i);
+				if (!match.Success)
 					return false;
-
-				var text = fullname[i..close].Trim();
-				i = close + 1;
-
-				if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number))
-					steps.Add(number);
-				else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var real))
-					steps.Add(real);
+				i += match.Length;
+				if (match.Groups["member"].Success)
+					steps.Add(new Member(match.Groups["member"].Value));
+				else if (match.Groups["key"].Success)
+					steps.Add(match.Groups["key"].Value.Replace("\"\"", "\""));
 				else
-					return false;
+				{
+					var text = match.Groups["number"].Value.AsSpan().Trim();
+					if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number)) steps.Add(number);
+					else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var real)) steps.Add(real);
+					else return false;
+				}
 			}
 
 			return true;

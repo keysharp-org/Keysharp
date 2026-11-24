@@ -1,3 +1,5 @@
+using System.Xml;
+
 namespace Keysharp.Runtime.Debugging
 {
 	/// <summary>DBGp error codes, as the protocol and AutoHotkey's engine number them.</summary>
@@ -12,7 +14,6 @@ namespace Keysharp.Runtime.Debugging
 		internal const int BreakpointInvalid = 202;
 		internal const int BreakpointState = 204;
 		internal const int BreakpointNotFound = 205;
-		internal const int UnknownProperty = 300;
 		internal const int StackDepth = 301;
 		internal const int Context = 302;
 		internal const int Internal = 998;
@@ -137,53 +138,22 @@ namespace Keysharp.Runtime.Debugging
 			return packet;
 		}
 
-		internal static string Escape(string text)
-		{
-			if (string.IsNullOrEmpty(text))
-				return "";
-
-			var sb = new StringBuilder(text.Length + 8);
-
-			foreach (var c in text)
-				_ = c switch
-				{
-					'&' => sb.Append("&amp;"),
-					'<' => sb.Append("&lt;"),
-					'>' => sb.Append("&gt;"),
-					'"' => sb.Append("&quot;"),
-					'\'' => sb.Append("&apos;"),
-					< ' ' when c is not ('\t' or '\n' or '\r') => sb.Append("&#").Append((int)c).Append(';'),
-					_ => sb.Append(c),
-				};
-
-			return sb.ToString();
-		}
+		internal static string Escape(string text) => string.IsNullOrEmpty(text) ? "" : SecurityElement.Escape(XmlConvert.VerifyXmlChars(text));
 
 		internal static string Base64(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? ""));
 
 		/// <summary>
-		/// A file URI as AutoHotkey writes one: <c>file:///</c> and the path with forward slashes, everything but
-		/// letters, digits and <c>-_.!~*'()/</c> percent-encoded as UTF-8.
+		/// An absolute file URI, escaping literal percent signs along with other reserved characters in the path.
 		/// </summary>
 		internal static string FileUri(string path)
 		{
 			if (string.IsNullOrEmpty(path))
 				return "";
 
-			var normalized = path.Replace('\\', '/');
-			var sb = new StringBuilder(normalized.Length + 16).Append(normalized.StartsWith('/') ? "file://" : "file:///");
-
-			foreach (var b in Encoding.UTF8.GetBytes(normalized))
-			{
-				var c = (char)b;
-
-				if (b < 0x80 && (char.IsAsciiLetterOrDigit(c) || "-_.!~*'()/".Contains(c)))
-					_ = sb.Append(c);
-				else
-					_ = sb.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
-			}
-
-			return sb.ToString();
+			var normalized = Path.GetFullPath(path);
+			if (OperatingSystem.IsWindows()) normalized = normalized.Replace('\\', '/');
+			var prefix = normalized.StartsWith('/') ? "file://" : "file:///";
+			return new Uri(prefix + Uri.EscapeDataString(normalized).Replace("%2F", "/")).AbsoluteUri;
 		}
 
 		/// <summary>
@@ -192,18 +162,16 @@ namespace Keysharp.Runtime.Debugging
 		/// </summary>
 		internal static string PathFromUri(string uri)
 		{
-			if (string.IsNullOrEmpty(uri) || !uri.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+			if (uri == null || !uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+				|| !Uri.TryCreate(uri, UriKind.Absolute, out var file) || !file.IsFile)
 				return uri ?? "";
 
-			var path = Uri.UnescapeDataString(uri[7..]);
+			var path = file.LocalPath;
+			// An encoded drive colon, as VS Code sends it, is not recognized as a DOS path by Uri.
+			if (OperatingSystem.IsWindows() && path.Length > 2 && path[0] == '/' && path[2] == ':')
+				return path[1..].Replace('/', '\\');
 
-			// A drive path keeps no slash in front of its letter; a Unix path keeps its root; an authority names a server.
-			if (path.Length > 2 && path[0] == '/' && path[2] == ':')
-				path = path[1..];
-			else if (path.Length > 0 && path[0] != '/' && OperatingSystem.IsWindows())
-				path = "//" + path;
-
-			return OperatingSystem.IsWindows() ? path.Replace('/', '\\') : path;
+			return path;
 		}
 	}
 }

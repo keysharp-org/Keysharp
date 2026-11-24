@@ -34,6 +34,8 @@ public class DebuggerTests : TestRunner
 			Assert.That((string)ide.Command("property_set -n A_DebuggerName -c 1", "Tester").Attribute("success"), Is.EqualTo("1"));
 			Assert.That((string)ide.Command("property_set -n no_such_variable -c 1", "1").Attribute("success"), Is.EqualTo("0"));
 			Assert.That(ErrorCode(ide.Command("eval", "1+1")), Is.EqualTo(4));
+			Assert.That(ErrorCode(ide.Command("status -x \"unterminated")), Is.EqualTo(1));
+			Assert.That(ErrorCode(ide.Command("feature_get -n \u0001")), Is.EqualTo(998));
 			Assert.That((string)ide.Command("status").Attribute("status"), Is.EqualTo("starting"));
 
 			Assert.That((string)ide.Command("step_into").Attribute("status"), Is.EqualTo("break"));
@@ -500,6 +502,17 @@ public class DebuggerTests : TestRunner
 		Assert.That(output, Is.EqualTo("6 6 "));
 	}
 
+	[TestCase(false), TestCase(true)]
+	public void InvalidXmlIdentifiersDisconnect(bool invalidId)
+	{
+		var output = Debug("session", ide =>
+		{
+			ide.Send(invalidId ? "status -i \"\u0001\"" : "bad\u0001command");
+			Assert.That(ide.ReadToEnd(), Is.True);
+		});
+		Assert.That(output, Is.EqualTo("6 6 "));
+	}
+
 	// A script started with /Debug whose IDE was not listening runs on, and --attach connects it later: by PID, and once
 	// that session ends, by a WinTitle its window matches.
 	[Test]
@@ -811,6 +824,10 @@ public class DebuggerProtocolTests
 		Assert.That(packet.Length, Is.EqualTo(nul + 1 + length + 1));
 		Assert.That(packet[^1], Is.EqualTo((byte)0));
 		Assert.That(Dbgp.Escape("<a & \"b\">"), Is.EqualTo("&lt;a &amp; &quot;b&quot;&gt;"));
+		const string text = "<&>\"' é 😀";
+		Assert.That((string)XElement.Parse("<v a=\"" + Dbgp.Escape(text) + "\"/>").Attribute("a"), Is.EqualTo(text));
+		Assert.That(() => Dbgp.Escape("\u0001"), Throws.TypeOf<System.Xml.XmlException>());
+		Assert.That(() => Dbgp.Escape("\ud800"), Throws.TypeOf<System.Xml.XmlException>());
 	}
 
 	[Test]
@@ -828,6 +845,30 @@ public class DebuggerProtocolTests
 	}
 
 	[Test]
+	public void FileUriReservedCharacters()
+	{
+		var path = Path.Combine(Path.GetTempPath(), "debug %20 # é 😀 (1).ahk");
+		var uri = Dbgp.FileUri(path);
+		Assert.That(uri, Does.Contain("%2520").And.Contain("%23"));
+		Assert.That(Dbgp.PathFromUri(uri), Is.EqualTo(path));
+		Assert.That(Dbgp.PathFromUri(path), Is.EqualTo(path));
+		Assert.That(Dbgp.PathFromUri("dbgp:virtual-source"), Is.EqualTo("dbgp:virtual-source"));
+		Assert.That(Dbgp.PathFromUri(Dbgp.FileUri("relative %20.ahk")), Is.EqualTo(Path.GetFullPath("relative %20.ahk")));
+		if (OperatingSystem.IsWindows())
+		{
+			const string unc = @"\\server\share\debug %20 #.ahk";
+			Assert.That(Dbgp.PathFromUri(Dbgp.FileUri(unc)), Is.EqualTo(unc));
+			Assert.That(Dbgp.PathFromUri(unc), Is.EqualTo(unc));
+		}
+		else
+		{
+			path = Path.Combine(Path.GetTempPath(), "debug \\ name?.ahk");
+			Assert.That(Dbgp.PathFromUri(Dbgp.FileUri(path)), Is.EqualTo(path));
+			Assert.That(Dbgp.PathFromUri("file://server/share/debug%2520.ahk"), Is.EqualTo(@"\\server\share\debug%20.ahk"));
+		}
+	}
+
+	[Test]
 	public void PropertyNames()
 	{
 		Assert.That(PropertyPath.TryParse("m[\"say \"\"hi\"\"\"][1].x", out var root, out var steps), Is.True);
@@ -836,6 +877,11 @@ public class DebuggerProtocolTests
 		Assert.That((steps[0], steps[1]), Is.EqualTo(("say \"hi\"", (object)1L)));
 		Assert.That(PropertyPath.TryParse("a[\"unclosed", out _, out _), Is.False);
 		Assert.That(PropertyPath.TryParse("a.<base>", out _, out _), Is.True);
+		Assert.That(PropertyPath.TryParse("map[\"\"][\"a]b\\c\"][-2][1.5]", out root, out steps), Is.True);
+		Assert.That(root, Is.EqualTo("map"));
+		Assert.That(steps, Is.EqualTo(new object[] { "", "a]b\\c", -2L, 1.5 }));
+		foreach (var invalid in new[] { "", ".a", "a.", "a..b", "a[]", "a[1", "a[\"x\"]tail", "a[\"x\" ]" })
+			Assert.That(PropertyPath.TryParse(invalid, out _, out _), Is.False, invalid);
 	}
 
 	[Test]
@@ -847,5 +893,10 @@ public class DebuggerProtocolTests
 		Assert.That(DebugSession.TryParseAddress("ide", out host, out port) && (host, port) == ("ide", 9000), Is.True);
 		Assert.That(DebugSession.TryParseAddress("ide:port", out _, out _), Is.False);
 		Assert.That(DebugSession.TryParseAddress("ide:70000", out _, out _), Is.False);
+		Assert.That(DebugSession.TryParseAddress(":9001", out host, out port) && (host, port) == ("localhost", 9001), Is.True);
+		Assert.That(DebugSession.TryParseAddress("ide:", out host, out port) && (host, port) == ("ide", 9000), Is.True);
+		Assert.That(DebugSession.TryParseAddress("[::1]", out host, out port) && (host, port) == ("::1", 9000), Is.True);
+		foreach (var invalid in new[] { "ide:0", "[::1", "[::1]bad", "ide:+9000", "ide/path", "ide/", "@ide", "user@ide", "ide?x", "ide#x", @"ide\path" })
+			Assert.That(DebugSession.TryParseAddress(invalid, out _, out _), Is.False, invalid);
 	}
 }

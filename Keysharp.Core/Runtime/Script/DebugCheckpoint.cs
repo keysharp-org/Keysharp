@@ -17,13 +17,6 @@ namespace Keysharp.Runtime
 		}
 
 		/// <summary>Passes a function's return value through, letting a step that leaves the function stop at its caller.</summary>
-		public static T Leave<T>(CallStack.Frame frame, T value)
-		{
-			Leave(frame);
-			return value;
-		}
-
-		// For a value with no type of its own, such as `c ? 0 : ""`, which the function's object return type gives one.
 		public static object Leave(CallStack.Frame frame, object value)
 		{
 			Leave(frame);
