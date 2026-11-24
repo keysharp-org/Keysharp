@@ -4,6 +4,8 @@ namespace Keysharp.Internals.Scripting
 	internal static class ScriptExecutionState
 	{
 		internal static Assembly Assembly { get; set; }
+		internal static byte[] AssemblyImage { get; set; }
+		internal static ProgramLaunchContext LaunchContext { get; set; }
 		internal static string SourcePath { get; set; }
 		// The OS can supply a document after process startup, outside Environment.GetCommandLineArgs().
 		internal static string[] LaunchArgs { get; set; }

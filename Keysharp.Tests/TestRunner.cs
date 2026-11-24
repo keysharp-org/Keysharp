@@ -112,6 +112,8 @@ public abstract class TestRunner
 		s?.Dispose();
 		s = null;
 		hsm = null;
+		ScriptExecutionState.AssemblyImage = null;
+		ScriptExecutionState.LaunchContext = null;
 
 #if !WINDOWS
 		if (!Script.IsUiInitializationBlocked)
@@ -196,6 +198,8 @@ public abstract class TestRunner
 
 		// As a launcher does: the compiled Main takes A_ScriptFullPath and A_ScriptDir from where the file runs.
 		ScriptExecutionState.SourcePath = compilation.ScriptPath;
+		ScriptExecutionState.AssemblyImage = arr;
+		ScriptExecutionState.LaunchContext = new(compilation.ScriptPath, path, []);
 		ScriptExecutionState.Assembly = Assembly.Load(arr);
 		var buffer = new StringBuilder();
 		var output = string.Empty;

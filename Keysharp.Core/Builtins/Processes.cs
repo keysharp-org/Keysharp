@@ -692,7 +692,10 @@ namespace Keysharp.Builtins
 	/// </summary>
 	public class ScriptProcess : Ks.KeysharpScript, IDisposable
 	{
-		private string assemblyTransportPath;
+		private readonly Lock inputSync = new();
+		private StreamWriter standardInput;
+		private bool closed;
+		private Task programSent = Task.CompletedTask;
 		private object exitCallback;
 		private ScriptEventScheduler callbackScheduler;
 		private ScriptEventScheduler.PendingCallbackRegistration callbackRegistration;
@@ -701,11 +704,7 @@ namespace Keysharp.Builtins
 
 		public ScriptProcess(params object[] args) : base(args[0] as Process) => WatchForExit();
 
-		internal ScriptProcess(Process process, string transportPath) : base(process)
-		{
-			assemblyTransportPath = transportPath;
-			WatchForExit();
-		}
+		internal ScriptProcess(Process process) : base(process) => WatchForExit();
 
 		public object ExitCode => process.HasExited ? (long)process.ExitCode : DefaultObject;
 		/// <summary>
@@ -726,7 +725,20 @@ namespace Keysharp.Builtins
 		/// Returns a KeysharpFile wrapping the standard input stream.
 		/// </summary>
 		private object stdIn;
-		public object StdIn => stdIn ??= new KeysharpFile(process.StandardInput);
+		public object StdIn
+		{
+			get
+			{
+				if (stdIn != null)
+					return stdIn;
+				_ = Keysharp.Internals.Flow.WaitForCompletion(Volatile.Read(ref programSent), -1);
+				lock (inputSync)
+				{
+					ObjectDisposedException.ThrowIf(closed, this);
+					return stdIn ??= new KeysharpFile(standardInput ??= process.StandardInput);
+				}
+			}
+		}
 		/// <summary>
 		/// Immediately kills the underlying process.
 		/// </summary>
@@ -739,9 +751,19 @@ namespace Keysharp.Builtins
 
 		public object Close()
 		{
+			StreamWriter input;
+			lock (inputSync)
+			{
+				closed = true;
+				input = standardInput;
+				standardInput = null;
+			}
 			CancelCallback();
 			process.Exited -= ProcessExited;
 			(stdIn as IDisposable)?.Dispose();
+			// Process.Dispose leaves an input stream we accessed open, even without a script-facing wrapper.
+			try { input?.Dispose(); }
+			catch (IOException) { }
 			(stdOut as IDisposable)?.Dispose();
 			(stdErr as IDisposable)?.Dispose();
 			process.Dispose();
@@ -776,10 +798,33 @@ namespace Keysharp.Builtins
 			_ = Keysharp.Internals.Flow.WaitForCompletion(Task.WhenAll(process.WaitForExitAsync(), capturedStdOut, capturedStdErr), -1);
 		}
 
-		internal void StartFailed()
+		internal void StartFailed() => Close();
+
+		/// <summary>
+		/// Writes the program a RunScript child reads from the front of its stdin. The pipe is anonymous, so no other process
+		/// can replace the program, as one could a file an elevated parent left in the user's temporary folder. A program
+		/// larger than the pipe's buffer waits for the child to read it, so it is written in the background.
+		/// </summary>
+		internal void SendProgram(byte[] program)
 		{
-			CleanupTransport();
-			_ = Close();
+			lock (inputSync)
+			{
+				if (closed)
+					return;
+				var input = (standardInput ??= process.StandardInput).BaseStream;
+				Volatile.Write(ref programSent, Task.Run(() =>
+				{
+					try
+					{
+						input.Write(program);
+						input.Flush();
+					}
+					// The child exited, or the script closed this object, before the program was read.
+					catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+					{
+					}
+				}));
+			}
 		}
 
 		private void WatchForExit()
@@ -793,7 +838,6 @@ namespace Keysharp.Builtins
 
 		private void ProcessExited(object sender, EventArgs e)
 		{
-			CleanupTransport();
 			process.Exited -= ProcessExited;
 			DispatchCallback();
 		}
@@ -850,18 +894,6 @@ namespace Keysharp.Builtins
 			_ = Interlocked.Exchange(ref callbackScheduler, null);
 			_ = Interlocked.Exchange(ref exitCallback, null);
 			Interlocked.Exchange(ref callbackRegistration, null)?.Dispose();
-		}
-
-		private void CleanupTransport()
-		{
-			var path = Interlocked.Exchange(ref assemblyTransportPath, null);
-
-			if (path == null)
-				return;
-
-			try { File.Delete(path); }
-			catch (IOException) { }
-			catch (UnauthorizedAccessException) { }
 		}
 
 		// Collection, exit and a using statement only stop the exit callback: the streams it handed out may still be in use,

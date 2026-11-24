@@ -753,6 +753,7 @@ namespace Keysharp.Builtins
 
 			string result = null;
 			byte[] compiledBytes = null;
+			Keysharp.Components.Scripting.ScriptCompileRequest compileRequest = null;
 			string compiledPath = null;
 			var isFile = script.IsNamedPipe() || File.Exists(script);
 
@@ -767,7 +768,7 @@ namespace Keysharp.Builtins
 			}
 			else
 			{
-				if (!TryCompileScript(new Keysharp.Components.Scripting.ScriptCompileRequest
+				compileRequest = new Keysharp.Components.Scripting.ScriptCompileRequest
 				{
 					SourceText = isFile ? null : script,
 					ScriptPath = isFile ? script : null,
@@ -776,7 +777,8 @@ namespace Keysharp.Builtins
 					Defines = defineNames ?? [],
 					IncludeFile = includeFile,
 					Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
-				}, out var compilation, out var componentFailure))
+				};
+				if (!TryCompileScript(compileRequest, out var compilation, out var componentFailure))
 					return Errors.ErrorOccurred(componentFailure);
 
 				compiledBytes = compilation.AssemblyBytes;
@@ -838,25 +840,7 @@ namespace Keysharp.Builtins
 					launcher = Environment.ProcessPath;
 			}
 
-			string transportPath = null;
-
-			if (compiledPath == null)
-			{
-				transportPath = Path.Combine(Path.GetTempPath(), $"keysharp-runscript-{Environment.ProcessId}-{Guid.NewGuid():N}.cks");
-
-				try
-				{
-					using var transport = new FileStream(transportPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-					transport.Write(compiledBytes);
-				}
-				catch
-				{
-					try { File.Delete(transportPath); }
-					catch (IOException) { }
-					catch (UnauthorizedAccessException) { }
-					throw;
-				}
-			}
+			var program = compiledPath == null ? Runner.ChildProgram(compiledBytes, compileRequest) : null;
 
 			var scriptProcess = new Process
 			{
@@ -874,10 +858,7 @@ namespace Keysharp.Builtins
 			foreach (var arg in launcherArgs)
 				scriptProcess.StartInfo.ArgumentList.Add(arg);
 
-			if (transportPath != null)
-				scriptProcess.StartInfo.Environment[Runner.RunScriptAssemblyEnvironmentVariable] = transportPath;
-
-			var info = new ScriptProcess(scriptProcess, transportPath);
+			var info = new ScriptProcess(scriptProcess);
 			var ownerScheduler = cb == null ? null : Script.TheScript?.EventScheduler;
 
 			if (!info.AttachExitCallback(cb, ownerScheduler))
@@ -890,6 +871,7 @@ namespace Keysharp.Builtins
 			{
 				_ = scriptProcess.Start();
 				info.CaptureIdentity();
+				if (program != null) info.SendProgram(program);
 			}
 			catch
 			{

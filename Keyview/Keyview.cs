@@ -712,7 +712,7 @@ internal partial class Keyview : Form
 			if (closing || !compileScheduler.IsCurrent(version, sourcePath, document.CurrentFilePath))
 				return;
 			lastCompile = result;
-			compiledBytes = result.AssemblyBytes;
+			compiledBytes = result.Program;
 			trimmedCode = result.TrimmedCode;
 			if (result.Success) SetSuccess(result.Elapsed.TotalSeconds); else SetFailure();
 			btnRunScript.Enabled = result.Success || scriptRunner.IsRunning;
@@ -2165,7 +2165,7 @@ internal sealed class Keyview : Eto.Forms.Form
 			var result = await KeyviewCompilerRunner.RunCompile(inputArea.Text, KeyviewCompilerRunner.IncludeDirFor(document), ch);
 			if (closing || !compileScheduler.IsCurrent(version, sourcePath, document.CurrentFilePath)) return;
 			lastCompile = result;
-			compiledBytes = result.AssemblyBytes;
+			compiledBytes = result.Program;
 			trimmedCode = result.TrimmedCode;
 			if (result.Success) SetSuccess(result.Elapsed.TotalSeconds); else SetFailure();
 			runScriptButton.Enabled = result.Success || scriptRunner.IsRunning;

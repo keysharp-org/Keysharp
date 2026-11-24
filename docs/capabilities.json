@@ -10078,8 +10078,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Executes script source text/file in a child process and returns a ScriptProcess. Async controls waiting independently of the optional exit Callback, which runs on the caller\u0027s scheduler. All three standard streams are redirected. Source compilation prefers an existing compatible daemon when enabled, without starting one, and falls back to local compilation when unavailable or packages need restoring. Requires the optional compiler component at runtime; compiled artifacts detect this call and include the component unless it is explicitly excluded.",
-                     "tested-by":  "ProcessTests.ProcessRunScript; process-runscript.ahk; external-com.ahk; DaemonCompilationTests.ExistingDaemonAndLocalFallback"
+                     "notes":  "Executes script source text/file in a child process and returns a ScriptProcess. Async controls waiting independently of the optional exit Callback, which runs on the caller\u0027s scheduler. All three standard streams are redirected. Compiled source is streamed to the child without a temporary assembly file; StdIn remains available for script input and closing it supplies end-of-file. A source file keeps its original script path. Source compilation prefers an existing compatible daemon when enabled, without starting one, and falls back to local compilation when unavailable or packages need restoring. Requires the optional compiler component at runtime; compiled artifacts detect this call and include the component unless it is explicitly excluded.",
+                     "tested-by":  "ProcessTests.ProcessRunScript; process-runscript.ahk; external-com.ahk; DaemonCompilationTests.ExistingDaemonAndLocalFallback; ProgramTransportTests"
                  },
                  {
                      "category":  "Core Language",

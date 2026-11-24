@@ -92,7 +92,6 @@ namespace Keysharp.Internals.Scripting
 	/// </summary>
 	internal class Runner
 	{
-		internal const string RunScriptAssemblyEnvironmentVariable = "KEYSHARP_RUNSCRIPT_ASSEMBLY";
 		private const int RetryCompilation = int.MinValue;
 		internal static CliCommand Parse(string[] args)
 		{
@@ -721,6 +720,7 @@ namespace Keysharp.Internals.Scripting
 			// Tell the (about-to-run) compiled assembly where it is actually running from: the script file's full
 			// path, or null for stdin so the compiled "*" marker stands. Drives A_ScriptFullPath/A_ScriptDir.
 			ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
+			ScriptExecutionState.LaunchContext = ProgramLaunchContext.From(command.CreateCompileRequest());
 			ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
 			var start = DateTime.UtcNow;
 
@@ -748,6 +748,7 @@ namespace Keysharp.Internals.Scripting
 			if (command.Transpile)
 				return 0;
 
+			ScriptExecutionState.AssemblyImage = arr;
 			ScriptExecutionState.Assembly = Assembly.Load(arr);
 
 			if (command.Validate)
@@ -798,50 +799,37 @@ namespace Keysharp.Internals.Scripting
 			return Message(text, true, result.ErrorStdOut);
 		}
 
+		internal static byte[] ChildProgram(byte[] assembly, Keysharp.Components.Scripting.ScriptCompileRequest request) =>
+			ProgramTransport.Pack(assembly, ProgramLaunchContext.From(request));
+
 		private static MethodInfo LoadAssemblyEntryPoint(CliCommand command)
 		{
 			Assembly scriptAsm;
 
 			if (command.ScriptName == "*")
 			{
-				byte[] asmBytes;
-
-				var transportedAssembly = Environment.GetEnvironmentVariable(RunScriptAssemblyEnvironmentVariable);
-				Environment.SetEnvironmentVariable(RunScriptAssemblyEnvironmentVariable, null);
-
-				if (!string.IsNullOrEmpty(transportedAssembly))
-				{
-					try
-					{
-						asmBytes = File.ReadAllBytes(transportedAssembly);
-					}
-					finally
-					{
-						try { File.Delete(transportedAssembly); }
-						catch (IOException) { }
-						catch (UnauthorizedAccessException) { }
-					}
-				}
-				else
-				{
-					using var stdin = Console.OpenStandardInput();
-					using var ms = new MemoryStream();
-					stdin.CopyTo(ms);
-					asmBytes = ms.ToArray();
-				}
-
-				scriptAsm = Assembly.Load(asmBytes);
+				var image = ProgramTransport.Read(Console.OpenStandardInput(), out var context);
+				ScriptExecutionState.AssemblyImage = image;
+				ScriptExecutionState.LaunchContext = context;
+				if (context?.SourcePath is { Length: > 0 } source) ScriptExecutionState.SourcePath = source;
+				scriptAsm = Assembly.Load(image);
 			}
 			else
+			{
+				var path = Path.GetFullPath(command.ScriptName);
 #if WINDOWS
-				// The antimalware scan checks an image loaded from bytes on every start, about 12 ms, and a file only when it
-				// is written. The file stays mapped, so it cannot be overwritten while the script runs.
-				scriptAsm = Assembly.LoadFile(Path.GetFullPath(command.ScriptName));
+				// File loading avoids scanning the same unchanged image on every start, and keeps it mapped while it runs.
+				scriptAsm = Assembly.LoadFile(path);
+				ScriptExecutionState.AssemblyImage = File.ReadAllBytes(path);
 #else
-				// Elsewhere there is no scan to skip, and nothing locks a mapped file: compiling to the same .cks truncates
-				// it in place, which would change the code under the running script.
-				scriptAsm = Assembly.Load(File.ReadAllBytes(command.ScriptName));
+				// Unix files may be overwritten while mapped, so the loaded and retained image is the same snapshot.
+				var image = File.ReadAllBytes(path);
+				ScriptExecutionState.AssemblyImage = image;
+				scriptAsm = Assembly.Load(image);
 #endif
+				ScriptExecutionState.LaunchContext = new(path, Path.GetDirectoryName(path), []);
+			}
+			ScriptExecutionState.Assembly = scriptAsm;
 
 			var type = scriptAsm.GetType(command.AssemblyType);
 

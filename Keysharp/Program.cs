@@ -53,6 +53,7 @@ public static class Program
 					// the source the user launched, not at a path baked in by the daemon, or leave them to the
 					// compiled "*" marker for stdin.
 					ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
+					ScriptExecutionState.LaunchContext = ProgramLaunchContext.From(command.CreateCompileRequest());
 					ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
 
 					if (command.Validate)
@@ -316,6 +317,7 @@ public static class Program
 	{
 		try
 		{
+			ScriptExecutionState.AssemblyImage = arr;
 			ScriptExecutionState.Assembly = Assembly.Load(arr);
 			return 0;
 		}
@@ -364,6 +366,7 @@ public static class Program
 	{
 		try
 		{
+			ScriptExecutionState.AssemblyImage = arr;
 			ScriptExecutionState.Assembly = Assembly.Load(arr);
 			var program = ScriptExecutionState.Assembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}");
 			var main = program.GetMethod("Main");
