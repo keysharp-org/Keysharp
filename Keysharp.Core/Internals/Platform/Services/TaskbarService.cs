@@ -446,7 +446,7 @@ namespace Keysharp.Internals
 
 		internal static string ResolveDesktopEntryId(string environmentValue, string declaredValue)
 		{
-			var desktopEntry = string.IsNullOrWhiteSpace(environmentValue) ? declaredValue : environmentValue;
+			var desktopEntry = string.IsNullOrWhiteSpace(declaredValue) ? environmentValue : declaredValue;
 			desktopEntry = desktopEntry?.Trim();
 
 			if (string.IsNullOrEmpty(desktopEntry))
@@ -489,8 +489,8 @@ namespace Keysharp.Internals
 
 		/// <summary>
 		/// The .desktop file the launcher entry decorates. A dock can only badge an icon it already knows, so this
-		/// has to name an installed entry. DESKTOP_ENTRY, the variable libunity consumers and Eto's own handler use,
-		/// overrides #App DesktopEntry; otherwise Keysharp's own entry is right for an ordinary script. Read per
+		/// has to name an installed entry. #App DesktopEntry takes precedence, then DESKTOP_ENTRY, then Keysharp's
+		/// own entry for an ordinary script. Read per
 		/// signal so a script can set the environment value before its first call.
 		/// </summary>
 		private static string AppId => LinuxDesktopIdentity.DesktopEntryId;

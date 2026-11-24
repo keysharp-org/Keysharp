@@ -140,7 +140,7 @@ public class IconInternals : TestRunner
 			Assert.AreEqual("example.product", LinuxDesktopIdentity.ApplicationId);
 			Assert.AreEqual("declared.product.desktop",
 				LinuxDesktopIdentity.ResolveDesktopEntryId(null, "declared.product"));
-			Assert.AreEqual("environment.product.desktop",
+			Assert.AreEqual("declared.product.desktop",
 				LinuxDesktopIdentity.ResolveDesktopEntryId("environment.product", "declared.product"));
 		}
 		finally
