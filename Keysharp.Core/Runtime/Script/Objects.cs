@@ -55,6 +55,8 @@ namespace Keysharp.Runtime
 				_ = proto.EnsureOwnProps();
 				_ = staticInst.EnsureOwnProps();
 
+				var members = new DeclaredMembers(t, fromMetadata: !isBuiltin);
+
 				// Get all static and instance methods
 				MethodInfo[] methods;
 
@@ -79,7 +81,7 @@ namespace Keysharp.Runtime
 						.ToArray();
 				}
 				else
-					methods = t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+					methods = members.GetMethods();
 
 				foreach (var method in methods)
 				{
@@ -156,7 +158,7 @@ namespace Keysharp.Runtime
 						.Select(mph => mph.pi)
 						.ToArray();
 				else
-					properties = t.GetProperties(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+					properties = members.GetProperties();
 
 				foreach (var prop in properties)
 				{
@@ -246,7 +248,7 @@ namespace Keysharp.Runtime
 				if (t != typeof(KeysharpFunc) && t != typeof(Any))
 					staticInst.SetBaseInternal(script.Vars.Statics[t.BaseType]);
 
-				var nestedTypes = t.GetNestedTypes(BindingFlags.Public);
+				var nestedTypes = members.GetNestedTypes();
 
 				foreach (var nestedType in nestedTypes)
 				{
