@@ -1,0 +1,204 @@
+using System.Text.Json.Serialization;
+using Keysharp.Components.Scripting;
+using static Keysharp.Internals.Os.EmbeddedExtraction;
+
+namespace Keysharp.Internals.Scripting
+{
+	/// <summary>Optional first-party scripting-unit payloads carried by compiled scripts which need them at runtime.</summary>
+	internal sealed class CompiledScriptingComponentManifest
+	{
+		internal const string ResourceName = "Keysharp.Components.Scripting.Manifest.json";
+		internal const string AssetResourcePrefix = "Keysharp.Components.Scripting.Asset/";
+
+		[JsonPropertyName("components")] public List<Entry> Components { get; set; } = [];
+
+		internal sealed class Entry
+		{
+			[JsonPropertyName("name")] public string Name { get; set; }
+			[JsonPropertyName("capabilities")] public ScriptingCapability Capabilities { get; set; }
+			[JsonPropertyName("files")] public List<Asset> Files { get; set; } = [];
+		}
+
+		internal sealed class Asset
+		{
+			[JsonPropertyName("path")] public string Deployed { get; set; }
+			[JsonPropertyName("sha256")] public string Hash { get; set; }
+			[JsonIgnore] public string Source { get; set; }
+		}
+
+		internal IEnumerable<Asset> Assets => Components.SelectMany(component => component.Files);
+
+		internal static bool TryBuild(IEnumerable<string> required, out CompiledScriptingComponentManifest manifest, out string failure)
+		{
+			manifest = new();
+			failure = null;
+
+			try
+			{
+				foreach (var name in (required ?? []).Distinct(StringComparer.OrdinalIgnoreCase))
+				{
+					if (!ScriptingComponentRegistry.TryGetPayload(name, out var payload))
+					{
+						failure = $"Required scripting component '{name}' was not found at '{ScriptingComponentRegistry.DescriptorRelativePath(name)}'.";
+						return false;
+					}
+
+					var entry = new Entry { Name = payload.Id.ToLowerInvariant(), Capabilities = payload.Capabilities };
+					foreach (var source in payload.Files)
+					{
+						var relative = Path.GetRelativePath(payload.Root, source);
+						if (!IsSafeRelative(relative))
+						{
+							failure = $"Scripting component '{name}' contains an invalid payload path '{source}'.";
+							return false;
+						}
+
+						entry.Files.Add(new()
+						{
+							Source = Path.GetFullPath(source),
+							Deployed = $"{ScriptingComponentRegistry.RelativeDirectory(entry.Name)}/{relative.Replace('\\', '/')}",
+							Hash = HashFile(source)
+						});
+					}
+
+					manifest.Components.Add(entry);
+				}
+			}
+			catch (Exception e)
+			{
+				failure = $"Reading a scripting component payload failed: {e.Message}";
+				return false;
+			}
+
+			return true;
+		}
+
+		internal string Write() => JsonSerializer.Serialize(this);
+
+		internal static string AssetResourceName(Asset asset) => AssetResourcePrefix + asset.Deployed;
+
+		internal string CopyTo(string destination) => CopyAssets(() => Assets.Select(asset => (asset.Source, asset.Deployed, asset.Hash)),
+			destination, "Scripting component asset", "scripting components");
+
+		internal static bool HasCapability(Assembly assembly, ScriptingCapability capability) =>
+			TryRead(assembly, out var manifest, out _, out _)
+			&& manifest?.Components.Any(entry => (entry.Capabilities & capability) == capability) == true;
+
+		internal static bool TryPrepare(Assembly assembly, ScriptingCapability capability, out string failure)
+		{
+			failure = null;
+			if (!TryRead(assembly, out var manifest, out var present, out failure))
+				return false;
+			if (!present)
+				return true;
+
+			var entry = manifest.Components.FirstOrDefault(component =>
+				(component.Capabilities & capability) == capability);
+			if (entry == null)
+				return true;
+
+			var userRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+			if (string.IsNullOrWhiteSpace(userRoot))
+			{
+				failure = $"Scripting component '{entry.Name}' cannot be extracted because this account has no local application-data directory.";
+				return false;
+			}
+
+			var cacheRoot = Path.Combine(userRoot, "Keysharp", "embedded-components");
+			var root = Path.Combine(cacheRoot, ContentKey(entry));
+
+			// Verified once, a root serves the rest of the process while its descriptor remains; every compiler lookup would
+			// otherwise rehash its assets. Each use still marks it recent, so another process does not prune it.
+			if (ScriptingComponentRegistry.IsSearchRoot(root)
+					&& File.Exists(SafePath(root, ScriptingComponentRegistry.DescriptorRelativePath(entry.Name))))
+			{
+				Keysharp.Internals.Os.ExtractionCache.Touch(root);
+				return true;
+			}
+
+			var seen = new HashSet<string>(PathComparer);
+
+			try
+			{
+				foreach (var asset in entry.Files)
+				{
+					var normalized = asset.Deployed?.Replace('\\', '/');
+					var prefix = ScriptingComponentRegistry.RelativeDirectory(entry.Name) + "/";
+					if (normalized == null || !normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+							|| !IsSha256(asset.Hash) || !seen.Add(normalized))
+						throw new InvalidDataException("The embedded scripting-component manifest contains an invalid payload entry.");
+
+					ExtractResource(assembly, AssetResourceName(asset), root, normalized, asset.Hash, "Embedded scripting-component asset");
+				}
+
+				ScriptingComponentRegistry.AddSearchRoot(root);
+				Keysharp.Internals.Os.ExtractionCache.TouchAndPrune(cacheRoot, root);
+				return true;
+			}
+			catch (Exception e)
+			{
+				failure = $"Preparing embedded scripting component '{entry.Name}' failed: {e.Message}";
+				return false;
+			}
+		}
+
+		internal static string GetCacheDirectory(Assembly assembly, ScriptingCapability capability)
+		{
+			if (!TryRead(assembly, out var manifest, out var present, out _) || !present)
+				return null;
+
+			var entry = manifest.Components.FirstOrDefault(component =>
+				(component.Capabilities & capability) == capability);
+			var userRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+			return entry == null || string.IsNullOrWhiteSpace(userRoot) ? null : Path.Combine(userRoot,
+				"Keysharp", "embedded-components", ContentKey(entry));
+		}
+
+		private static string ContentKey(Entry entry)
+		{
+			var text = new StringBuilder("scripting-component-v1\0")
+				.Append(entry.Name?.ToLowerInvariant()).Append('\0')
+				.Append((int)entry.Capabilities).Append('\0');
+			foreach (var asset in entry.Files.OrderBy(asset => asset.Deployed, StringComparer.Ordinal))
+				_ = text.Append(asset.Deployed?.Replace('\\', '/')).Append('\0')
+					.Append(asset.Hash?.ToUpperInvariant()).Append('\0');
+			return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+		}
+
+		private static bool TryRead(Assembly assembly, out CompiledScriptingComponentManifest manifest, out bool present, out string failure)
+		{
+			manifest = null;
+			present = false;
+			failure = null;
+			if (assembly == null)
+				return true;
+
+			try
+			{
+				using var stream = assembly.GetManifestResourceStream(ResourceName);
+				if (stream == null)
+					return true;
+
+				present = true;
+				manifest = JsonSerializer.Deserialize<CompiledScriptingComponentManifest>(stream)
+					?? throw new InvalidDataException("The embedded scripting-component manifest is empty.");
+				return true;
+			}
+			catch (Exception e)
+			{
+				failure = $"Reading the embedded scripting-component manifest failed: {e.Message}";
+				return false;
+			}
+		}
+		private static bool IsSafeRelative(string relative) =>
+			!string.IsNullOrEmpty(relative) && !Path.IsPathRooted(relative) && relative != ".."
+			&& !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+			&& !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+
+#if WINDOWS
+		private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
+#else
+		private static readonly StringComparer PathComparer = StringComparer.Ordinal;
+#endif
+	}
+}

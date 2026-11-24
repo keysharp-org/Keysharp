@@ -86,7 +86,7 @@ public partial class OperatorTests : TestRunner
 		Assert.That(Script.Concat(new ConcatFunction(), 2L), Is.EqualTo("func:2"));
 	}
 
-	[TestCase("CompiledOperators"), TestCase("Main"), TestCase("AutoExecSection"), TestCase("SourceBase")]
+	[TestCase("CompiledOperators"), TestCase("Main"), TestCase("AutoExecSection")]
 	[Category("Operator"), Category("Internal")]
 	public void GeneratedProgramMemberDoesNotCollideWithModule(string moduleName)
 	{
@@ -123,27 +123,22 @@ public partial class OperatorTests : TestRunner
 	[Test, Category("Operator"), Category("Internal")]
 	public void LoweringUsesOperatorManifest()
 	{
-		var helper = new CompilerHelper();
-		(string Code, UnitDescriptor Descriptor) Compile(string source, string name)
-		{
-			var (bytes, code, compilation) = helper.CompileCodeToByteArray(source, name, null, true, emitArtifact: false);
-			Assert.That(bytes, Is.Not.Null, code);
-			return (code, compilation.CompiledGraph.EntryUnit.Descriptor);
-		}
-
-		// The unit holding the classes carries their manifest and says so in its descriptor.
-		var (generated, descriptor) = Compile("class Child extends Parent { }\nclass Parent { +(Right) => Right\n -() => 1\n static +(Right) => Right }", "Test");
-		Assert.IsTrue(descriptor.HasOperators);
+		var source = "class Child extends Parent { }\nclass Parent { +(Right) => Right\n -() => 1\n static +(Right) => Right }";
+		var (program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source);
+		Assert.IsEmpty(diagnostics);
+		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").ToFullString();
 		Assert.IsTrue(generated.Contains("OperatorManifest"));
 		Assert.That(generated.Contains("KS_Operators"), Is.False);
 		Assert.That(generated.Contains("KS_StaticOperators"), Is.False);
 		Assert.That(generated.Contains("Keysharp.Runtime.OperatorTable"), Is.False);
-		Assert.That(generated.Contains("Operators.Register"), Is.False, "the runtime's schedule registers each unit's manifest");
+		Assert.That(generated.Contains("=>global::Keysharp.CompiledMain.Program.__Main."), Is.False);
 		Assert.IsTrue(generated.Contains("KS_operatorRight"));
 
-		(generated, descriptor) = Compile("class Plain { }", "Plain");
-		Assert.That(descriptor.HasOperators, Is.False);
+		(program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics("class Plain { }");
+		Assert.IsEmpty(diagnostics);
+		generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Plain").ToFullString();
 		Assert.That(generated.Contains("OperatorManifest"), Is.False);
+		Assert.That(generated.Contains("Operators.Register"), Is.False);
 	}
 
 	[Test, Category("Operator")]

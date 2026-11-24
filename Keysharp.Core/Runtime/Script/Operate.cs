@@ -169,7 +169,7 @@ namespace Keysharp.Runtime
 			// name is not the name scripts use for it contributes the declared name, so `x is Object` matches
 			// while `x is KeysharpObject` - naming the internal type - matches nothing.
 			var names = new List<string>();
-			for (var cur = t; cur != null && cur != script.ProgramType && !script.Units.IsProgramType(cur); cur = cur.DeclaringType)
+			for (var cur = t; cur != null && cur != script.ProgramType; cur = cur.DeclaringType)
 			{
 				if (IsModule(cur))
 					continue;

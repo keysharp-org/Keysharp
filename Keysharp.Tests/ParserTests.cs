@@ -1,4 +1,3 @@
-using Syntax = Keysharp.Parsing.Syntax;
 namespace Keysharp.Tests;
 
 public class ParserTests : TestRunner
@@ -109,10 +108,14 @@ public class ParserTests : TestRunner
 			"F(n) {\nswitch n {\ncase 1:\nswitch n {\ncase 1: return 1\ndefault: return 2\n}\ndefault: return 3\n}\n}\n",
 			"F() {\ntry {\nreturn 1\n} catch {\n}\n}\n"
 		];
+		var helper = new CompilerHelper();
 		foreach (var source in sources)
 		{
 			var name = "endpoints_" + Guid.NewGuid().ToString("N");
-			var diagnostics = UnitDiagnostics("#ErrorStdOut\n#Warn All, StdOut\n" + source, name);
+			var compilation = helper.CreateCompilationUnitFromFile("#ErrorStdOut\n#Warn All, StdOut\n" + source, name, sourceIsFile: false);
+			Assert.IsFalse(compilation.Errors.HasErrors, source);
+			var (diagnostics, error) = helper.DiagnoseFromTree(compilation, name, AppContext.BaseDirectory);
+			Assert.IsNull(error, source);
 			var failures = diagnostics.Where(diagnostic => diagnostic.Id == "CS0162" || diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
 			Assert.That(failures, Is.Empty, source + "\n" + string.Join("\n", failures.Select(diagnostic => diagnostic.ToString())));
 		}
@@ -124,22 +127,15 @@ public class ParserTests : TestRunner
 		const string source = "#ErrorStdOut\n#Warn All, StdOut\n"
 			+ "class HidingBase {\nMethod() => 1\n#CSharp\npublic static object Native(object @this) => 1L;\n#EndCSharp\n}\n"
 			+ "class HidingDerived extends HidingBase {\nMethod() => 2\n#CSharp\npublic static object Native(object @this) => 2L;\n#EndCSharp\n}\n";
-		var diagnostics = UnitDiagnostics(source, "hiding_warnings");
+		var helper = new CompilerHelper();
+		var compilation = helper.CreateCompilationUnitFromFile(source, "hiding_warnings", sourceIsFile: false);
+		Assert.IsFalse(compilation.Errors.HasErrors);
+		var (diagnostics, error) = helper.DiagnoseFromTree(compilation, "hiding_warnings", AppContext.BaseDirectory);
+		Assert.IsNull(error);
 		Assert.That(diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error), Is.Empty);
 		var hiding = diagnostics.Where(d => d.Id == "CS0108").ToArray();
 		Assert.That(hiding, Has.Length.EqualTo(1));
-		// A C# warning names the generated C# after its module's file, "*" for source text, so it does not read as a line
-		// of the script. The classes are in the file's first module, whose tree name has no module part.
-		Assert.That(hiding[0].Location.SourceTree?.FilePath, Is.EqualTo("*.inline.cs"));
-	}
-
-	// Every diagnostic Roslyn reports while compiling the script's units, which must compile.
-	private static Diagnostic[] UnitDiagnostics(string source, string name)
-	{
-		var diagnostics = new List<Diagnostic>();
-		var (bytes, text, _) = new CompilerHelper().CompileCodeToByteArray(source, name, sourceIsFile: false, emitArtifact: false, diagnosticSink: diagnostics);
-		Assert.That(bytes, Is.Not.Null, source + "\n" + text);
-		return [.. diagnostics];
+		Assert.That(hiding[0].Location.SourceTree?.FilePath, Does.Contain(".inline."));
 	}
 
 	// Equal compilation inputs must produce the same cache identity.
@@ -161,9 +157,6 @@ public class ParserTests : TestRunner
 
 	[Test, Category("Parser")]
 	public void Parser() => Assert.IsTrue(TestScript("parser", false));
-
-	[Test, Category("Parser")]
-	public void ExpressionSourceSites() => Assert.IsTrue(TestScript("parser-source-sites", false));
 
 	[Test, Category("Parser")]
 	public void OperatorSignatures()
@@ -254,8 +247,14 @@ public class ParserTests : TestRunner
 			File.WriteAllText(include, "class Included {\n}\n");
 			var source = $"#include \"{include}\"\nx := Included()\n";
 			var helper = new CompilerHelper();
-			var (bytes, text, _) = helper.CompileCodeToByteArray(source, "include_memory", includeDirOverride: dir, sourceIsFile: false, emitArtifact: false);
-			Assert.That(bytes, Is.Not.Null, text);
+			var withInclude = helper.CreateCompilationUnitFromFile(source, "include_memory", includeDirOverride: dir);
+			var (result, stream, exception) = helper.Compile(withInclude, "include_memory", dir);
+
+			using (stream)
+			{
+				Assert.IsNull(exception);
+				Assert.IsTrue(result?.Success == true, string.Join(Environment.NewLine, result?.Diagnostics ?? []));
+			}
 
 			// A relative include is what the base directory actually decides: it resolves against the override,
 			// and without one it is looked for in the working directory, where it is not.
@@ -358,14 +357,6 @@ public class ParserTests : TestRunner
 		AssertCompileError("Goto, lbl\n", expected);
 		AssertCompileError("for, k, v in Map()\n{\n}\n", expected);
 	}
-
-	// A name, a blank and * starts a call statement, as in AutoHotkey, whose argument can't start with the *.
-	[Test, Category("Parser")]
-	public void SpacedStarIsACall() => AssertCompileError("F(p*) => 0\nF * 2\n", "unexpected '*'");
-
-	// A name, a blank and [ starts a call statement, as in AutoHotkey, so it assigns no element.
-	[Test, Category("Parser")]
-	public void SpacedBracketIsACall() => AssertCompileError("a := [1]\na [ 1] := 5\n", "unsupported assignment target");
 
 	// The same rule's exemptions: whitespace before the comma omits the first argument, and a chain that indexes
 	// or calls ends its leading word at the '[' or '(', leaving an ordinary comma sequence.
@@ -484,146 +475,6 @@ public class ParserTests : TestRunner
 		AssertCompiles("#HotIf (1, 2)\nx::y\n#HotIf\n", "#Warn VarUnset, Off\n", "#Hotstring EndChars -,.?!\n");
 	}
 
-	private static Syntax.ProgramNode ParseHotstringSource(string source, string file = null,
-		string includeDirectory = null, bool imported = false)
-	{
-		var (program, diagnostics) = Syntax.Parser.ParseWithDiagnostics(source, includeDirectory, file,
-			mainScriptPath: file, imported: imported);
-		Assert.That(diagnostics, Is.Empty, string.Join(Environment.NewLine, diagnostics));
-		return program;
-	}
-
-	// Each hotstring as `triggers: body`, the body being its text, <code> or <block>.
-	private static string[] DescribeHotstrings(Syntax.ProgramNode program) => [.. program.Body.OfType<Syntax.HotstringDef>().Select(h =>
-		string.Join("+", h.Triggers.Select(t => t[(t.IndexOf(':', 1) + 1)..])) + ": "
-		+ (h.Expansion ?? (h.Body is Syntax.Block ? "<block>" : "<code>")))];
-
-	/// <summary>
-	/// Whether a hotstring body is code or text is decided while parsing, and the syntax tree carrying that decision is
-	/// the boundary between the parser and compiler components. A script could only observe it by firing hotstrings.
-	/// </summary>
-	[Test, Category("Parser"), Category("Internal")]
-	public void HotstringModuleInterpretation()
-	{
-		const string source = """
-			#Hotstring X
-			::root-code::Value := 1
-			#Module Fresh
-			::fresh::" unmatched { #If replacement
-			#if false
-			#Hotstring X
-			::inactive::" unmatched
-			#endif
-			::fresh-after-inactive::"
-			#Module __Main
-			::root-again::Value := 2
-			#Hotstring X0T
-			::text-brace::{
-			#Hotstring R
-			::raw-brace::{
-			#Hotstring T0
-			::block::{
-			    return
-			}
-			#Module fReSh
-			::fresh-again::"
-			#Hotstring X
-			:X0:explicit-raw::"
-			::after-override::Value := 3
-			:X0:first-stacked::
-			:X:second-stacked::Value := 4
-			::continued::Value := "
-			(
-			continued text
-			)"
-			""" + "\n:X0:trailing-space::literal\u00A0\n:X0:leading-space::\u00A0{\n";
-		var program = ParseHotstringSource(source);
-		Assert.That(DescribeHotstrings(program), Is.EqualTo(new[]
-		{
-			"root-code: <code>", "fresh: \" unmatched { #If replacement", "fresh-after-inactive: \"", "root-again: <code>",
-			"text-brace: {", "raw-brace: {", "block: <block>", "fresh-again: \"", "explicit-raw: \"",
-			"after-override: <code>", "first-stacked+second-stacked: <code>", "continued: <code>",
-			"trailing-space: literal\u00A0", "leading-space: \u00A0{",
-		}));
-		foreach (var definition in program.Body.OfType<Syntax.HotstringDef>())
-			Assert.That(program.SourceSites[definition.Site].Line, Is.EqualTo(definition.Line));
-
-		// An inactive body is read as code by the options before the #if, so the section in its string hides the #endif.
-		var inactive = ParseHotstringSource("#Hotstring X\n#if false\n#Hotstring X0\n::dead::Ignored := \"\n(\n#endif\n)\"\n#endif\n::live::Value := 1\n");
-		Assert.That(DescribeHotstrings(inactive), Is.EqualTo(new[] { "live: <code>" }));
-		// An explicit X makes an inactive body code too, while an inactive #Hotstring X leaves the live one text.
-		inactive = ParseHotstringSource("#if false\n#Hotstring X\n:X:dead::Ignored := \"\n(\n#endif\n)\"\n#endif\n::live::\" raw\n");
-		Assert.That(DescribeHotstrings(inactive), Is.EqualTo(new[] { "live: \" raw" }));
-		var inactiveGarbage = ParseHotstringSource("#Hotstring X\n#if false\n#Hotstring X0\n::dead::\" {{{\n#endif\n::live::Value := 1\n");
-		Assert.That(DescribeHotstrings(inactiveGarbage), Is.EqualTo(new[] { "live: <code>" }));
-		// As in AutoHotkey, a quoted argument naming EndChars still sets the end characters, so its x is no X option.
-		Assert.That(DescribeHotstrings(ParseHotstringSource("#Hotstring \"EndChars xy\"\n::a::MsgBox 1\n")), Is.EqualTo(new[] { "a: MsgBox 1" }));
-		Assert.That(DescribeHotstrings(ParseHotstringSource("#Hotstring \"X\"\n::a::MsgBox 1\n")), Is.EqualTo(new[] { "a: <code>" }));
-	}
-
-	[Test, Category("Parser"), Category("Internal")]
-	public void HotstringIncludeInterpretation()
-	{
-		var directory = Path.Combine(Path.GetTempPath(), "ks_hotstring_include_" + Guid.NewGuid().ToString("N"));
-		_ = Directory.CreateDirectory(directory);
-		try
-		{
-			var included = Path.Combine(directory, "defaults.ks");
-			File.WriteAllText(included, "::inherited::Value := 1\n#Hotstring X0\n::include-literal::\"{\n#Module Other\n#Hotstring XT\n::other-code::Value := 2\n");
-			var main = Path.Combine(directory, "main.ks");
-			var program = ParseHotstringSource("#Hotstring X\n#Include defaults.ks\n::root-after::\"\n#Module Other\n::other::Value := 3\n#Module __Main\n::root-again::\"\n",
-				main, directory);
-			Assert.That(DescribeHotstrings(program), Is.EqualTo(new[]
-			{
-				"inherited: <code>", "include-literal: \"{", "other-code: <code>", "root-after: \"", "other: <code>", "root-again: \"",
-			}));
-			var definitions = program.Body.OfType<Syntax.HotstringDef>().ToArray();
-			Assert.That(program.SourceSites[definitions[0].Site].File, Is.EqualTo(included));
-			Assert.That(program.SourceSites[definitions[0].Site].Line, Is.EqualTo(1));
-			Assert.That(program.SourceSites[definitions[3].Site].File, Is.EqualTo(main));
-			Assert.That(program.SourceSites[definitions[3].Site].Line, Is.EqualTo(3));
-		}
-		finally
-		{
-			Directory.Delete(directory, true);
-		}
-	}
-
-	[Test, Category("Parser"), Category("Internal")]
-	public void HotstringImportedFileInterpretation()
-	{
-		// An imported file's own modules are not the main script's of the same names, and AHK is one module under both.
-		var library = ParseHotstringSource("""
-			::own::"
-			#Module __Main
-			::main::"
-			#Hotstring X
-			#Module __Main:Nested
-			::nested::"
-			#Hotstring R
-			::nested-raw::{
-			#Module __Main:__Init
-			::alias::Value := 1
-			#Module AHK
-			::global::"
-			#Hotstring X
-			#Module __Main:AHK
-			::global-again::Value := 2
-			#Module __Init
-			::own-again::"
-			#Module Nested
-			::own-nested::{
-			    return
-			}
-
-			""", imported: true);
-		Assert.That(DescribeHotstrings(library), Is.EqualTo(new[]
-		{
-			"own: \"", "main: \"", "nested: \"", "nested-raw: {", "alias: <code>", "global: \"", "global-again: <code>",
-			"own-again: \"", "own-nested: <block>",
-		}));
-	}
-
 	[Test, Category("Parser")]
 	public void InputLevel()
 	{
@@ -717,23 +568,13 @@ public class ParserTests : TestRunner
 	}
 
 	// Compiles a script file with its includes, returning the image and the source files its locations index.
-	private static (byte[] Bytes, Assembly Assembly, string[] Files, CompiledUnitGraph Graph) CompileFile(string main, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDir = null)
+	private static (byte[] Bytes, Assembly Assembly, string[] Files) CompileFile(string main, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDir = null)
 	{
-		var result = new CompilerComponent().Compile(new ScriptCompileRequest
-		{
-			ScriptPath = main,
-			CompilationName = "sources_" + Guid.NewGuid().ToString("N"),
-			Output = output,
-			IncludeDirectory = includeDir,
-		});
-		Assert.That(result.Success, Is.True, result.ErrorText);
-		var graph = result.CompiledGraph;
-		var bytes = output == ScriptCompilationOutput.InMemory ? graph.EntryUnit.CodeImage : result.AssemblyBytes;
-		var artifact = output == ScriptCompilationOutput.InMemory ? null : Assembly.Load(bytes);
-		ScriptExecutionState.SourcePath = main;
-		var assembly = artifact == null ? CompiledUnitLoader.Load(graph, isCompiled: output == ScriptCompilationOutput.Executable)
-			: CompiledUnitLoader.LoadCompiled(artifact, isCompiled: output == ScriptCompilationOutput.Executable);
-		return (bytes, assembly, graph.EntryInstance.Source.Files.Select(file => file.Name).ToArray(), graph);
+		var (bytes, error, _) = new CompilerHelper().CompileCodeToByteArray(main, "sources_" + Guid.NewGuid().ToString("N"),
+			output: output, includeDirOverride: includeDir, sourceIsFile: true);
+		Assert.That(bytes, Is.Not.Null, error);
+		var assembly = Assembly.Load(bytes);
+		return (bytes, assembly, assembly.GetType(MainNamespaceName + ".Program").GetCustomAttribute<SourceFilesAttribute>().Files);
 	}
 
 	// Executable output names source files without full paths or source text, and A_LineFile on an included line
@@ -754,22 +595,22 @@ public class ParserTests : TestRunner
 			File.WriteAllText(Path.Combine(root, "other", "Helper.ahk"), "OtherHelper() => A_LineFile\n");
 			var main = Path.Combine(app, "main.ahk");
 			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Include Lib\\InLib.ahk\n#Include ..\\shared\\Helper.ahk\n#Include ..\\other\\Helper.ahk\nx := InLib() Helper() OtherHelper()\nExplicitWhat() => Error(\"x\", -1)\n");
-			var (bytes, compiled, compiledFiles, _) = CompileFile(main, output: ScriptCompilationOutput.Executable, includeDir: app);
+			var (bytes, compiled, compiledFiles) = CompileFile(main, output: ScriptCompilationOutput.Executable, includeDir: app);
 			Assert.That(compiledFiles, Is.EqualTo(["./main.ahk", "./Lib/InLib.ahk", "<External>/Helper.ahk", "<External>/Helper (2).ahk"]).AsCollection);
 
 			// String literals are UTF-16 in the assembly and attribute arguments UTF-8.
 			foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
 				Assert.That(bytes.AsSpan().IndexOf(encoding.GetBytes(root)), Is.EqualTo(-1), encoding.EncodingName);
 
-			var program = CompiledUnitLoader.EntryProgram(compiled);
+			var program = compiled.GetType(MainNamespaceName + ".Program");
 			s.Dispose();
 			s = null;
-			_ = new Script(program);
+			System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(program.TypeHandle);
 			s = Script.TheScript;
 			Assert.That(s.ProgramType, Is.EqualTo(program));
 			Assert.IsEmpty(s.SourceLines);
 			s.SetName(main);
-			var module = s.Units.EntryModuleType;
+			var module = compiled.GetType(MainNamespaceName + ".Program+__Main");
 			object Call(string name) => Keysharp.Internals.Invoke.MethodPropertyHolder.GetOrAdd(module.GetMethods(BindingFlags.Public | BindingFlags.Static)
 				.Single(method => method.GetCustomAttribute<UserDeclaredNameAttribute>()?.Name == name)).CallFunc(null, []);
 
@@ -780,10 +621,9 @@ public class ParserTests : TestRunner
 			Assert.That(error.Stack, Does.Contain("[ExplicitWhat]"));
 			Assert.That(error.What, Is.EqualTo("-1"));
 
-			var (_, _, files, running) = CompileFile(main, includeDir: app);
+			var (_, running, files) = CompileFile(main, includeDir: app);
 			Assert.That(files.Length, Is.EqualTo(4));
-			Assert.That(running.EntryInstance.Source.Files.Select(file => file.Text.Split('\n')).ToArray(),
-				Is.EqualTo(files.Select(file => File.ReadAllText(file).Split('\n')).ToArray()));
+			Assert.That(SourceText.Lines(running), Is.EqualTo(files.Select(file => File.ReadAllText(file).Split('\n')).ToArray()));
 		}
 		finally
 		{
@@ -822,16 +662,14 @@ public class ParserTests : TestRunner
 
 			var artifact = Path.Combine(output, "Showcase.cks");
 			File.WriteAllBytes(artifact, result.AssemblyBytes);
-			var artifactAssembly = Assembly.Load(result.AssemblyBytes);
-			ScriptExecutionState.SourcePath = artifact;
-			var assembly = CompiledUnitLoader.LoadCompiled(artifactAssembly, isCompiled: false);
-			var program = CompiledUnitLoader.EntryProgram(assembly);
+			var assembly = Assembly.Load(result.AssemblyBytes);
+			var program = assembly.GetType(MainNamespaceName + ".Program");
 			s.Dispose();
 			s = null;
-			_ = new Script(program);
+			System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(program.TypeHandle);
 			s = Script.TheScript;
 			s.SetName(artifact);
-			var module = s.Units.EntryModuleType;
+			var module = assembly.GetType(MainNamespaceName + ".Program+__Main");
 			object Call(string name) => Keysharp.Internals.Invoke.MethodPropertyHolder.GetOrAdd(module.GetMethods(BindingFlags.Public | BindingFlags.Static)
 				.Single(method => method.GetCustomAttribute<UserDeclaredNameAttribute>()?.Name == name)).CallFunc(null, []);
 
@@ -863,9 +701,9 @@ public class ParserTests : TestRunner
 			var module = Path.Combine(second, "SearchTarget.ahk");
 			var main = Path.Combine(root, "main.ahk");
 			File.WriteAllText(module, "Value := 1\n");
-			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Import SearchTarget { Value }\nanswer := Value\n");
+			File.WriteAllText(main, "#ErrorStdOut\n#Warn All, StdOut\n#Import SearchTarget { Value }\nanswer := Value\n");
 			Environment.SetEnvironmentVariable("AhkLibPath", first + ";" + second);
-			var (_, _, files, _) = CompileFile(main);
+			var (_, _, files) = CompileFile(main);
 			Assert.That(files, Has.Member(module));
 		}
 		finally
@@ -892,9 +730,9 @@ public class ParserTests : TestRunner
 			var included = Path.Combine(root, "foo.ahk");
 			File.WriteAllText(main, "#Include foo.ahk\nvalue := GetValue()\n");
 			File.WriteAllText(included, "GetValue() => 42\n");
-			var (_, _, files, graph) = CompileFile(main);
+			var (_, assembly, files) = CompileFile(main);
 			Assert.That(files, Is.EqualTo([main, included]).AsCollection);
-			var lines = graph.EntryInstance.Source.Files.Select(file => file.Text.Split('\n')).ToArray();
+			var lines = SourceText.Lines(assembly);
 			Assert.That(lines[0][0], Is.EqualTo("#Include foo.ahk"));
 			Assert.That(lines[1][0], Is.EqualTo("GetValue() => 42"));
 		}
@@ -1107,12 +945,16 @@ public class ParserTests : TestRunner
 			}
 			"""
 		];
+		var helper = new CompilerHelper();
 		var failures = new List<string>();
 
 		foreach (var source in sources)
 		{
 			var name = "lowering_" + Guid.NewGuid().ToString("N");
-			var diagnostics = UnitDiagnostics("#ErrorStdOut\n#Warn All, StdOut\n" + source, name);
+			var compilation = helper.CreateCompilationUnitFromFile("#ErrorStdOut\n#Warn All, StdOut\n" + source, name, sourceIsFile: false);
+			Assert.That(compilation.Errors.HasErrors, Is.False, source);
+			var (diagnostics, error) = helper.DiagnoseFromTree(compilation, name, AppContext.BaseDirectory);
+			Assert.IsNull(error, source);
 			var reported = diagnostics.Where(d => d.Severity >= Microsoft.CodeAnalysis.DiagnosticSeverity.Warning).ToArray();
 
 			if (reported.Length > 0)

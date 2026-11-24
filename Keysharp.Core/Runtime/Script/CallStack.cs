@@ -14,6 +14,9 @@ namespace Keysharp.Runtime
 		private const int StackTailReserve = 20;
 		private const int MaxEntries = 128;
 
+		// A location is `file index << LineBits | line`, which generated code writes as one constant.
+		internal const int LineBits = 20;
+
 		// A script constructs an object by calling its class, which reaches the class's Call through Object.Call.
 		private static readonly MethodInfo objectCall = typeof(KeysharpObject).GetMethod(Keywords.ClassStaticPrefix + "Call", BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
 
@@ -110,7 +113,9 @@ namespace Keysharp.Runtime
 		/// </summary>
 		internal static string Excerpt(string file, long line)
 		{
-			return TheScript?.Units.GetSourceLines(file, line) is { } lines ? Excerpt(lines, (int)line) : null;
+			var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+			var index = System.Array.FindIndex(TheScript?.SourceFiles ?? [], name => name.Equals(file, comparison));
+			return SourceOf(index, line) is { } lines ? Excerpt(lines, (int)line) : null;
 		}
 
 		/// <summary>
@@ -293,29 +298,22 @@ namespace Keysharp.Runtime
 		internal string FunctionName => ScriptFrame(Depth - 1, true) is { } frame ? frame.Scope?.Name ?? Name(frame.Function) : "";
 
 		/// <summary>
-		/// Runs a section of a module other than AHK and __Main as a thread of its own: its auto-execute section, or a
-		/// #Startup section a run-time import runs. What the section sets for its thread ends with it, Exit ends only the
-		/// section, and its settings are a copy of the script's defaults, which only AHK's section and __Main's set.
+		/// Runs the auto-execute section of a module other than AHK and __Main as a thread of its own, which generated code
+		/// calls for each in turn. What the section sets for its thread ends with it, Exit ends only the section, and its
+		/// settings are a copy of the script's defaults, which only AHK's section and __Main's set.
 		/// </summary>
-		/// <param name="launching">Whether the script is starting, which always has a thread to spare. An import made later
-		/// without one raises an error rather than run the section in the importing thread.</param>
-		/// <param name="startup">Whether the section is a #Startup section.</param>
-		public static object RunModuleThread(Type module, Func<object> section, bool launching = true, bool startup = false)
+		public static object RunModuleThread(Type module, Func<object> section)
 		{
 			var script = Script.TheScript;
 			var threads = script.Threads;
-			var importerInsideTry = threads.CurrentThread.insideTry;
 
+			// Launch always has a thread to spare. Without one the section would run in the launching thread.
 			if (!threads.TryPushThreadVariables(0, false, false, true, true, out var tv, ThreadKind.Auto))
-				return launching ? RunModule(module, section, startup) : Errors.ErrorOccurred("Too many threads to start an imported module.");
-
-			// An error a section raises reaches the code importing it, which a try there handles as for any call.
-			if (!launching)
-				tv.insideTry = importerInsideTry;
+				return RunModule(module, section);
 
 			try
 			{
-				return RunModule(module, section, startup);
+				return RunModule(module, section);
 			}
 			catch (Exception ex) when (tv.requestedExitCode != null && !script.hasExited
 				&& Keysharp.Internals.Flow.TryGetException<Keysharp.Builtins.Flow.UserRequestedExitException>(ex, out _))
@@ -328,38 +326,18 @@ namespace Keysharp.Runtime
 			}
 		}
 
-		/// <summary>Registers a module's declarations without inheriting or leaking a thread's hot criterion or a file's defaults.</summary>
-		public static object RunModuleDeclarations(Type module, Func<object> section)
+		/// <summary>
+		/// Runs a module's auto-execute section in a frame of its own and under that module. Generated code calls this for
+		/// the AHK module and __Main, whose sections run in the auto-execute thread itself.
+		/// </summary>
+		public static object RunModule(Type module, Func<object> section)
 		{
-			var thread = TheScript.Threads.CurrentThread;
-			var previousCriterion = thread.hotCriterion;
-			var previousDefaults = thread.fileDefaults;
-			thread.hotCriterion = null;
-			thread.fileDefaults = null;
-			try
-			{
-				return RunModule(module, section);
-			}
-			finally
-			{
-				thread.hotCriterion = previousCriterion;
-				thread.fileDefaults = previousDefaults;
-			}
-		}
-
-		/// <summary>Runs a module section in its own call stack frame and module context.</summary>
-		/// <param name="startup">Whether the section is a #Startup section, whose changes to declaration defaults seed every file's.</param>
-		public static object RunModule(Type module, Func<object> section, bool startup = false)
-		{
-			var thread = TheScript.Threads.CurrentThread;
-			var previousStartup = thread.runsStartup;
 			var stack = Current;
 			var depth = stack.Push(MethodPropertyHolder.GetOrAdd(section.Method));
 			var previous = stack.Module;
 			var previousCompatibility = Script.currentCompatibilityLevel;
 			stack.Module = ModuleData.GetOrCreate(module);
 			Script.currentCompatibilityLevel = stack.Module.CompatibilityLevel;
-			thread.runsStartup = startup;
 
 			try
 			{
@@ -374,7 +352,6 @@ namespace Keysharp.Runtime
 				stack.Pop(depth);
 				stack.Module = previous;
 				Script.currentCompatibilityLevel = previousCompatibility;
-				thread.runsStartup = previousStartup;
 			}
 		}
 
@@ -448,7 +425,7 @@ namespace Keysharp.Runtime
 
 					_ = sb.Append('[').Append(Name(frames[i].Function)).Append(']');
 
-					if (TheScript?.Units.GetSourceLines(at) is { } lines && lines[(int)line - 1].AsSpan().Trim() is { Length: > 0 } text)
+					if (SourceOf(at >>> LineBits, line) is { } lines && lines[line - 1].AsSpan().Trim() is { Length: > 0 } text)
 						_ = sb.Append(' ').Append(text);
 				}
 
@@ -483,10 +460,15 @@ namespace Keysharp.Runtime
 			return null;
 		}
 
-		// The file named by a bound source site.
-		private static string FileOf(int location) => TheScript?.Units.Resolve(location).File ?? "";
+		// The file a location names, from the script's SourceFilesAttribute.
+		private static string FileOf(int location) =>
+			location != 0 && TheScript?.SourceFiles is { } files && (uint)(location >>> LineBits) < (uint)files.Length ? files[location >>> LineBits] : "";
 
-		private static long LineOf(int location) => TheScript?.Units.Resolve(location).Line ?? 0;
+		private static long LineOf(int location) => location & ((1 << LineBits) - 1);
+
+		// The lines of a file, when the script carries its source and the line is among them.
+		private static string[] SourceOf(int index, long line) =>
+			TheScript?.SourceLines is { } files && (uint)index < (uint)files.Length && (ulong)(line - 1) < (ulong)files[index].Length ? files[index] : null;
 
 		// The __New or __Init an error runs as it is constructed: a builtin's, or a script subclass's own.
 		private static bool IsConstruction(MethodPropertyHolder function, Type errorType) =>

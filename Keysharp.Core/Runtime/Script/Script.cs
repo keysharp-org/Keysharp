@@ -151,6 +151,7 @@ namespace Keysharp.Runtime
 		}
 		internal MessageFilter msgFilter;
 		internal volatile bool hasExited = false;
+		public bool ForceKeybdHook;
 		public string[] ScriptArgs = [];
 		public string[] KeysharpArgs = ScriptExecutionState.KeysharpArgs;
 		internal string[] LaunchArgs = ScriptExecutionState.LaunchArgs;
@@ -184,6 +185,7 @@ namespace Keysharp.Runtime
 		internal const int maxThreadsLimit = 0xFF;
 		internal const int SLEEP_INTERVAL = 10;
 		internal const int SLEEP_INTERVAL_HALF = SLEEP_INTERVAL / 2;
+		internal static readonly Semver.SemVersion DefaultCompatibilityVersion = new(2, 0, 0);
 		[ThreadStatic]
 		internal static int currentCompatibilityLevel;
 		internal CallbackRegistry ClipFunctions = new(threadName: "OnClipboardChange", captureQueuedCallbacks: true);
@@ -272,7 +274,7 @@ namespace Keysharp.Runtime
 		{
 			try
 			{
-				using var stream = Units.OpenApplicationResource(resourceName);
+				using var stream = ProgramType?.Assembly.GetManifestResourceStream(resourceName);
 
 				if (stream != null)
 				{
@@ -391,7 +393,7 @@ namespace Keysharp.Runtime
 		public static Keysharp.Runtime.Script TheScript { get; internal set; }
 
 		public Type ProgramType;
-		public ScriptUnits Units { get; }
+		public string ProgramNamespace = Keywords.MainNamespaceName;
 		internal HotstringManager HotstringManager => hotstringManager ?? (hotstringManager = new (this));
 		public Threads Threads => threads.Value;
 		public Variables Vars { get; private set; }
@@ -571,6 +573,13 @@ namespace Keysharp.Runtime
 #endif
 			SetInitialFloatFormat();//This must be done intially and not just when A_FormatFloat is referenced for the first time.
 
+#if WINDOWS
+			// Temporary patch to override the GdiPlus initialization settings used by WinForms
+			// (or more specifically System.Drawing). If StartupParameters is not 4 then external
+			// codecs such as webp cannot be used.
+			EnsureGdiPlus();
+#endif
+
 #if LINUX
 			// Initialize Xlib threading before GTK creates its own GUI connections.
 			_ = Keysharp.Internals.Window.Linux.X11.Xlib.XInitThreads();
@@ -588,38 +597,27 @@ namespace Keysharp.Runtime
 
 #if WINDOWS
 		static nint _gdiToken;
-		private static readonly Lock gdiStartupLock = new();
 		public static void EnsureGdiPlus()
 		{
-			lock (gdiStartupLock)
+			if (_gdiToken != 0) return;
+			var si = new WindowsAPI.GdiplusStartupInputEx
 			{
-				if (_gdiToken != 0) return;
-				var si = new WindowsAPI.GdiplusStartupInputEx
-				{
-					GdiplusVersion = 2,
-					SuppressBackgroundThread = false,
-					SuppressExternalCodecs = false,
-					StartupParameters = 4
-				};
-				int status = WindowsAPI.GdiplusStartup(out var token, ref si, IntPtr.Zero);
-				if (status != 0) throw new ExternalException($"GdiplusStartup failed: {status}");
-				_gdiToken = token;
-			}
+				GdiplusVersion = 2,
+				SuppressBackgroundThread = false,
+				SuppressExternalCodecs = false,
+				StartupParameters = 4
+			};
+			int s = WindowsAPI.GdiplusStartup(out _gdiToken, ref si, IntPtr.Zero);
+			if (s != 0) throw new ExternalException($"GdiplusStartup failed: {s}");
 		}
 #endif
 
 		public Script(Type program = null, string hookMutexName = null)
 		{
-#if WINDOWS
-			// Set external-codec support before script/UI construction can start System.Drawing.
-			EnsureGdiPlus();
-#endif
 			// A present manifest is part of the program assembly's load contract. Read and validate it before
 			// constructing or publishing this Script so a bad artifact leaves the current process-wide engine intact.
 			var programType = program ?? GetCallingType();
-			Units = CompiledUnitLoader.ForScript(programType);
-			var manifest = Keysharp.Internals.Scripting.AppManifest.FromBinary(Units.Application.Manifest, Units.OpenApplicationResource,
-				$"The #App manifest of {Units.ApplicationName}");
+			var manifest = Keysharp.Internals.Scripting.AppManifest.FromAssembly(programType?.Assembly);
 			KeyState = new(this);
 			SenderProvider = new(this, "sender provider");
 
@@ -656,7 +654,8 @@ namespace Keysharp.Runtime
 			ManagedMainThreadID = Environment.CurrentManagedThreadId;
 
 			ProgramType = programType;
-			// The application startup handoff rides inside the compiled graph, so it is available here — before the
+			ProgramNamespace = ProgramType.Namespace;
+			// The application startup handoff rides inside the script assembly itself, so it is available here — before the
 			// hook thread, tray chrome, main window or any dialog exists — in every execution mode (interpreted,
 			// .cks, exe). Null for a non-script Script (compile context, tests, embedding hosts).
 			Manifest = manifest;
@@ -772,14 +771,11 @@ namespace Keysharp.Runtime
 		/// <summary>
 		/// Backs the <c>#Package</c> directive: a generated, argument-less call at the position of the script's first
 		/// <c>#Package</c> line. The packages were resolved when the script was COMPILED and the exact resolution is
-		/// one of the application's resources, so this only has to find that manifest and load what it names, whether the
-		/// script was run from source or precompiled.
+		/// embedded in the script's own assembly, so this only has to find that manifest and load what it names —
+		/// hence <see cref="ProgramType"/>, which is the generated <c>Program</c> type and therefore identifies the
+		/// assembly the manifest lives in, whether the script was run from source or precompiled.
 		/// </summary>
-		public void LoadPackages()
-		{
-			if (NuGetPackageLoader.Load(Units.OpenApplicationResource(PackageManifest.ResourceName), Units.ArtifactOwner) is { } error)
-				_ = Errors.ErrorOccurred(error, null, ErrorMode.ExitApp);
-		}
+		public void LoadPackages() => NuGetPackageLoader.Load(ProgramType?.Assembly);
 
 		/// <summary>Registers one key-state provider; disposing the returned handle restores native queries.</summary>
 		public IDisposable RegisterKeyStateProvider(IKeyStateProvider Provider) => KeyState.Register(Provider);
@@ -891,15 +887,8 @@ namespace Keysharp.Runtime
 		/// <returns>An empty value once every capability is granted.</returns>
 		public static object RequireCapabilities(params object[] capabilities)
 		{
-			_ = RequireCapabilities(ErrorMode.ExitApp, capabilities);
-			return DefaultObject;
-		}
-
-		/// <param name="mode">How a denial is raised: launch exits, while a run-time import raises it to the code importing.</param>
-		internal static bool RequireCapabilities(ErrorMode mode, object[] capabilities)
-		{
 			if (CapabilityRequests.ParseRequested(capabilities) is not { } requested)
-				return false;
+				return DefaultObject;
 
 			var result = CapabilityRequests.RequestBatched(requested);
 
@@ -910,11 +899,12 @@ namespace Keysharp.Runtime
 					denied.Add(CapabilityRequests.NameOf(cap));
 
 			if (denied.Count == 0)
-				return true;
+				return DefaultObject;
 
 			var reason = result.Message.IsNullOrEmpty() ? string.Empty : $" {result.Message}";
-			_ = Errors.ErrorOccurred($"Required capabilities not granted: {string.Join(", ", denied)}.{reason}", DefaultObject, mode);
-			return false;
+			_ = Errors.ErrorOccurred($"Required capabilities not granted: {string.Join(", ", denied)}.{reason}",
+				null, ErrorMode.ExitApp);
+			return DefaultObject;
 		}
 
 		/// <summary>
@@ -976,33 +966,16 @@ namespace Keysharp.Runtime
 
 		public ModuleData ModuleData => CallStack.Current.ModuleOrDefault(this);
 
+		private string[] sourceFiles;
+		private string[][] sourceLines;
+
 		/// <summary>The files a call stack location's file index names, the main script first.</summary>
-		internal string[] SourceFiles => Units.SourceFiles;
+		internal string[] SourceFiles => sourceFiles ??= ProgramType?.GetCustomAttribute<SourceFilesAttribute>()?.Files ?? [];
 
 		/// <summary>The lines of each of those files, when the script was compiled to run from its source.</summary>
-		internal string[][] SourceLines => Units.SourceLines;
+		internal string[][] SourceLines => sourceLines ??= SourceText.Lines(ProgramType?.Assembly);
 
 		public Type CurrentModuleType => ModuleData?.ModuleType;
-
-		private readonly ConcurrentDictionary<Type, DeclarationDefaults> declarationDefaults = new();
-		private readonly DeclarationDefaults unownedDeclarationDefaults = new();
-		// What #Startup changed in each module, apart from what directives and later run-time changes set.
-		private readonly ConcurrentDictionary<Type, DeclarationDefaults> startupDefaults = new();
-
-		/// <summary>
-		/// The declaration defaults of the file whose declarations this thread registers in another file's module, or
-		/// else of the module running on it, or of no module for hosts without a module context.
-		/// </summary>
-		internal DeclarationDefaults DeclarationDefaults => Threads.CurrentThread.fileDefaults ?? (CurrentModuleType is { } module
-			? declarationDefaults.GetOrAdd(module, static _ => new()) : unownedDeclarationDefaults);
-
-		/// <summary>Where a change to the current module's defaults is also made while #Startup runs, or else null.</summary>
-		internal DeclarationDefaults StartupDefaults => Threads.CurrentThread.runsStartup && CurrentModuleType is { } module
-			? startupDefaults.GetOrAdd(module, static _ => new()) : null;
-
-		/// <summary>What another file's declarations in the current module start from.</summary>
-		internal DeclarationDefaults CreateFileDefaults() => CurrentModuleType is { } module && startupDefaults.TryGetValue(module, out var changed)
-			? changed.Clone() : new();
 
 		internal static bool ReturnsUnsetByDefault(Semver.SemVersion version) =>
 			version?.Major > 2 || (version?.Major == 2 && version.Minor >= 1);
@@ -1879,7 +1852,7 @@ namespace Keysharp.Runtime
 		internal Type GetNativeType(Any obj)
 		{
 			for (; obj != null; obj = obj._base)
-				if (!Keywords.IsProgramNamespace(obj.type.Namespace))
+				if (!string.Equals(obj.type.Namespace, ProgramNamespace, StringComparison.OrdinalIgnoreCase))
 					return NativeKind(obj.type);
 
 			return typeof(Any);

@@ -77,30 +77,9 @@ namespace Keysharp.Language
 
 		public const string MainNamespaceName = "Keysharp.CompiledMain";
 		public const string MainClassName = "Program";
-
-		/// <summary>
-		/// Whether types of <paramref name="ns"/> are compiled script code: each unit's code is in a namespace of its own
-		/// (see UnitNames), and a program written in C# outside Keysharp uses its program type's, usually
-		/// <see cref="MainNamespaceName"/>.
-		/// </summary>
-		public static bool IsProgramNamespace(string ns)
-		{
-			if (ns == null) return false;
-			if (ns.Length != Keysharp.Internals.Scripting.UnitNames.Width)
-				return ns == MainNamespaceName || ns == Keysharp.Runtime.Script.TheScript?.ProgramType?.Namespace;
-			if (ns[0] is not ('N' or 'K')) return false;
-			foreach (var c in ns.AsSpan(1))
-				if (c is < '0' or > '9') return false;
-			return true;
-		}
 		public const string MainModuleName = "__Main";
 		public const string UserDeclaredClassesContainerName = "UserDeclaredClasses";
 		public const string AutoExecSectionName = "AutoExecSection";
-		// The other generated phase methods of a module class, and a unit's operator manifest field, which the runtime's
-		// schedule calls and reads by name.
-		public const string StartupSectionName = "StartupSection";
-		public const string DeclarationsSectionName = "RegisterDeclarations";
-		public const string OperatorManifestFieldName = "CompiledOperators";
 
 		public const string MainScriptVariableName = "MainScript";
 
@@ -119,7 +98,7 @@ namespace Keysharp.Language
 		/// — it varies per module (including `__Main`), so it is tested directly at the use site.</para>
 		/// </summary>
 		internal static readonly FrozenSet<string> InlineReservedModuleNames = FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-				AutoExecSectionName, DeclarationsSectionName);
+				AutoExecSectionName);
 
 		/// <summary>
 		/// The same idea for a CLASS-scoped block: names the lowerer generates into every user class. Kept apart from

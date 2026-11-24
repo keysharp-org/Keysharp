@@ -1,10 +1,9 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 
 #Requires AutoHotkey v2.1-alpha
-#import Compat21 { NoReturn21, EmptyReturn21, ReturnNoReturn21, ReturnMaybeNoReturn21, PropertyNoReturn21, PropertyMaybeNoReturn21, NestedDefault20, NestedDefault21, NestedRestore21, RuntimeKeepsStart21, RootBase21 }
+#import Compat21 { NoReturn21, EmptyReturn21, ReturnNoReturn21, ReturnMaybeNoReturn21, PropertyNoReturn21, PropertyMaybeNoReturn21, NestedDefault20, NestedDefault21, NestedRestore21, RuntimeDefault20, RootBase21 }
 #import Compat20 { NoReturn20, OverrideAfterModuleCall, RootBase20 }
 #import InheritMain { NoReturnInherited }
 #import ClassMode { ClassNoReturn }
@@ -68,10 +67,6 @@ LoadErrors(code)
 }
 RequirementError(requirement) => LoadErrors("#Requires " requirement "`nx := 1")
 
-; An empty text is "" to the compiler, whose caller here is in v2.1 mode.
-AssertEq(LoadErrors("::ksempty::`n(`n)"), "", A_LineNumber)
-AssertEq(LoadErrors("x := `"`n(`n)`""), "", A_LineNumber)
-
 bitness := A_PtrSize = 8 ? "64-bit" : "32-bit", otherBitness := A_PtrSize = 8 ? "32-bit" : "64-bit"
 for requirement in ["AutoHotkey", "AutoHotkey v2.0", "AutoHotkey v2.0 `; a comment", "AutoHotkey v2.1-alpha " bitness, "AutoHotkey >=2.0 <2.2", "Keysharp >=0.0.0.1"]
 	AssertEq(RequirementError(requirement), "", A_LineNumber)
@@ -125,11 +120,11 @@ Assert(IsSet(x) && x == "", A_LineNumber)
 
 threw := false
 try
-	x := RuntimeKeepsStart21()
+	x := RuntimeDefault20()
 catch UnsetError
 	threw := true
 
-Assert(threw, A_LineNumber)   ; a directive in a function does not change that function's own mode
+Assert(!threw && IsSet(x) && x == "", A_LineNumber)
 
 threw := false
 try
@@ -398,8 +393,8 @@ AssertEq(A_HotIf, "", A_LineNumber)
 
 ; A version directive sets the mode of the definitions after it in its own file, and only a module's first one sets the
 ; module's. An included file starts in the mode of the file including it and its directives end with it, which
-; Lib/compat_mode_include.ahk and the file it includes twice check. As in AutoHotkey, one in a function, class or block
-; is no different, except that a function's end puts back the mode the function began in. [v2.1-alpha.34+]
+; Lib/compat_mode_include.ahk and the file it includes twice check. A directive in a class body sets the mode of that
+; class alone. [v2.1-alpha.34+]
 DefinedMode(NoReturn) {
 	try {
 		returned := NoReturn()
@@ -413,7 +408,7 @@ AssertEq(DefinedMode(IncludedModule.NestedSecondBeforeNoReturn), "v2.0", A_LineN
 AssertEq(DefinedMode(IncludedModule.NestedSecondAfterNoReturn), "v2.1", A_LineNumber)
 AssertEq(DefinedMode(IncludedModule.AfterNestedNoReturn), "v2.0", A_LineNumber)
 AssertEq(DefinedMode(LaterDirectiveNoReturn), "v2.0", A_LineNumber)
-AssertEq(DefinedMode(AfterClassScoped20), "v2.0", A_LineNumber)
+AssertEq(DefinedMode(AfterClassScoped20), "v2.1", A_LineNumber)
 AssertEq(DefinedMode(HotkeyNoReturn21.Bind("F23")), "v2.1", A_LineNumber)
 AssertEq(DefinedMode(HotkeyNoReturn20.Bind("F24")), "v2.0", A_LineNumber)
 AssertEq(DefinedMode(HotstringNoReturn20.Bind("::ksmodecheck")), "v2.0", A_LineNumber)
@@ -447,7 +442,6 @@ class ClassScoped20 {
 }
 AfterClassScoped20() {
 }
-#Requires AutoHotkey v2.1-alpha
 F23::
 HotkeyNoReturn21(ThisHotkey) {
 }
@@ -499,7 +493,7 @@ NestedDefault20() {
 	}
 	return Inner()
 }
-RuntimeKeepsStart21() {
+RuntimeDefault20() {
 	#Requires AutoHotkey v2.0
 	missing := []
 	missing.Length := 1
@@ -538,8 +532,8 @@ NoReturn20() {
 RootBase20() {
 	return Type(Any.Prototype.Base)
 }
-#Requires AutoHotkey v2.1-alpha
 OverrideAfterModuleCall() {
+	#Requires AutoHotkey v2.1-alpha
 	NoReturn21()
 	x := (Map().Delete("absent")?)
 	return !IsSet(x)

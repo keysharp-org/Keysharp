@@ -1,6 +1,5 @@
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 #Warn LocalSameAsGlobal, Off
 #NoTrayIcon
 

@@ -275,7 +275,7 @@ namespace Keysharp.Internals.Input.Keyboard
 
 				if (HK_TYPE_CAN_BECOME_KEYBD_HOOK(type))
 					if ((modifiersLR != 0 || hookAction != 0 || keyUp || modifierVK != 0 || modifierSC != 0) // mSC is handled higher above.
-							|| (script.DeclarationDefaults.UseHook || allowExtraModifiers // mNoSuppress&NO_SUPPRESS_PREFIX has already been handled elsewhere. Other bits in mNoSuppress must be checked later because they can change by any variants added after *this* one.
+							|| (script.ForceKeybdHook || allowExtraModifiers // mNoSuppress&NO_SUPPRESS_PREFIX has already been handled elsewhere. Other bits in mNoSuppress must be checked later because they can change by any variants added after *this* one.
 								|| (vk != 0 && !vkWasSpecifiedByNumber && KeyCodes.MapVkToSc(vk, true) != 0))) // Its mVK corresponds to two scan codes (such as "ENTER").
 						keybdHookMandatory = true;
 
@@ -805,7 +805,7 @@ namespace Keysharp.Internals.Input.Keyboard
 					else if (hk.AddVariant(_callback, _noSuppress, declarationSuspendExempt) == null)
 						return null;// ScriptError(ERR_OUTOFMEM, buf);
 
-					if (hookIsMandatory || script.DeclarationDefaults.UseHook)
+					if (hookIsMandatory || script.ForceKeybdHook)
 					{
 						// Require the hook for all variants of this hotkey if any variant requires it.
 						// This seems more intuitive than the old behavior, which required $ or #UseHook
@@ -861,23 +861,23 @@ namespace Keysharp.Internals.Input.Keyboard
 		{
 			if (string.IsNullOrEmpty(aBuf)) return 0;
 
-			if (aBuf.Equals("AltTab", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB;
+			if (string.Compare(aBuf, "AltTab", true) == 0) return HOTKEY_ID_ALT_TAB;
 
-			if (aBuf.Equals("ShiftAltTab", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_SHIFT;
+			if (string.Compare(aBuf, "ShiftAltTab", true) == 0) return HOTKEY_ID_ALT_TAB_SHIFT;
 
-			if (aBuf.Equals("AltTabMenu", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_MENU;
+			if (string.Compare(aBuf, "AltTabMenu", true) == 0) return HOTKEY_ID_ALT_TAB_MENU;
 
-			if (aBuf.Equals("AltTabAndMenu", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_AND_MENU;
+			if (string.Compare(aBuf, "AltTabAndMenu", true) == 0) return HOTKEY_ID_ALT_TAB_AND_MENU;
 
-			if (aBuf.Equals("AltTabMenuDismiss", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ALT_TAB_MENU_DISMISS;
+			if (string.Compare(aBuf, "AltTabMenuDismiss", true) == 0) return HOTKEY_ID_ALT_TAB_MENU_DISMISS;
 
 			if (aAllowOnOff)
 			{
-				if (aBuf.Equals("On", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_ON;
+				if (string.Compare(aBuf, "On", true) == 0) return HOTKEY_ID_ON;
 
-				if (aBuf.Equals("Off", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_OFF;
+				if (string.Compare(aBuf, "Off", true) == 0) return HOTKEY_ID_OFF;
 
-				if (aBuf.Equals("Toggle", StringComparison.OrdinalIgnoreCase)) return HOTKEY_ID_TOGGLE;
+				if (string.Compare(aBuf, "Toggle", true) == 0) return HOTKEY_ID_TOGGLE;
 			}
 
 			return 0;
@@ -1220,7 +1220,7 @@ namespace Keysharp.Internals.Input.Keyboard
 								// It seems undesirable for #UseHook to be applied to a hotkey just because its options
 								// were updated with the Hotkey command; therefore, #UseHook is only applied for newly
 								// created variants such as this one.  For others, the $ prefix can be applied.
-								if (script.DeclarationDefaults.UseHook)
+								if (script.ForceKeybdHook)
 									hook_is_mandatory = true;
 							}
 						}
@@ -2214,16 +2214,15 @@ namespace Keysharp.Internals.Input.Keyboard
 		/// <returns></returns>
 		internal HotkeyVariant AddVariant(object _callback, uint _noSuppress, bool declarationSuspendExempt = false)
 		{
-			var defaults = owner.DeclarationDefaults;
 			var vp = new HotkeyVariant
 			{
 				// The following members are left at 0/NULL by the above:
 				// mNextVariant
 				// mExistingThreads
 				// mPriority (default priority is always 0)
-				maxThreads = defaults.MaxThreadsPerHotkey,    // From the creating module, whose directives change these while declarations load.
-				maxThreadsBuffer = defaults.MaxThreadsBuffer,
-				inputLevel = defaults.InputLevel,
+				maxThreads = owner.AccessorData.maxThreadsPerHotkey,    // The values of these can vary during load-time.
+				maxThreadsBuffer = owner.AccessorData.maxThreadsBuffer,
+				inputLevel = owner.AccessorData.inputLevel,
 				hotCriterion = owner.Threads.CurrentThread.hotCriterion, // If this hotkey is an alt-tab one (mHookAction), this is stored but ignored until/unless the Hotkey command converts it into a non-alt-tab hotkey.
 				suspendExempt = declarationSuspendExempt,
 				noSuppress = _noSuppress,

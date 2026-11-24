@@ -1,7 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 
 #import Ks { Collect }
 #import "Fast" { * }

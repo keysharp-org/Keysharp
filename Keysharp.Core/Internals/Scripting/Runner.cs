@@ -1,5 +1,4 @@
 using Keysharp.Builtins;
-using Keysharp.Components.Scripting;
 #if !WINDOWS
 using MessageBoxIcon = Eto.Forms.MessageBoxType;
 #endif
@@ -36,6 +35,7 @@ namespace Keysharp.Internals.Scripting
 		internal string ScriptName = "";
 		internal string NameNoExt = "";
 		internal string ScriptDir = "";
+		internal string OutPath = "";
 		internal string DestPath = "";
 		internal string[] ScriptArgs = [];
 		internal string[] KeysharpArgs = [];
@@ -48,8 +48,10 @@ namespace Keysharp.Internals.Scripting
 		internal bool Validate;
 		internal bool SyntaxOnly;
 		internal bool Transpile;
-		internal bool ReportUnitReuse = Conversions.ParseBoolish(Environment.GetEnvironmentVariable(Runner.UnitReuseReportVariable)?.Trim()) ?? false;
+		internal bool MinimalExe;
 
+		internal string AssemblyType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
+		internal string AssemblyMethod = "Main";
 		internal string[] DaemonArgs = [];
 		// Everything after --kpm, passed to the package manager verbatim: they are its commands, not ours.
 		internal string[] PackageArgs = [];
@@ -64,8 +66,7 @@ namespace Keysharp.Internals.Scripting
 		internal static CliCommand Error(string text) => new() { Kind = CliCommandKind.Error, ErrorText = text };
 		internal static CliCommand Simple(CliCommandKind kind, Assembly asm, string exeDir) => new() { Kind = kind, EntryAssembly = asm, ExeDir = exeDir };
 
-		internal Keysharp.Components.Scripting.ScriptCompileRequest CreateCompileRequest(
-			Keysharp.Components.Scripting.ScriptCompilationOutput output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory) => new()
+		internal Keysharp.Components.Scripting.ScriptCompileRequest CreateCompileRequest() => new()
 		{
 			SourceText = FromStdin ? ScriptName : null,
 			ScriptPath = FromStdin ? null : ScriptName,
@@ -77,9 +78,9 @@ namespace Keysharp.Internals.Scripting
 			ExcludedComponents = ExcludeComponents,
 			CodePage = CodePage,
 			IncludeFile = IncludeFile,
-			Output = output,
+			Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
+			EmitGeneratedCode = Transpile,
 			AllowPackageRestore = !Validate,
-			ReportUnitReuse = ReportUnitReuse,
 		};
 	}
 
@@ -91,20 +92,24 @@ namespace Keysharp.Internals.Scripting
 	/// </summary>
 	internal class Runner
 	{
-		internal const string UnitReuseReportVariable = "KEYSHARP_UNIT_REUSE_REPORT";
-		internal const string UnitReuseReportPrefix = "Keysharp unit reuse: ";
+		internal const string RunScriptAssemblyEnvironmentVariable = "KEYSHARP_RUNSCRIPT_ASSEMBLY";
 		private const int RetryCompilation = int.MinValue;
 		internal static CliCommand Parse(string[] args)
 		{
 			var asm = Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
-			// An assembly loaded from memory has no location.
-			var exePath = asm.Location is { Length: > 0 } location ? Path.GetFullPath(location) : Environment.ProcessPath;
+			var exePath = Path.GetFullPath(asm.Location);
+
+			if (exePath.IsNullOrEmpty())
+				exePath = Environment.ProcessPath;
 
 			var exeName = Path.GetFileNameWithoutExtension(exePath);
 			var exeDir = Path.GetFullPath(Path.GetDirectoryName(exePath));
 			var transpile = false;
 			var compileExe = false;
+			var compileMinimalExe = false;
 			var loadAsm = false;
+			var asmType = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
+			var asmMethod = "Main";
 			var scriptName = string.Empty;
 			var scriptArgs = System.Array.Empty<string>();
 			var keysharpArgs = System.Array.Empty<string>();
@@ -128,6 +133,18 @@ namespace Keysharp.Internals.Scripting
 				}
 
 				var opt = option.ToLowerInvariant();
+
+				if (opt.StartsWith("asm:", StringComparison.OrdinalIgnoreCase)
+						|| opt.StartsWith("assembly:", StringComparison.OrdinalIgnoreCase))
+				{
+					loadAsm = true;
+					var entryPoint = option.Substring(option.IndexOf(':') + 1);
+
+					if (!TryParseAsmEntryPoint(entryPoint, out asmType, out asmMethod, out var entryError))
+						return CliCommand.Error(entryError);
+
+					continue;
+				}
 
 				// --define:NAME[,NAME...] predefines conditional-compilation symbols, like C#'s -define. Repeatable.
 				// This is also the only way to configure an IMPORTED module's compilation: a module is compiled once
@@ -236,13 +253,37 @@ namespace Keysharp.Internals.Scripting
 						_ = excludeComponents.Add(excludedComponentName);
 						break;
 
-					// The kind is part of the switch, so a word after --compile is always a script path.
 					case "compile":
-						compileAsm = true;
-						break;
+						if (i + 1 >= args.Length)
+						{
+							compileAsm = true;
+							break;
+						}
 
-					case "compile:exe":
-						compileExe = true;
+						switch (args[i + 1].ToLowerInvariant())
+						{
+							case "exe":
+								i++;
+								compileExe = true;
+								break;
+
+							case "exe-min":
+								i++;
+								compileMinimalExe = true;
+								compileExe = true;
+								break;
+
+							case "asm":
+							case "dll":
+								i++;
+								compileAsm = true;
+								break;
+
+							default:
+								compileAsm = true;
+								break;
+						}
+
 						break;
 
 					case "dest":
@@ -317,10 +358,9 @@ namespace Keysharp.Internals.Scripting
 
 			if (string.IsNullOrEmpty(scriptName) && !loadAsm)
 			{
-				var candidates = new List<string>(9);
+				var candidates = new List<string>(6);
 
-				// A single-file executable runs from where it extracted itself, so its own folder is searched as well.
-				foreach (var dir in new[] { Environment.CurrentDirectory, Path.GetDirectoryName(Environment.ProcessPath) ?? exeDir, exeDir })
+				foreach (var dir in new[] { Environment.CurrentDirectory, exeDir })
 					foreach (var ext in new[] { ".ahk", ".ks", ".cks" })
 						candidates.Add(Path.Combine(dir, exeName + ext));
 
@@ -347,9 +387,6 @@ namespace Keysharp.Internals.Scripting
 			if (loadAsm && string.IsNullOrEmpty(scriptName))
 				return CliCommand.Error("No assembly was specified.");
 
-			if (loadAsm && transpile)
-				return CliCommand.Error("--transpile transpiles source to a C# project, so it cannot be given a compiled script.");
-
 			if (loadAsm)
 				return new CliCommand
 				{
@@ -359,6 +396,8 @@ namespace Keysharp.Internals.Scripting
 					ScriptName = scriptName,
 					ScriptArgs = scriptArgs,
 					KeysharpArgs = keysharpArgs,
+					AssemblyType = asmType,
+					AssemblyMethod = asmMethod,
 				};
 
 			if (scriptName == "*")
@@ -377,38 +416,13 @@ namespace Keysharp.Internals.Scripting
 				return CliCommand.Error($"No script was specified, no text was read from stdin, and no default script named {exeName}.ahk, {exeName}.ks or {exeName}.cks was found in the current folder or next to the executable.");
 
 			if (!fromstdin && !scriptName.IsNamedPipe() && !File.Exists(scriptName))
-				return CliCommand.Error($"Could not find the script file {scriptName}."
-					+ (compileAsm && Path.GetFileName(scriptName).ToLowerInvariant() is ("exe" or "exe-min" or "asm" or "dll") and var word
-						? $" --compile {word} is now --compile{(word is "exe" or "exe-min" ? ":exe" : "")}." : ""));
+				return CliCommand.Error($"Could not find the script file {scriptName}.");
 
-			if (!compileAsm && !compileExe && !transpile && compileDestPath.Length != 0)
-				return CliCommand.Error("--dest is only valid with --compile, --compile:exe or --transpile.");
-
-			if (compileDestPath.Length != 0 && compileDestPath != "*")
-			{
-				try { _ = Path.GetFullPath(compileDestPath); }
-				catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
-				{
-					return CliCommand.Error($"--dest '{compileDestPath}' is not a valid path: {ex.Message}");
-				}
-			}
-
-			if (compileAsm && compileExe)
-				return CliCommand.Error("--compile and --compile:exe cannot be combined.");
+			if (!compileAsm && !compileExe && compileDestPath.Length != 0)
+				return CliCommand.Error("--dest is only valid with --compile.");
 
 			if (syntaxOnly && (compileAsm || compileExe || transpile || validate))
 				return CliCommand.Error("--validate-syntax cannot be combined with --compile, --transpile, or --validate.");
-
-			if (transpile && (compileAsm || compileExe || validate))
-				return CliCommand.Error("--transpile transpiles a script to a C# project, so it cannot be combined with --compile or --validate.");
-
-			if ((transpile || compileExe) && compileDestPath == "*")
-				return CliCommand.Error("--dest * is only valid with --compile.");
-
-			if (compileExe && scriptArgs.Length != 0)
-				return CliCommand.Error(TryGetSwitch(scriptArgs[0], out _) && !File.Exists(scriptArgs[0])
-					? $"{scriptArgs[0]} follows the script. Switches go before the script."
-					: "--compile:exe builds one executable, so it takes a single script.");
 
 			if (includeComponents.Overlaps(excludeComponents))
 				return CliCommand.Error("A scripting component cannot be both included and excluded.");
@@ -422,7 +436,7 @@ namespace Keysharp.Internals.Scripting
 			if (compileAsm && !fromstdin)
 				scripts = [.. scripts, .. scriptArgs.TakeWhile(a => !TryGetSwitch(a, out _) && !TryGetAhkSlashSwitch(a, out _))];
 
-			var (nameNoExt, scriptDir) = GetScriptOutputPaths(scriptName, fromstdin);
+			var (nameNoExt, scriptDir, outPath) = GetScriptOutputPaths(scriptName, fromstdin);
 
 			// Only the kinds that COMPILE carry the symbols; RunAssembly above deliberately does not, since a
 			// precompiled assembly had its conditionals resolved when it was built.
@@ -435,6 +449,7 @@ namespace Keysharp.Internals.Scripting
 				ScriptName = scriptName,
 				NameNoExt = nameNoExt,
 				ScriptDir = scriptDir,
+				OutPath = outPath,
 				DestPath = compileDestPath,
 				ScriptArgs = scriptArgs,
 				KeysharpArgs = keysharpArgs,
@@ -447,6 +462,7 @@ namespace Keysharp.Internals.Scripting
 				Validate = validate,
 				SyntaxOnly = syntaxOnly,
 				Transpile = transpile,
+				MinimalExe = compileMinimalExe,
 			};
 		}
 
@@ -465,14 +481,18 @@ namespace Keysharp.Internals.Scripting
 		}
 
 		/// <summary>
-		/// Reports a failure to compile or load <paramref name="command"/>'s script, in this process or the daemon, through a
-		/// Script carrying the command's switches and the script's identity. The error dialog's Reload compiles the fixed
-		/// script again through <see cref="Execute"/>.
+		/// Reports a failure to compile or load <paramref name="command"/>'s script which happened elsewhere, such as in the
+		/// compile daemon, as a compile here would: through a Script carrying the command's switches and the script's
+		/// identity, and with the error dialog's Reload compiling the fixed script again.
 		/// </summary>
-		private static int ReportCompileFailure(CliCommand command, string error, bool errorStdOut)
+		internal static int ReportCompileFailure(CliCommand command, string error, bool errorStdOut)
 		{
+			int result;
+
 			using (NewCompileScript(command))
-				return Message(error, true, errorStdOut);
+				result = Message(error, true, errorStdOut);
+
+			return result == RetryCompilation ? Execute(command) : result;
 		}
 
 		// The Script a compile of the command's script runs under. Error reporting reads --errorstdout from its arguments;
@@ -496,6 +516,9 @@ namespace Keysharp.Internals.Scripting
 
 		private static int ExecuteOnce(CliCommand command)
 		{
+			MethodInfo runtimeEntryPoint = null;
+			object[] runtimeEntryArgs = null;
+
 			try
 			{
 				switch (command.Kind)
@@ -522,11 +545,9 @@ namespace Keysharp.Internals.Scripting
 						if (command.ScriptName != "*")
 							ScriptingComponentRegistry.AddSearchRoot(Path.GetDirectoryName(Path.GetFullPath(command.ScriptName)));
 
-						var entry = LoadCompiledScript(command);
-#if DEBUG
-						Diagnostics.Debug.WriteLine("Running compiled code.");
-#endif
-						return CompiledUnitLoader.Execute(entry, command.ScriptArgs);
+						runtimeEntryPoint = LoadAssemblyEntryPoint(command);
+						runtimeEntryArgs = [command.ScriptArgs];
+						goto InvokeRuntimeEntryPoint;
 
 					case CliCommandKind.RunSource:
 					case CliCommandKind.CompileAsm:
@@ -535,111 +556,97 @@ namespace Keysharp.Internals.Scripting
 					default:
 						return Message("This option is only available from the Keysharp launcher.", true);
 				}
+
+			InvokeRuntimeEntryPoint:
+#if DEBUG
+				Diagnostics.Debug.WriteLine("Running compiled code.");
+#endif
+				_ = runtimeEntryPoint.Invoke(null, runtimeEntryArgs).TryCoerceInt(out var exitCode);
+			return exitCode;
 			}
 			catch (Exception ex)
 			{
-				return ExecutionError(ex);
-			}
-		}
+				if (ex is TargetInvocationException)
+					ex = ex.InnerException;
 
-		private static int ExecutionError(Exception ex)
-		{
-			if (ex is TargetInvocationException)
-				ex = ex.InnerException;
-
-			var error = new StringBuilder();
-			_ = error.AppendLine("Execution error:\n");
-			_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
-			_ = error.AppendLine();
-			_ = error.AppendLine(ex.StackTrace);
-			return Message(error.ToString(), true);
-		}
-
-		/// <summary>
-		/// Loads the command's script from its launch record when the record describes the script as it is now (stage K), with
-		/// neither the compile daemon nor the compiler, and returns the entry assembly to run or validate. Returns false, having
-		/// done nothing the launch shows, when there is no such record: the script is then compiled as usual.
-		/// </summary>
-		internal static bool TryLaunchRecorded(CliCommand command, out Assembly entry)
-		{
-			entry = null;
-			if (command.Kind != CliCommandKind.RunSource || command.Transpile || command.SyntaxOnly || command.FromStdin)
-				return false;
-			var phase = LaunchDiagnostics.Start();
-			var request = command.CreateCompileRequest();
-			LaunchRecord.Hit hit;
-			try
-			{
-				hit = LaunchRecord.Find(request);
-				LaunchDiagnostics.End("launch-record", phase);
-				if (hit == null)
-					return false;
-				// As a run the daemon compiled: this process runs the source the user launched, which the compiled "*" names.
-				ScriptExecutionState.SourcePath = command.ScriptName;
-				ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
-				entry = CompiledUnitLoader.Snapshot.FromGraph(hit.Graph).Load(isCompiled: false);
+				var error = new StringBuilder();
+				_ = error.AppendLine("Execution error:\n");
+				_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
+				_ = error.AppendLine();
+				_ = error.AppendLine(ex.StackTrace);
+				return Message(error.ToString(), true);
 			}
-			catch (Exception e)
-			{
-				// Whatever goes wrong with a record before its program runs is a miss, and the script compiles as usual.
-				_ = Diagnostics.Debug.WriteLine($"Launch record not used: {e.GetType().Name}: {e.Message}");
-				entry = null;
-				return false;
-			}
-			// Module.Import compiles against the request, as for a run the daemon compiled.
-			ScriptExecutionState.CompileRequest = request;
-			ScriptExecutionState.Assembly = entry;
-			if (!string.IsNullOrEmpty(hit.Warnings))
-				Console.Error.WriteLine(hit.Warnings);
-			if (command.ReportUnitReuse)
-				WriteUnitReuse(hit.Report().ToJson());
-			return true;
 		}
 
 		internal static int Run(string[] args) => Execute(Parse(args));
 
 		/// <summary>
-		/// Exports the command's script as a C# project into the folder --dest names, or the one beside the script.
+		/// Writes a transpiled script's generated C# beside its output path, returning an error message or null.
 		/// </summary>
-		private static int ExportProject(CliCommand command)
+		private static string WriteTranspiledCode(Keysharp.Components.Scripting.IScriptCompilationResult compilation, string code, string outPath)
 		{
-			// Source text has no name, so its project, like the program built from it, is named Script.
-			var directory = command.DestPath.Length != 0 ? Path.GetFullPath(command.DestPath)
-				: CSharpProjectExport.DefaultDirectory(command.ScriptDir, command.FromStdin ? "Script" : command.NameNoExt);
-			var hasCompiler = ScriptingComponentRegistry.TryGetCompiler(out var compiler, out var componentFailure);
-			using var script = NewCompileScript(command);
-			if (!hasCompiler)
-				return Message(componentFailure, true);
+			var codePath = $"{outPath}.cs";
 
-			var error = CSharpProjectExport.Export(compiler, command.CreateCompileRequest(Keysharp.Components.Scripting.ScriptCompilationOutput.CSharpProject),
-				directory, out var result);
-			// Failed-compilation text already includes its warnings.
-			if (error == null && !string.IsNullOrEmpty(result.WarningText))
-				Console.Error.WriteLine(result.WarningText);
-			if (error != null)
-				return Message(error, true, result?.ErrorStdOut == true);
-			Console.WriteLine($"Transpiled to a C# project in {directory}.");
-			return 0;
+			try
+			{
+				using var sourceWriter = new StreamWriter(codePath);
+				sourceWriter.WriteLine(code);
+			}
+			catch (Exception writeex)
+			{
+				return $"Writing code to {codePath} failed: {writeex.Message}";
+			}
+
+			// Hoisted usings make the inline tree invalid if appended to the lowered source.
+			if (compilation.InlineCode is { Length: > 0 } inline)
+			{
+				var inlinePath = $"{outPath}.inline.cs";
+
+				try
+				{
+					using var inlineWriter = new StreamWriter(inlinePath);
+					inlineWriter.WriteLine(inline);
+				}
+				catch (Exception writeex)
+				{
+					return $"Writing inline C# to {inlinePath} failed: {writeex.Message}";
+				}
+			}
+
+			return null;
 		}
 
 		/// <summary>
-		/// Compiles every script the command names to a <c>.cks</c>, sharing the daemon or this process's compiler.
+		/// Compiles every script the command names to a <c>.cks</c>, sharing one warm compiler and one parse
+		/// <see cref="Script"/>. Serialized on this thread: <see cref="Script.TheScript"/> is process-global.
 		/// </summary>
 		private static int CompileToAssemblies(CliCommand command)
 		{
-			if (command.FromStdin)
-				return EmitAssembly(command, null);
+			using var script = NewCompileScript(command);
+			script.ScriptArgs = [];   // In a batch those are the sibling script paths.
 
-			// --dest names a single output, so it cannot describe a set.
-			if (command.Scripts.Length > 1 && command.DestPath.Length != 0)
-				return Message("--dest names a single output file, so it cannot be given with several scripts.", true);
+			if (!ScriptingComponentRegistry.TryGetCompiler(out var compiler, out var componentFailure))
+				return Message(componentFailure, true);
+
+			if (command.FromStdin)
+				return EmitAssembly(compiler, command, null);
+
+			// Each names a single output, so neither can describe a set.
+			if (command.Scripts.Length > 1)
+			{
+				if (command.DestPath.Length != 0)
+					return Message("--dest names a single output file, so it cannot be given with several scripts.", true);
+
+				if (command.Transpile)
+					return Message("--transpile writes one script's generated code, so it cannot be given with several scripts.", true);
+			}
 
 			// Keep going after a failure: stopping would leave scripts uncompiled that separate invocations
 			// would have produced.
 			var failed = 0;
 
 			foreach (var scriptPath in command.Scripts)
-				if (EmitAssembly(command, scriptPath) != 0)
+				if (EmitAssembly(compiler, command, scriptPath) != 0)
 					failed++;
 
 			return failed == 0 ? 0 : 1;
@@ -649,14 +656,15 @@ namespace Keysharp.Internals.Scripting
 		/// Compiles one script and writes its assembly beside it, or where --dest says.
 		/// <paramref name="scriptPath"/> is null for stdin.
 		/// </summary>
-		private static int EmitAssembly(CliCommand command, string scriptPath)
+		private static int EmitAssembly(Keysharp.Components.Scripting.IScriptCompiler compiler, CliCommand command, string scriptPath)
 		{
 			if (scriptPath != null && !scriptPath.IsNamedPipe() && !File.Exists(scriptPath))
-				return ReportArtifactFailure(command, scriptPath, $"Could not find the script file {scriptPath}.");
+				return Message($"Could not find the script file {scriptPath}.", true);
 
-			var (nameNoExt, scriptDir) = GetScriptOutputPaths(scriptPath ?? command.ScriptName, scriptPath == null);
+			SetScriptIdentity(Script.TheScript, scriptPath);
+			var (nameNoExt, scriptDir, outPath) = GetScriptOutputPaths(scriptPath ?? command.ScriptName, scriptPath == null);
 			var asmPath = ResolveCompileAsmOutput(command.DestPath, scriptDir, nameNoExt);
-			var compilation = CompileArtifact(command, new ScriptCompileRequest
+			var compilation = compiler.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest
 			{
 				SourceText = scriptPath == null ? command.ScriptName : null,
 				ScriptPath = scriptPath,
@@ -669,95 +677,36 @@ namespace Keysharp.Internals.Scripting
 				IncludeFile = command.IncludeFile,
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.Assembly,
 				OutputDirectory = asmPath == "*" ? null : Path.GetDirectoryName(Path.GetFullPath(asmPath)),
+				EmitGeneratedCode = command.Transpile,
 				AllowPackageRestore = !command.Validate,
-				ReportUnitReuse = command.ReportUnitReuse,
 			});
 
-			if (compilation.Bytes is not { } arr)
-				return ReportArtifactFailure(command, scriptPath, compilation.ErrorText, compilation.ErrorStdOut);
+			if (compilation.AssemblyBytes is not { } arr)
+				return Message(compilation.ErrorText, true, compilation.ErrorStdOut);
 
 			// Failed-compilation text already includes its warnings.
 			if (!string.IsNullOrEmpty(compilation.WarningText))
 				Console.Error.WriteLine(compilation.WarningText);
-			WriteUnitReuse(compilation.UnitReuseJson);
 
-			if (asmPath == "*" && compilation.RequiredComponents.Length != 0)
-				return ReportArtifactFailure(command, scriptPath, "--dest * cannot emit an assembly which requires sidecar scripting components. Write it to a file or exclude those components.");
+			if (command.Transpile && WriteTranspiledCode(compilation, compilation.GeneratedCode, outPath) is { } transpileErr)
+				return Message(transpileErr, true);
 
-			if (asmPath == "*")
-			{
-				try
-				{
-					using var stdout = Console.OpenStandardOutput();
-					stdout.Write(arr);
-					return 0;
-				}
-				catch (Exception writeex)
-				{
-					return ReportArtifactFailure(command, scriptPath, $"Writing assembly to standard output failed: {writeex.Message}");
-				}
-			}
-
-			// Checked before the .cks is written, so a deployment error leaves no .cks without its support files.
-			if (CompiledScriptDeployment.Verify(() => compilation.SupportFiles, out var supportFiles) is { } deploymentError)
-				return ReportArtifactFailure(command, scriptPath, deploymentError);
-
-			var outputDir = Path.GetDirectoryName(Path.GetFullPath(asmPath));
-			var newOutputDir = !Directory.Exists(outputDir);
-			// Written beside the destination and renamed over it, so a failed write keeps the previous .cks.
-			var temporary = $"{asmPath}.{Guid.NewGuid():N}.tmp";
+			if (asmPath == "*" && compilation.RequiredComponents.Count != 0)
+				return Message("--dest * cannot emit an assembly which requires sidecar scripting components. Write it to a file or exclude those components.", true);
 
 			try
 			{
-				_ = Directory.CreateDirectory(outputDir);
-				File.WriteAllBytes(temporary, arr);
-				File.Move(temporary, asmPath, overwrite: true);
+				using var outStream = asmPath == "*" ? Console.OpenStandardOutput() : File.Create(asmPath);
+				outStream.Write(arr, 0, arr.Length);
 			}
 			catch (Exception writeex)
 			{
-				try
-				{
-					File.Delete(temporary);
-
-					if (newOutputDir && !Directory.EnumerateFileSystemEntries(outputDir).Any())
-						Directory.Delete(outputDir);
-				}
-				catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-
-				return ReportArtifactFailure(command, scriptPath, $"Writing assembly to {asmPath} failed: {writeex.Message}");
+				return Message($"Writing assembly to {asmPath} failed: {writeex.Message}", true);
 			}
 
-			return CompiledScriptDeployment.Copy(supportFiles, outputDir) is { } copyErr ? ReportArtifactFailure(command, scriptPath, copyErr) : 0;
-		}
-
-		internal static CompiledScriptArtifact CompileArtifact(CliCommand command, ScriptCompileRequest request)
-		{
-			var compilation = CompileService.Compile(request, mayStartDaemon: true, () =>
-			{
-				var script = NewCompileScript(command);
-				SetScriptIdentity(script, request.ScriptPath);
-				script.ScriptArgs = [];
-				return script;
-			});
-			return compilation.Artifact ?? new() { ErrorText = compilation.ErrorText, ErrorStdOut = compilation.ErrorStdOut };
-		}
-
-		/// <summary>Writes the one stderr line that carries a requested unit reuse report as JSON.</summary>
-		internal static void WriteUnitReuse(string json)
-		{
-			if (string.IsNullOrEmpty(json)) return;
-			try
-			{
-				Console.Error.WriteLine(UnitReuseReportPrefix + json);
-			}
-			catch (Exception error) when (error is IOException or ObjectDisposedException) { }
-		}
-
-		internal static int ReportArtifactFailure(CliCommand command, string scriptPath, string error, bool errorStdOut = false)
-		{
-			using var script = NewCompileScript(command);
-			SetScriptIdentity(script, scriptPath);
-			return Message(error, true, errorStdOut);
+			return asmPath != "*" && compiler.DeploySupportFiles(compilation, Path.GetDirectoryName(Path.GetFullPath(asmPath))) is { } copyErr
+				   ? Message(copyErr, true)
+				   : 0;
 		}
 
 		private static int CompileAndMaybeRun(CliCommand command)
@@ -765,53 +714,60 @@ namespace Keysharp.Internals.Scripting
 			if (command.SyntaxOnly)
 				return ValidateSyntax(command);
 
-			if (command.Transpile)
-				return ExportProject(command);
-
 			// Emitting assemblies shares only the compile call with running one, and needs it in a loop.
 			if (command.Kind == CliCommandKind.CompileAsm)
 				return CompileToAssemblies(command);
 
+			// Tell the (about-to-run) compiled assembly where it is actually running from: the script file's full
+			// path, or null for stdin so the compiled "*" marker stands. Drives A_ScriptFullPath/A_ScriptDir.
+			ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
+			ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
 			var start = DateTime.UtcNow;
 
-			// An unchanged script launches from its launch record, which needs neither the daemon nor the compiler.
-			if (!TryLaunchRecorded(command, out var entry))
-			{
-				// Tell the compiled program where it is actually running from, which the daemon cannot know: the script file's
-				// full path, or null for stdin so the compiled "*" marker stands. Drives A_ScriptFullPath/A_ScriptDir.
-				ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
-				ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
-				// Kept for Module.Import, which compiles against it when the program keeps no graph of its own.
-				var request = ScriptExecutionState.CompileRequest = command.CreateCompileRequest();
-				var compilation = CompileService.Compile(request, mayStartDaemon: true, () => NewCompileScript(command));
-				// Failed-compilation text already includes its warnings.
-				if (compilation.HasProgram && !string.IsNullOrEmpty(compilation.WarningText))
-					Console.Error.WriteLine(compilation.WarningText);
-				WriteUnitReuse(compilation.UnitReuseJson);
+			// Resolve embedded components before the temporary Script replaces the compiled host's identity.
+			var hasCompiler = ScriptingComponentRegistry.TryGetCompiler(out var compiler, out var componentFailure);
+			using var script = NewCompileScript(command);
+			// Validation reports unrestored packages; runs and builds may fetch them.
+			if (!hasCompiler)
+				return Message(componentFailure, true);
 
-				if (!compilation.HasProgram)
-					return ReportCompileFailure(command, compilation.ErrorText, compilation.ErrorStdOut);
+			var compilation = compiler.Compile(command.CreateCompileRequest());
+			var arr = compilation.AssemblyBytes;
+			var elapsed = DateTime.UtcNow - start;
+			// Failed-compilation text already includes its warnings.
+			if (arr != null && !string.IsNullOrEmpty(compilation.WarningText))
+				Console.Error.WriteLine(compilation.WarningText);
 
-				// The load stays part of --validate: code the runtime refuses is still a failed compile.
-				try
-				{
-					entry = ScriptExecutionState.Assembly = compilation.Load();
-				}
-				catch (Exception ex)
-				{
-					return ReportCompileFailure(command, $"Loading the compiled script failed.\n\n{ex.GetType().Name}: {ex.Message}", false);
-				}
-			}
+			// A script whose C# failed to compile still has its generated code written, for finding the fault in it.
+			if (command.Transpile && WriteTranspiledCode(compilation, compilation.GeneratedCode ?? compilation.ErrorText, command.OutPath) is { } transpileErr)
+				return Message(transpileErr, true);
+
+			if (arr == null)
+				return Message(compilation.ErrorText, true, compilation.ErrorStdOut);
+
+			if (command.Transpile)
+				return 0;
+
+			ScriptExecutionState.Assembly = Assembly.Load(arr);
 
 			if (command.Validate)
 			{
-				Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
+				//Visible when not using the daemon, else see Main.Program() for the output when using the daemon.
+				Console.WriteLine($"Compilation succeeded in {elapsed.TotalSeconds:N3}s.");
 				return 0;
 			}
+
+			if (ScriptExecutionState.Assembly == null)
+				throw new Exception("Compilation failed.");
+
+			var program = ScriptExecutionState.Assembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}");
+			var main = program.GetMethod("Main");
+			script.Dispose();
 #if DEBUG
 			Diagnostics.Debug.WriteLine("Running compiled code.");
 #endif
-			return CompiledUnitLoader.Execute(entry, command.ScriptArgs);
+			_ = main.Invoke(null, [command.ScriptArgs]).TryCoerceInt(out var exitCode);
+			return exitCode;
 		}
 
 		private static int ValidateSyntax(CliCommand command)
@@ -842,96 +798,62 @@ namespace Keysharp.Internals.Scripting
 			return Message(text, true, result.ErrorStdOut);
 		}
 
-		/// <summary>
-		/// Loads the compiled script or program the command names and returns the assembly of its entry module.
-		/// </summary>
-		private static Assembly LoadCompiledScript(CliCommand command)
+		private static MethodInfo LoadAssemblyEntryPoint(CliCommand command)
 		{
 			Assembly scriptAsm;
 
 			if (command.ScriptName == "*")
 			{
-				// RunScript and Keyview send a runtime graph and its compile request. The graph's magic distinguishes it
-				// from an assembly, which is also accepted through stdin.
-				var head = new byte[4];
-				var stdin = Console.OpenStandardInput();
-				var read = stdin.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-				var input = new ReplayStream(head[..read], stdin);
+				byte[] asmBytes;
 
-				// A program is read to its last byte and no further: the rest of stdin is the script's input.
-				if (CompiledUnitFormat.IsGraph(head.AsSpan(0, read)))
-					return LoadProgram(input);
+				var transportedAssembly = Environment.GetEnvironmentVariable(RunScriptAssemblyEnvironmentVariable);
+				Environment.SetEnvironmentVariable(RunScriptAssemblyEnvironmentVariable, null);
 
-				using var ms = new MemoryStream();
-				input.CopyTo(ms);
-				ms.Position = 0;
-				scriptAsm = new ProgramLoadContext().LoadFromStream(ms);
+				if (!string.IsNullOrEmpty(transportedAssembly))
+				{
+					try
+					{
+						asmBytes = File.ReadAllBytes(transportedAssembly);
+					}
+					finally
+					{
+						try { File.Delete(transportedAssembly); }
+						catch (IOException) { }
+						catch (UnauthorizedAccessException) { }
+					}
+				}
+				else
+				{
+					using var stdin = Console.OpenStandardInput();
+					using var ms = new MemoryStream();
+					stdin.CopyTo(ms);
+					asmBytes = ms.ToArray();
+				}
+
+				scriptAsm = Assembly.Load(asmBytes);
 			}
 			else
 #if WINDOWS
 				// The antimalware scan checks an image loaded from bytes on every start, about 12 ms, and a file only when it
 				// is written. The file stays mapped, so it cannot be overwritten while the script runs.
-				scriptAsm = new ProgramLoadContext().LoadFromAssemblyPath(Path.GetFullPath(command.ScriptName));
+				scriptAsm = Assembly.LoadFile(Path.GetFullPath(command.ScriptName));
 #else
-				// Elsewhere there is no scan to skip, and nothing locks a mapped file: a copy over the .cks rewrites it in
-				// place, which would change the code under the running script.
-				scriptAsm = new ProgramLoadContext().LoadFromStream(new MemoryStream(File.ReadAllBytes(command.ScriptName), writable: false));
+				// Elsewhere there is no scan to skip, and nothing locks a mapped file: compiling to the same .cks truncates
+				// it in place, which would change the code under the running script.
+				scriptAsm = Assembly.Load(File.ReadAllBytes(command.ScriptName));
 #endif
 
-			return CompiledUnitLoader.LoadCompiled(scriptAsm);
-		}
+			var type = scriptAsm.GetType(command.AssemblyType);
 
-		/// <summary>
-		/// The program a child process started with <c>--assembly *</c> reads from its stdin (<see cref="LoadProgram"/>): the
-		/// runtime graph, which <paramref name="writeGraph"/> writes, then the request it was compiled from, which Module.Import
-		/// compiles against at run time.
-		/// </summary>
-		internal static byte[] ChildProgram(Action<Stream> writeGraph, ScriptCompileRequest request)
-		{
-			using var buffer = new MemoryStream();
-			writeGraph(buffer);
-			using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
-				CompileDaemonProtocol.WriteRequest(writer, request);
-			return buffer.ToArray();
-		}
+			if (type == null)
+				throw new Exception($"Could not find assembly {command.AssemblyType}");
 
-		// The request is the one the program was compiled from, which Module.Import compiles against at run time.
-		private static Assembly LoadProgram(Stream input)
-		{
-			var unit = CompiledUnitLoader.Snapshot.Read(input);
-			using var reader = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
-			ScriptExecutionState.CompileRequest = CompileDaemonProtocol.ReadRequest(reader, AppContext.BaseDirectory, allowPackageRestore: true);
-			ScriptExecutionState.SourcePath = unit.ScriptPath;
-			return ScriptExecutionState.Assembly = unit.Load(isCompiled: false);
-		}
+			var method = type.GetMethod(command.AssemblyMethod);
 
-		/// <summary>Gives back the first bytes of an input, already read to recognise it, before the rest of it.</summary>
-		private sealed class ReplayStream(byte[] head, Stream rest) : Stream
-		{
-			private int position;
+			if (method == null)
+				throw new Exception($"Could not find method {command.AssemblyMethod}");
 
-			public override bool CanRead => true;
-			public override bool CanSeek => false;
-			public override bool CanWrite => false;
-			public override long Length => throw new NotSupportedException();
-			public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-
-			public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-
-			public override int Read(Span<byte> buffer)
-			{
-				if (position == head.Length)
-					return rest.Read(buffer);
-				var count = Math.Min(buffer.Length, head.Length - position);
-				head.AsSpan(position, count).CopyTo(buffer);
-				position += count;
-				return count;
-			}
-
-			public override void Flush() { }
-			public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-			public override void SetLength(long value) => throw new NotSupportedException();
-			public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+			return method;
 		}
 
 		private static string HelpText(Assembly asm)
@@ -948,12 +870,12 @@ namespace Keysharp.Internals.Scripting
 			Usage:
 			  keysharp [options] <script> [script-args...]   Run a .ahk/.ks script.
 			  keysharp <script.cks> [script-args...]         Run a precompiled script.
-			  keysharp --compile <script>...                 Compile one or more scripts.
+			  keysharp --compile asm <script>...             Compile one or more scripts.
 
 			Run:
-			  <script>                Run a .ahk/.ks source file, a .cks/.dll compiled script or the .dll built
-			                          from a --transpile project.
-			  --asm, --assembly       Run a compiled script from a file, or from stdin ("*").
+			  <script>                Run a .ahk/.ks source file, or a .cks/.dll compiled assembly.
+			  --asm, --assembly       Run a precompiled assembly from a file, or from stdin ("*").
+			  --asm:NS.Type.Method    Run a precompiled assembly using a custom entry point.
 			  --script                In a compiled exe, ignore the embedded script and run the one given next.
 			  --force, --restart      Override single-instance behavior.
 			  --errorstdout[=ENC]     Write load-time errors to stderr.
@@ -964,18 +886,14 @@ namespace Keysharp.Internals.Scripting
 			  --iLib <ignored>        Deprecated alias for --validate.
 
 			Compile:
-			  --compile               Compile the script to a .cks assembly. Several scripts may follow, each
-			                          compiled to a .cks beside its own source; they share one warm compiler,
-			                          which is far faster than one run per script.
-			  --compile:exe           Compile the script to a single executable for this OS and architecture, which
-			                          needs an installed .NET runtime (on Windows, the Desktop Runtime). On macOS
-			                          a GUI script becomes an .app bundle.
-			  --dest <path>           Output file or directory for --compile or --compile:exe ("*" writes a .cks
-			                          to stdout), or the project folder for --transpile.
+			  --compile [asm|dll]     Compile the script to a .cks assembly (the default). Several scripts may
+			                          follow, each compiled to a .cks beside its own source; they share one
+			                          warm compiler, which is far faster than one run per script.
+			  --compile exe           Compile the script to a standalone executable.
+			  --compile exe-min       Compile to a minimal executable (dependencies embedded).
+			  --dest <path>           Output file or directory for --compile ("*" writes the asm to stdout).
 			                          Names a single output, so it takes a single script.
-			  --transpile             Transpile the script to a C# project that builds and runs with the .NET SDK,
-			                          in <name>-csharp beside it or the folder --dest names. An edited
-			                          project is never overwritten.
+			  --transpile             Write the generated C# source next to the script (.cs).
 			  --validate              Parse and compile the script without running it.
 			  --validate-syntax       Parse only, without loading the compiler or Roslyn.
 			  --with-parser           Include the parser component in a compiled artifact.
@@ -1001,7 +919,6 @@ namespace Keysharp.Internals.Scripting
 			{platformHelp}
 			Options may be prefixed with "-" or "--". AutoHotkey-compatible run options may also use "/".
 			The KEYSHARP_DAEMON environment variable (1/0/true/false/on/off) forces the compile daemon on or off.
-			On Windows, processes above medium integrity never use or start it.
 			""";
 		}
 
@@ -1145,8 +1062,46 @@ namespace Keysharp.Internals.Scripting
 			keysharpArgs = [.. args.Take(index)];
 		}
 
-		private static (string NameNoExt, string ScriptDir) GetScriptOutputPaths(string scriptName, bool fromstdin) => fromstdin
-			? ("pipestdin", Environment.CurrentDirectory) : (Path.GetFileNameWithoutExtension(scriptName), Path.GetDirectoryName(scriptName));
+		private static (string NameNoExt, string ScriptDir, string OutPath) GetScriptOutputPaths(string scriptName, bool fromstdin)
+		{
+			if (!fromstdin)
+			{
+				var nameNoExt = Path.GetFileNameWithoutExtension(scriptName);
+				var scriptDir = Path.GetDirectoryName(scriptName);
+				return (nameNoExt, scriptDir, $"{scriptDir}{Path.DirectorySeparatorChar}{nameNoExt}");
+			}
+			else
+			{
+				var nameNoExt = "pipestdin";
+				var scriptDir = Environment.CurrentDirectory;
+				return (nameNoExt, scriptDir, $".{Path.DirectorySeparatorChar}{nameNoExt}");
+			}
+		}
+
+		private static bool TryParseAsmEntryPoint(string value, out string typeName, out string methodName, out string error)
+		{
+			typeName = $"{Keywords.MainNamespaceName}.{Keywords.MainClassName}";
+			methodName = "Main";
+			error = null;
+
+			if (string.IsNullOrWhiteSpace(value))
+			{
+				error = "Assembly entry point cannot be empty. Use --asm or --asm:Namespace.Type.Method.";
+				return false;
+			}
+
+			var lastDot = value.LastIndexOf('.');
+
+			if (lastDot <= 0 || lastDot == value.Length - 1)
+			{
+				error = $"Invalid assembly entry point '{value}'. Use --asm:Namespace.Type.Method.";
+				return false;
+			}
+
+			typeName = value.Substring(0, lastDot);
+			methodName = value.Substring(lastDot + 1);
+			return true;
+		}
 
 		internal static bool IsCompiledScriptInput(string path)
 		{
@@ -1164,15 +1119,23 @@ namespace Keysharp.Internals.Scripting
 			if (outputPath == "*")
 				return "*";
 
-			return DestinationFolder(outputPath) is { } folder ? Path.Combine(folder, $"{scriptNameNoExt}.cks") : Path.GetFullPath(outputPath);
-		}
+			var fullPath = Path.GetFullPath(outputPath);
+			var isDirectory = Directory.Exists(fullPath) || outputPath.EndsWith(Path.DirectorySeparatorChar) || outputPath.EndsWith(Path.AltDirectorySeparatorChar);
 
-		/// <summary>
-		/// The folder --dest names for a compile's output, or null when it names the output file: a folder is a path that
-		/// exists as one or ends in a separator. Nothing is created until the output is written.
-		/// </summary>
-		internal static string DestinationFolder(string dest) => Directory.Exists(dest) || Path.EndsInDirectorySeparator(dest)
-			? Path.TrimEndingDirectorySeparator(Path.GetFullPath(dest)) : null;
+			if (isDirectory)
+			{
+				var outputDir = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+				_ = Directory.CreateDirectory(outputDir);
+				return Path.Combine(outputDir, $"{scriptNameNoExt}.cks");
+			}
+
+			var outputDirForFile = Path.GetDirectoryName(fullPath);
+
+			if (!outputDirForFile.IsNullOrEmpty())
+				_ = Directory.CreateDirectory(outputDirForFile);
+
+			return fullPath;
+		}
 
 		// Reports a message to the user. Errors go through the compiler-error reporter (an error dialog on
 		// Windows, or stdout/stderr when redirected/headless); informational text uses an info box or stdout.
@@ -1292,12 +1255,6 @@ namespace Keysharp.Internals.Scripting
 		private static bool TryShowInfoMessageBox(string text)
 		{
 #if WINDOWS
-			// .NET counts a process started without standard handles, as from Explorer, as redirected, though it has nowhere to
-			// print: only an output that opens is a reason not to show the box.
-			if (Script.IsHeadlessForced() || Console.IsOutputRedirected && Console.OpenStandardOutput() != Stream.Null)
-				return false;
-
-			Script.EnsureGdiPlus();
 			return true;
 #else
 			if (Script.IsHeadless || Script.IsTestHost)

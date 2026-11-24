@@ -15,13 +15,39 @@ namespace Keysharp.Parsing.Syntax
 				? Keysharp.Runtime.CompatibilityVersions.MeetsRequirement("2.0.x", words.AsSpan(1)) : null;
 		}
 
+		internal static List<string> DirectiveSearchPath(bool include, string scriptDir, string moduleFile, string mainScriptPath)
+		{
+			if (moduleFile == "*") moduleFile = null;
+			var moduleDir = Path.GetDirectoryName(moduleFile);
+			if (string.IsNullOrEmpty(moduleDir)) moduleDir = scriptDir ?? Directory.GetCurrentDirectory();
+			var dirs = new List<string>();
+			void Add(string path)
+			{
+				try
+				{
+					path = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(moduleDir, path));
+					if (!path.IsNamedPipe() && Directory.Exists(path) && !dirs.Contains(path, SourcePathComparer)) dirs.Add(path);
+				}
+				catch { }
+			}
+			Add(include ? Path.Combine(moduleDir, "Lib") : moduleDir);
+			if (!string.IsNullOrEmpty(scriptDir)) Add(include ? Path.Combine(scriptDir, "Lib") : scriptDir);
+			var spec = Environment.GetEnvironmentVariable("AhkLibPath");
+			if (string.IsNullOrEmpty(spec))
+				foreach (var library in SharedLibraryDirs()) Add(library.Dir);
+			else
+				foreach (var path in ExpandPathVars(spec, scriptDir, moduleFile, mainScriptPath).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+					Add(NormalizeDirectiveSeparators(path));
+			return dirs;
+		}
+
 		// Exact names precede suffixes within each directory. Only v2.0 includes truncate underscore names.
 		internal static string FindLibraryFile(string name, string scriptDir, IReadOnlyList<string> extensions,
 			string localDir = null, string moduleFile = null, string mainScriptPath = null, bool compatible = true)
 		{
 			if (string.IsNullOrEmpty(name)) return null;
-			name = Keysharp.Internals.Scripting.ModulePaths.NormalizeSeparators(name);
-			var dirs = Keysharp.Internals.Scripting.ModulePaths.SearchDirectories(true, scriptDir, moduleFile, mainScriptPath);
+			name = NormalizeDirectiveSeparators(name);
+			var dirs = DirectiveSearchPath(true, scriptDir, moduleFile, mainScriptPath);
 			if (!compatible && !string.IsNullOrEmpty(localDir)) dirs.Insert(0, localDir);
 			while (true)
 			{
@@ -31,9 +57,9 @@ namespace Keysharp.Parsing.Syntax
 					try { path = Path.GetFullPath(Path.Combine(dir, name)); }
 					catch { continue; }
 					if (path.IsNamedPipe()) continue;
-					if (!compatible && Keysharp.Internals.Scripting.CompileInputs.FileExists(path)) return path;
+					if (!compatible && File.Exists(path)) return path;
 					foreach (var extension in extensions)
-						if (Keysharp.Internals.Scripting.CompileInputs.FileExists(path + extension)) return path + extension;
+						if (File.Exists(path + extension)) return path + extension;
 				}
 				var underscore = name.LastIndexOf('_');
 				if (!compatible || underscore < 0) return null;

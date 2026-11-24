@@ -2,7 +2,6 @@
 #ErrorStdOut
 #Warn All, StdOut
 #Warn LocalSameAsGlobal, Off
-#Requires AutoHotkey v2.0
 #Include <assert>
 
 arr := [10, 20, 30]
@@ -878,24 +877,23 @@ Throws(() => legacyIndices["bad"], A_LineNumber, IndexError)
 Throws(() => legacyIndices.Delete("bad"), A_LineNumber, ValueError)
 Assert(!legacyIndices.Has("bad"), A_LineNumber)
 
-#Requires AutoHotkey v2.1-alpha
 strictIndexBlock := () {
+	#Requires AutoHotkey v2.1-alpha
 	return legacyIndices[1.0]
 }
-#Requires AutoHotkey v2.0
 Throws(strictIndexBlock, A_LineNumber, TypeError)
 
-#Requires AutoHotkey v2.1-alpha
 CheckIntegerIndices() {
+	#Requires AutoHotkey v2.1-alpha
 	indexed := [10, 20, 30]
-	#Requires AutoHotkey v2.0
 	LegacyNestedIndex() {
+		#Requires AutoHotkey v2.0
 		return indexed[1.9]
 	}
 	legacyIndexBlock := () {
+		#Requires AutoHotkey v2.0
 		return indexed[1.9]
 	}
-	#Requires AutoHotkey v2.1-alpha
 	AssertEq(LegacyNestedIndex(), 10, A_LineNumber)
 	AssertEq(legacyIndexBlock(), 10, A_LineNumber)
 	convertible := {ToString: (*) => "1"}
@@ -923,7 +921,6 @@ CheckIntegerIndices() {
 	indexed.InsertAt("0", 40)
 	AssertEq(indexed[-1], 40, A_LineNumber)
 }
-#Requires AutoHotkey v2.0
 CheckIntegerIndices()
 
 CheckArrayInitialization() {

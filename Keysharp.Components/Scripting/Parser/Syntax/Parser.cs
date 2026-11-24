@@ -21,11 +21,6 @@ namespace Keysharp.Parsing.Syntax
 		private readonly List<Stmt> _hoistedStmts = new();
 		// Functions and classes declared in a block outside any function, which are global (see DeclarationSite).
 		private readonly List<Stmt> _programDecls = new();
-		// #StructPack in effect: the open class's, or outside classes the open module's, which a change of module resets.
-		private long _structPack;
-		// The compatibility mode running in each open #Include splice of the top-level statement being parsed: what a token
-		// stream's parse is given for the statement's start and what a #Requires in the statement set since.
-		private readonly Dictionary<int, bool> _modes = [];
 		private bool _inFlowCond;     // true while parsing a control-flow header — `(cond){…}` is the body, not an anon block fn
 		// Preprocessor symbols for #if/#elif: the predefined set, plus whatever the caller supplied for this
 		// compilation (`--define:NAME`, or Ks.RunScript's Defines option), and #define adds more. Seeded per Parser
@@ -58,12 +53,9 @@ namespace Keysharp.Parsing.Syntax
 		// The default Windows and macOS file systems ignore case; Linux paths are case-sensitive.
 		internal static readonly System.StringComparer SourcePathComparer =
 			System.OperatingSystem.IsWindows() || System.OperatingSystem.IsMacOS() ? System.StringComparer.OrdinalIgnoreCase : System.StringComparer.Ordinal;
-		// The files included, by the module open at the #Include: each module takes a file once, as in AutoHotkey, within
-		// this file and what it includes.
-		private readonly Dictionary<ModuleDeclarationKey, HashSet<string>> _included = [];
+		private readonly HashSet<string> _included = new(SourcePathComparer);   // #include dedup
 		private readonly Dictionary<string, string> _includedSources = new(SourcePathComparer);
 		private readonly List<int> _includeParents = [];   // see ProgramNode.IncludeParents
-		private readonly ModuleDeclarationContext _declarationContext;
 		private ObjectStackPool<HashSet<string>> _scratchHashStrings = new(() => new(System.StringComparer.OrdinalIgnoreCase), item => item.Clear());
 		private ObjectStackPool<List<Token>> _scratchListTokens = new(() => [], item => item.Clear());
 
@@ -79,25 +71,17 @@ namespace Keysharp.Parsing.Syntax
 		};
 
 		// `defines` are the caller's extra preprocessor symbols for this compilation (null when there are none).
-		private Parser(string includeDir, IEnumerable<string> defines, string mainScriptPath, ModuleDeclarationContext declarationContext)
+		private Parser(string includeDir = null, IEnumerable<string> defines = null, string mainScriptPath = null)
 		{
 			_includeDir = includeDir;
 			_mainScriptPath = string.IsNullOrWhiteSpace(mainScriptPath) ? null : System.IO.Path.GetFullPath(mainScriptPath);
-			_declarationContext = declarationContext;
 			if (defines != null)
 				_defines.AddRange(defines);
 		}
 
-		private bool AddIncluded(ModuleDeclarationKey module, string path)
+		private void LoadTokens(List<Token> tokens, IReadOnlyList<string> lexDiagnostics = null, string includeFile = null, string scriptDir = null)
 		{
-			if (!_included.TryGetValue(module, out var files))
-				_included.Add(module, files = new(SourcePathComparer));
-			return files.Add(path);
-		}
-
-		private void LoadTokens(Lexer lexer, List<Token> tokens, string includeFile = null, string scriptDir = null)
-		{
-			_t = Preprocess(lexer, tokens, includeFile, scriptDir);
+			_t = Preprocess(tokens, lexDiagnostics, includeFile, scriptDir);
 			JoinContinuationLines(_t);
 		}
 
@@ -105,21 +89,19 @@ namespace Keysharp.Parsing.Syntax
 		// scriptFile is the parsed file's full path (when known): it stamps the top-level tokens so %A_LineFile% in an
 		// #include resolves to the real file (not just its directory) and diagnostics name the file. mainScriptPath is the
 		// compiled script's path, for %A_ScriptFullPath% and %A_ScriptName%; it is null when that script is source text,
-		// including for the module files such a script imports. includeFile is the file --include names. imported is whether
-		// the file is such a module file, in which __Main is another file's module.
-		public static (ProgramNode program, List<string> diagnostics) ParseWithDiagnostics(string source, string includeDir = null, string scriptFile = null, IEnumerable<string> defines = null, string mainScriptPath = null, string includeFile = null, string scriptDir = null,
-			bool imported = false, int firstSite = 1)
+		// including for the module files such a script imports. includeFile is the file --include names.
+		public static (ProgramNode program, List<string> diagnostics) ParseWithDiagnostics(string source, string includeDir = null, string scriptFile = null, IEnumerable<string> defines = null, string mainScriptPath = null, string includeFile = null, string scriptDir = null)
 		{
 			var diags = new List<string>();
-			var parser = new Parser(includeDir, defines, mainScriptPath, new ModuleDeclarationContext(imported));
-			// As in AutoHotkey, a file counts as included in its initial module, which skips an #Include of it there.
+			var parser = new Parser(includeDir, defines, mainScriptPath);
+			// As in AutoHotkey, a file counts as included already while it is being parsed, so an #Include of it is skipped.
 			if (!string.IsNullOrWhiteSpace(scriptFile))
-				_ = parser.AddIncluded(parser._declarationContext.Root, System.IO.Path.GetFullPath(scriptFile));
+				_ = parser._included.Add(System.IO.Path.GetFullPath(scriptFile));
 			try
 			{
 				var lexer = new Lexer(source, scriptFile);
 				var tokens = LexForParsing(lexer);
-				parser.LoadTokens(lexer, tokens, includeFile, scriptDir);
+				parser.LoadTokens(tokens, lexer.Diagnostics, includeFile, scriptDir);
 				// Preprocessing has finished. Parse directives again in statement order so a later #ErrorStdOut cannot
 				// retroactively route an earlier syntax error.
 				parser._errorStdOut = false;
@@ -129,7 +111,6 @@ namespace Keysharp.Parsing.Syntax
 				prog.ErrorStdOut = parser._errorStdOut;
 				prog.IncludedSources = parser._includedSources;
 				prog.IncludeParents = parser._includeParents;
-				AssignSourceSites(prog, scriptFile, firstSite);
 				return (prog, diags);
 			}
 			catch (Keysharp.Builtins.ParseException ex)
@@ -139,30 +120,46 @@ namespace Keysharp.Parsing.Syntax
 			}
 		}
 
-		// Sites are numbered from firstSite, so the files one program parses separately share one numbering.
-		private static void AssignSourceSites(ProgramNode program, string file, int firstSite)
+		// Parses one expression, for a directive argument such as a `#HotIf` criterion. ParseProgram is the wrong
+		// entry point: at statement level a trailing primary chain such as `obj.Member` is a zero-arg call
+		// statement, so a criterion would be invoked rather than read. Returns null, with diagnostics, unless the
+		// text is exactly one expression. It takes no preprocessor symbols because a directive argument is rebuilt
+		// from already-preprocessed tokens. File and startingLine place the expression's nodes in the source script.
+		internal static (Expr expr, List<string> diagnostics) ParseExpressionWithDiagnostics(string source, string file = null, int startingLine = 1)
 		{
-			var offset = firstSite - 1;
-			var sites = new List<ParsedSourceSite> { default };
-			var visited = new HashSet<Node>();
-			ParsedSourceSite Visit(Node node, ParsedSourceSite inherited)
+			var diags = new List<string>();
+
+			try
 			{
-				if (node == null) return default;
-				if (!visited.Add(node)) return sites[node.Site - offset];
-				node.Site = offset + sites.Count;
-				sites.Add(default);
-				var origin = node.Line > 0 ? new ParsedSourceSite(node.File ?? inherited.File, node.Line, node.Column) : inherited;
-				var located = node.Line > 0;
-				foreach (var child in AstChildren.Of(node))
-				{
-					var childOrigin = Visit(child, origin);
-					if (!located && childOrigin.Line > 0) { origin = childOrigin; located = true; }
-				}
-				if (node is DeclarationSite declaration) Visit(declaration.Declaration, origin);
-				return sites[node.Site - offset] = origin;
+				var lexer = new Lexer(source, file);
+				var tokens = LexForParsing(lexer);
+
+				if (lexer.Diagnostics.Count > 0)
+					throw new Keysharp.Builtins.ParseException(lexer.Diagnostics[0]);
+
+				if (startingLine > 1)
+					for (var i = 0; i < tokens.Count; i++)
+					{
+						var token = tokens[i];
+						tokens[i] = new Token(token.Kind, token.Text, token.Line + startingLine - 1, token.Column,
+							token.Offset, token.Length, token.LeadingWhitespace, token.File);
+					}
+
+				var parser = new Parser();
+				parser.LoadTokens(tokens);
+				var expr = parser.ParseExpression(0);
+				parser.SkipNewlines();
+
+				if (!parser.At(TokenKind.EOF))
+					parser.Error($"unexpected {parser.Got()} after the expression");
+
+				return (expr, diags);
 			}
-			Visit(program, new ParsedSourceSite(file, 0, 0));
-			program.SourceSites = sites;
+			catch (Keysharp.Builtins.ParseException ex)
+			{
+				diags.Add(ex.Message);
+				return (null, diags);
+			}
 		}
 
 		// ---- token helpers ----
@@ -300,50 +297,23 @@ namespace Keysharp.Parsing.Syntax
 		public ProgramNode ParseProgram()
 		{
 			var body = new List<Stmt>();
-			var open = _declarationContext.Root;
-			var statements = new List<SourceStatement>();
-			// An #Include starts in its includer's module, and its end returns there.
-			var modules = new Dictionary<int, ModuleDeclarationKey> { [0] = open };
-			ModuleDeclarationKey ModuleOf(int inclusion) => modules.TryGetValue(inclusion, out var module) ? module
-				: modules[inclusion] = ModuleOf(_includeParents[inclusion - 1]);
-			void Open(ModuleDeclarationKey module)
-			{
-				if (module == open) return;
-				(open, _structPack) = (module, 0);
-			}
 			SkipNewlines();
 			while (!At(TokenKind.EOF))
 			{
-				var (start, inclusion) = (_pos, Current.Inclusion);
-				Open(ModuleOf(inclusion));
-				var structPack = _structPack;
-				_modes.Clear();
-				if (ParseTopLevel(body, statements.Count + 1) is DirectiveStmt directive
-					&& directive.Name.Equals("module", System.StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(directive.Args))
-					Open(modules[inclusion] = _declarationContext.Resolve(directive.Args));
-				statements.Add(new(start, _pos, structPack, OutermostSplice(start, _pos)));
+				var p = _pos;
+				var (inclusion, added) = (Current.Inclusion, body.Count);
+				var s = ParseStatement(programScope: true);
+				if (s != null) body.Add(s);
+				// Drain directives lifted out of an object literal in this statement at THIS position, so they stay in
+				// the correct #Module segment (appending at the end would misplace them into the last module).
+				if (_hoistedStmts.Count > 0) { body.AddRange(_hoistedStmts); _hoistedStmts.Clear(); }
+				for (var i = added; i < body.Count; i++)
+					body[i].Inclusion = inclusion;
+				if (_programDecls.Count > 0) { body.AddRange(_programDecls); _programDecls.Clear(); }
+				if (_pos == p) Advance();  // guarantee progress on error
 				SkipNewlines();
 			}
-			return new ProgramNode(body) { Tokens = _t, Statements = statements };
-		}
-
-		// Adds what the top-level statement at the current token yields, as the statement numbered span, and returns the statement.
-		private Stmt ParseTopLevel(List<Stmt> body, int span)
-		{
-			var p = _pos;
-			var (inclusion, added) = (Current.Inclusion, body.Count);
-			var s = ParseStatement(programScope: true);
-			if (s != null) body.Add(s);
-			// Drain directives lifted out of an object literal in this statement at THIS position, so they stay in
-			// the correct #Module segment (appending at the end would misplace them into the last module).
-			if (_hoistedStmts.Count > 0) { body.AddRange(_hoistedStmts); _hoistedStmts.Clear(); }
-			for (var i = added; i < body.Count; i++)
-				body[i].Inclusion = inclusion;
-			if (_programDecls.Count > 0) { body.AddRange(_programDecls); _programDecls.Clear(); }
-			for (var i = added; i < body.Count; i++)
-				body[i].Span = span;
-			if (_pos == p) Advance();  // guarantee progress on error
-			return s;
+			return new ProgramNode(body);
 		}
 
 		// Stamps every parsed statement with the source position of its first token, so diagnostics (e.g. #Warn
@@ -480,38 +450,12 @@ namespace Keysharp.Parsing.Syntax
 			return At(TokenKind.LBrace) ? ParseBlock() : ParseStatement();
 		}
 
-		// An #Include starts in its includer's mode, and its end returns to that, also within a statement.
-		private bool? ModeAt(int inclusion)
+		private T ParseCallable<T>(Func<T> parse)
 		{
-			if (_modes.Count == 0) return null;
-			while (true)
-			{
-				if (_modes.TryGetValue(inclusion, out var mode)) return mode;
-				if (inclusion == 0) return null;
-				inclusion = _includeParents[inclusion - 1];
-			}
-		}
-
-		// As in AutoHotkey, a function takes the mode in effect where its body begins, and its end puts that mode back.
-		private T ParseCallable<T>(Func<T> parse, out bool? backCompat)
-		{
-			var start = _pos;
-			while (start < _t.Count - 1 && _t[start].Kind == TokenKind.Newline) start++;
-			backCompat = ModeAt(_t[start].Inclusion);
 			var outer = _inFunction;
 			_inFunction = true;
 			try { return parse(); }
-			finally
-			{
-				_inFunction = outer;
-				if (_modes.Count > 0)
-				{
-					var end = _pos - 1;
-					while (end > start && _t[end].Kind == TokenKind.Newline) end--;
-					if (backCompat is { } mode) _modes[_t[end].Inclusion] = mode;
-					else _modes.Remove(_t[end].Inclusion);
-				}
-			}
+			finally { _inFunction = outer; }
 		}
 
 		// Parses a control-flow header expression: a trailing `(…){` is the flow body, not an anon block fn.
@@ -772,15 +716,6 @@ namespace Keysharp.Parsing.Syntax
 
 				return new StartupDirective(value) { Line = dirLine, Column = dirCol, File = dirFile, SourceOrder = sourceOrder };
 			}
-			if (name.Equals("hotif", System.StringComparison.OrdinalIgnoreCase))
-			{
-				var condition = At(TokenKind.Newline) || At(TokenKind.EOF) ? null : ParseExpression(0);
-				if (At(TokenKind.Comma))
-					Error($"#{name} accepts a single argument but received more (parenthesize a comma expression to pass it as one argument)");
-				if (!At(TokenKind.Newline) && !At(TokenKind.EOF)) Error("unexpected token after #HotIf condition");
-				return new DirectiveStmt(name, "")
-				{ Condition = condition, BackCompat = ModeAt(dirToken.Inclusion), Line = dirLine, Column = dirCol, File = dirFile, SourceOrder = sourceOrder };
-			}
 
 			// #App carries one object-literal block. The `{` must open on the directive's own line; the literal
 			// itself may then span as many lines as it likes (ParseObjectLiteral skips newlines inside `{ }`).
@@ -839,16 +774,7 @@ namespace Keysharp.Parsing.Syntax
 						ErrorAt(dirToken, "#InputLevel must be an integer from 0 through 100");
 					args = level.ToString(CultureInfo.InvariantCulture);
 				}
-				// #StructPack [1|2|4|8] sets the maximum alignment of the typed fields that follow, 0 or no value the default.
-				else if (name.Equals("structpack", System.StringComparison.OrdinalIgnoreCase))
-					_structPack = long.TryParse(args.AsSpan().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pack) ? pack : 0;
 				dir = new DirectiveStmt(name, args);
-				if (name.Equals("requires", System.StringComparison.OrdinalIgnoreCase) && RequiresBackCompat(args) is { } compatible)
-				{
-					_modes[dirToken.Inclusion] = compatible;
-					dir.SetsModuleMode = !_inFunction;
-				}
-				dir.Splice = dirToken.Inclusion;
 			}
 
 			dir.Line = dirLine;
@@ -921,8 +847,8 @@ namespace Keysharp.Parsing.Syntax
 
 		// Each directive accepts a fixed number of comma-separated arguments (taken from the AHK v2 source's
 		// Script::IsDirective). The raw collector above happily swallows anything crammed onto the directive's line, so
-		// reject excess arguments that would otherwise be silently dropped, such as `#InputLevel 1, 2`. `#import` has a
-		// richer shape and is parsed separately.
+		// reject excess arguments that would otherwise be silently dropped — e.g. `#HotIf 1, 2`, where only a single
+		// expression is allowed (`#HotIf (1, 2)` passes one). `#import` has a richer shape and is parsed separately.
 		private void ValidateDirectiveArgs(string name, List<Token> toks)
 		{
 			int maxArgs = MaxDirectiveArgs(name);
@@ -1072,7 +998,7 @@ namespace Keysharp.Parsing.Syntax
 			"notrayicon" or "errorstdout" => 0,
 			"warn" => 2,   // #Warn [Type], [Mode]
 			"trayicon" => 2,   // #TrayIcon [FileName [, IconNumber]]
-			"hotiftimeout" or "inputlevel" or "clipboardtimeout" or "maxthreads"
+			"hotif" or "hotiftimeout" or "inputlevel" or "clipboardtimeout" or "maxthreads"
 				or "maxthreadsperhotkey" or "maxthreadsbuffer" or "suspendexempt" or "usehook"
 				or "singleinstance" or "structpack" or "persistent" => 1,
 			_ => -1,
@@ -1096,8 +1022,8 @@ namespace Keysharp.Parsing.Syntax
 			SkipNewlines();
 			if (IsFunctionDefinition()) return new HotkeyDef(triggers, null, (FunctionDecl)ParseFunctionDecl());
 			if (At(TokenKind.EOF) || At(TokenKind.HotkeyTrigger) || At(TokenKind.HotstringTrigger) || At(TokenKind.RemapSourceKey))
-				return new HotkeyDef(triggers, new Block(new List<Stmt>()), null) { BackCompat = ModeAt(Current.Inclusion) };
-			return new HotkeyDef(triggers, ParseCallable(ParseBodyStatement, out var mode), null) { BackCompat = mode };
+				return new HotkeyDef(triggers, new Block(new List<Stmt>()), null);
+			return new HotkeyDef(triggers, ParseCallable(ParseBodyStatement), null);
 		}
 
 		// hotstring : HotstringTrigger (EOL HotstringTrigger)* WS* (Expansion | EOL? functionDeclaration | EOL? statement)
@@ -1119,26 +1045,19 @@ namespace Keysharp.Parsing.Syntax
 			SkipNewlines();
 			if (IsFunctionDefinition()) return new HotstringDef(triggers, null, null, (FunctionDecl)ParseFunctionDecl());
 			if (At(TokenKind.EOF) || At(TokenKind.HotkeyTrigger) || At(TokenKind.HotstringTrigger) || At(TokenKind.RemapSourceKey))
-				return new HotstringDef(triggers, "", null, null) { BackCompat = ModeAt(Current.Inclusion) };
-			return new HotstringDef(triggers, null, ParseCallable(ParseBodyStatement, out var mode), null) { BackCompat = mode };
+				return new HotstringDef(triggers, "", null, null);
+			return new HotstringDef(triggers, null, ParseCallable(ParseBodyStatement), null);
 		}
 
 		// ---- conditional-compilation preprocessor ----
 		// Includes and conditional branches are expanded before parsing, so a branch may split a statement.
 		// Each directive consumes its physical line; only active source tokens reach the parser.
-		private List<Token> Preprocess(Lexer sourceLexer, List<Token> sourceTokens, string includeFile, string scriptDir)
+		private List<Token> Preprocess(List<Token> sourceTokens, IReadOnlyList<string> sourceDiagnostics, string includeFile, string scriptDir)
 		{
 			scriptDir ??= System.IO.Path.GetDirectoryName(_mainScriptPath) ?? _includeDir;
 			var moduleFile = sourceTokens.Count > 0 ? sourceTokens[0].File : null;
-			var declarationRoot = _declarationContext.Root;
 			var (rootBackCompat, rootBackCompatSet) = (true, false);
-			// Each module the file has open so far, with the #Module that created it unless it exists without one.
-			var knownModules = new Dictionary<ModuleDeclarationKey, (string File, int Line)>
-			{
-				[declarationRoot] = default,
-				[_declarationContext.Resolve(ModuleNames.Main)] = default,
-				[_declarationContext.Resolve(ModuleNames.Ahk)] = default,
-			};
+			var knownModules = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "__Init", "__Main", "AHK" };
 			var outp = new List<Token>(sourceTokens.Count);
 			var includeDepth = 0;
 
@@ -1147,25 +1066,24 @@ namespace Keysharp.Parsing.Syntax
 			{
 				includeFile = System.IO.Path.GetFullPath(includeFile);
 
-				if (!includeFile.IsNamedPipe() && !Keysharp.Internals.Scripting.CompileInputs.FileExists(includeFile))
+				if (!includeFile.IsNamedPipe() && !System.IO.File.Exists(includeFile))
 					throw new Keysharp.Builtins.ParseException($"--include file not found: {includeFile}");
 
-				if (AddIncluded(declarationRoot, includeFile))
+				if (_included.Add(includeFile))
 				{
-					var included = LexIncludedFile(includeFile, out var includedLexer);
+					var included = LexIncludedFile(includeFile, out var includedDiagnostics);
 					MarkInclusion(included, 0);
-					PreprocessFile(includedLexer, included, System.IO.Path.GetDirectoryName(includeFile), true, declarationRoot, includedFile: true);
+					PreprocessFile(included, System.IO.Path.GetDirectoryName(includeFile), includedDiagnostics, true, "__Init");
 					outp.Add(new Token(TokenKind.Newline, "\n", 0, 0, 0, 0, true, includeFile));
 				}
 			}
 
-			PreprocessFile(sourceLexer, sourceTokens, _includeDir, true, declarationRoot);
+			PreprocessFile(sourceTokens, _includeDir, sourceDiagnostics, true, "__Init");
 			return outp;
 
-			void PreprocessFile(Lexer lexer, List<Token> src, string includeDir, bool backCompat,
-				ModuleDeclarationKey declarationModule, bool includedFile = false)
+			void PreprocessFile(List<Token> src, string includeDir, IReadOnlyList<string> lexDiagnostics, bool backCompat, string module)
 			{
-				var lexDiagnostic = lexer.Diagnostics.FirstOrDefault();
+				var lexDiagnostic = lexDiagnostics?.FirstOrDefault();
 				var (diagnosticLine, diagnosticColumn) = LexDiagnosticPosition(lexDiagnostic);
 				var diagnosticFile = src.Count > 0 ? src[0].File : null;
 
@@ -1178,27 +1096,10 @@ namespace Keysharp.Parsing.Syntax
 
 				int i = 0;
 				var curDir = includeDir;
-				HotstringDeclarationOptions hotstringOptions = default;
 				while (i < src.Count)
 				{
 					var t = src[i];
 					bool emit = Emit();
-					if (includedFile && t.Kind == TokenKind.EOF) { i++; continue; }
-					if (t.Kind == TokenKind.HotstringBody)
-					{
-						// The lexer stopped at this body, the last token so far, as only this pass knows its module's options.
-						var reported = lexer.Diagnostics.Count;
-						lexer.Resume(src, hotstringOptions.BodyIsCode(lexer.PendingBody));
-						DropTrivia(src, i);
-						if (t.Inclusion != 0)
-							for (var k = i; k < src.Count; k++) src[k] = src[k] with { Inclusion = t.Inclusion };
-						if (lexDiagnostic == null && lexer.Diagnostics.Count > reported)
-						{
-							lexDiagnostic = lexer.Diagnostics[reported];
-							(diagnosticLine, diagnosticColumn) = LexDiagnosticPosition(lexDiagnostic);
-						}
-						continue;
-					}
 					if (lexDiagnostic != null && (t.Line > diagnosticLine || (t.Line == diagnosticLine && t.Column >= diagnosticColumn)))
 					{
 						if (emit)
@@ -1223,26 +1124,26 @@ namespace Keysharp.Parsing.Syntax
 							}
 						}
 						i = j;
-						var path = ResolveIncludePath(fileToks, curDir, t, declarationModule, backCompat, out var ignoreMissing);
+						var path = ResolveIncludePath(fileToks, curDir, t, backCompat, out var ignoreMissing);
 						if (path == null) continue;
 						var isPipe = path.IsNamedPipe();
-						if (!isPipe && Keysharp.Internals.Scripting.CompileInputs.DirectoryExists(path))
+						if (!isPipe && System.IO.Directory.Exists(path))
 						{
 							_scratchListTokens.Return(fileToks);
 							curDir = path;
 							continue;
 						}
 						// Missing *i paths also count as included; #IncludeAgain can retry them.
-						if (!AddIncluded(declarationModule, path) && !nameTok.IsKeyword("includeagain")) continue;
-						if (!isPipe && !Keysharp.Internals.Scripting.CompileInputs.FileExists(path))
+						if (!_included.Add(path) && !nameTok.IsKeyword("includeagain")) continue;
+						if (!isPipe && !System.IO.File.Exists(path))
 						{
 							_scratchListTokens.Return(fileToks);
 							if (!ignoreMissing) throw IncludeNotFound(t, path);
 							continue;
 						}
 						List<Token> included;
-						Lexer includedLexer;
-						try { included = LexIncludedFile(path, out includedLexer); }
+						IReadOnlyList<string> diagnostics;
+						try { included = LexIncludedFile(path, out diagnostics); }
 						catch (Exception ex) when (isPipe && ex is System.IO.IOException or UnauthorizedAccessException)
 						{
 							_scratchListTokens.Return(fileToks);
@@ -1257,7 +1158,7 @@ namespace Keysharp.Parsing.Syntax
 						}
 						outp.Add(new Token(TokenKind.Newline, "\n", 0, 0, 0, 0, true, path));
 						MarkInclusion(included, t.Inclusion);
-						PreprocessFile(includedLexer, included, System.IO.Path.GetDirectoryName(path), backCompat, declarationModule, includedFile: true);
+						PreprocessFile(included, System.IO.Path.GetDirectoryName(path), diagnostics, backCompat, module);
 						includeDepth--;
 						_scratchListTokens.Return(fileToks);
 						continue;
@@ -1306,15 +1207,6 @@ namespace Keysharp.Parsing.Syntax
 						_scratchListTokens.Return(cond);
 						continue;
 					}
-					// Only creating a module changes the mode, not reopening one.
-					if (_declarationContext.Follow(src, i, emit, ref declarationModule, ref hotstringOptions))
-					{
-						if (knownModules.TryAdd(declarationModule, (t.File, t.Line)))
-							backCompat = rootBackCompat;
-						else if (knownModules[declarationModule] is var created && created.Line == t.Line
-							&& SourcePathComparer.Equals(created.File, t.File))
-							ErrorAt(t, "#Module in duplicate #Include.");
-					}
 					if (emit)
 					{
 						if (t.Kind == TokenKind.LBrace)
@@ -1324,8 +1216,25 @@ namespace Keysharp.Parsing.Syntax
 						if (i + 2 < src.Count && nameTok.IsKeyword("requires") && RequiresBackCompat(src[i + 2].Text) is { } compatible)
 						{
 							backCompat = compatible;
-							if (!rootBackCompatSet && declarationModule == declarationRoot && SourcePathComparer.Equals(moduleFile, t.File) && scopes.Count == 0)
+							if (!rootBackCompatSet && module.Equals("__Init", StringComparison.OrdinalIgnoreCase) && SourcePathComparer.Equals(moduleFile, t.File) && scopes.Count == 0)
 								(rootBackCompat, rootBackCompatSet) = (compatible, true);
+						}
+						else if (i + 2 < src.Count && nameTok.IsKeyword("module"))
+						{
+							var argument = src[i + 2].Text;
+							// A nested module is a module of its own, so its whole name is the key.
+							for (var k = i + 3; k + 1 < src.Count && src[k].Kind == TokenKind.Colon && !src[k].LeadingWhitespace
+								&& src[k + 1].Kind == TokenKind.Identifier && !src[k + 1].LeadingWhitespace; k += 2)
+								argument += ":" + src[k + 1].Text;
+							// The initial module holds the file's modules, so `__Init:Name` is the module Name, as the lowerer's
+							// DeclareModule has it.
+							var mainScript = SourcePathComparer.Equals(moduleFile, _mainScriptPath);
+							for (int colon; (colon = argument.IndexOf(':')) > 0 && IsInitialModule(argument.AsSpan(0, colon), mainScript);)
+								argument = argument[(colon + 1)..];
+							if (IsInitialModule(argument, mainScript)) argument = "__Init";
+							// Only creating a module changes the mode, not reopening one.
+							if (knownModules.Add(argument)) backCompat = rootBackCompat;
+							module = argument;
 						}
 
 						if (nameTok.IsKeyword("errorstdout"))
@@ -1347,8 +1256,7 @@ namespace Keysharp.Parsing.Syntax
 				}
 			}
 
-			string ResolveIncludePath(List<Token> fileToks, string baseDir, Token directive, ModuleDeclarationKey module, bool backCompat,
-				out bool ignoreMissing)
+			string ResolveIncludePath(List<Token> fileToks, string baseDir, Token directive, bool backCompat, out bool ignoreMissing)
 			{
 				ignoreMissing = false;
 				if (fileToks.Count == 0) return null;
@@ -1373,21 +1281,21 @@ namespace Keysharp.Parsing.Syntax
 				// Library names are literal; ordinary paths expand built-in variables.
 				if (file.Length >= 2 && file[0] == '<' && file[^1] == '>')
 				{
-					// A library is searched for from the file of the module open here, as in AutoHotkey: the main script's
-					// modules and AHK are the main script's, whichever file has the section.
-					var searchFrom = module.InMainScript && !declarationRoot.InMainScript ? _mainScriptPath : moduleFile;
 					var path = FindLibraryFile(file[1..^1].Trim(), scriptDir, libExts,
-						directive.File == null ? baseDir : System.IO.Path.GetDirectoryName(directive.File), searchFrom, _mainScriptPath, backCompat);
+						directive.File == null ? baseDir : System.IO.Path.GetDirectoryName(directive.File), moduleFile, _mainScriptPath, backCompat);
 					if (path == null && !ignoreMissing)
 						throw new Keysharp.Builtins.ParseException(Diagnostic(directive, $"#Include library not found: {file}"));
 					return path;
 				}
-				file = Keysharp.Internals.Scripting.ModulePaths.NormalizeSeparators(
-					Keysharp.Internals.Scripting.ModulePaths.Expand(file, scriptDir, directive.File ?? _includeDir, _mainScriptPath));
+				file = NormalizeDirectiveSeparators(ExpandPathVars(file, scriptDir, directive.File ?? _includeDir, _mainScriptPath));
 				try { return System.IO.Path.GetFullPath(System.IO.Path.IsPathRooted(file) ? file : System.IO.Path.Combine(baseDir, file)); }
 				catch { if (ignoreMissing) return null; throw IncludeNotFound(directive, file); }
 			}
 		}
+
+		// A name of the file's initial module, which the main script also calls __Main.
+		private static bool IsInitialModule(ReadOnlySpan<char> name, bool mainScript) =>
+			name.Equals("__Init", StringComparison.OrdinalIgnoreCase) || mainScript && name.Equals("__Main", StringComparison.OrdinalIgnoreCase);
 
 		private static (int Line, int Column) LexDiagnosticPosition(string diagnostic)
 		{
@@ -1412,33 +1320,27 @@ namespace Keysharp.Parsing.Syntax
 				tokens[i] = tokens[i] with { Inclusion = _includeParents.Count };
 		}
 
-		// An included file's EOF is dropped where it is preprocessed, which is also where a file's lexing resumes.
-		private List<Token> LexIncludedFile(string path, out Lexer lexer)
+		private List<Token> LexIncludedFile(string path, out IReadOnlyList<string> lexDiagnostics)
 		{
-			var text = _includedSources[path] = Keysharp.Internals.Scripting.CompileInputs.ReadAllText(path);
-			lexer = new Lexer(text, path);
-			return LexForParsing(lexer);
+			var lexer = new Lexing.Lexer(_includedSources[path] = System.IO.File.ReadAllText(path), path);
+			var toks = LexForParsing(lexer);
+			lexDiagnostics = lexer.Diagnostics;
+			if (toks.Count > 0 && toks[^1].Kind == TokenKind.EOF) toks.RemoveAt(toks.Count - 1);   // drop the included EOF
+			return toks;
 		}
 
 		/// <summary>
 		/// Lexes and drops the trivia the lossless lexer emits for other consumers. Every path into the parser — the
-		/// main file and each <c>#Include</c>d one, and each resumed run — must drop it, or trivia reaches the parser.
+		/// main file and each <c>#Include</c>d one — must come through here, or trivia reaches the parser.
+		/// RemoveAll compacts in place; a <c>Where(…).ToList()</c> copies the whole list and costs more than the
+		/// trivia it removes.
 		/// </summary>
-		private static List<Token> LexForParsing(Lexer lexer)
+		private static List<Token> LexForParsing(Lexing.Lexer lexer)
 		{
 			var tokens = lexer.Tokenize();
-			DropTrivia(tokens, 0);
+			_ = tokens.RemoveAll(token => token.Kind is TokenKind.Comment or TokenKind.Directive
+				or TokenKind.ContinuationDelimiter);
 			return tokens;
-		}
-
-		// Compacts in place from start; copying the list without the trivia costs more than the trivia it removes.
-		private static void DropTrivia(List<Token> tokens, int start)
-		{
-			var kept = start;
-			for (var i = start; i < tokens.Count; i++)
-				if (tokens[i].Kind is not (TokenKind.Comment or TokenKind.Directive or TokenKind.ContinuationDelimiter))
-					tokens[kept++] = tokens[i];
-			tokens.RemoveRange(kept, tokens.Count - kept);
 		}
 
 		/// <summary>
@@ -1530,6 +1432,78 @@ namespace Keysharp.Parsing.Syntax
 
 		// File extensions tried for a library include, Keysharp-native first then AHK-compatible.
 		private static readonly string[] libExts = { ".ks", ".ahk" };
+
+		// The Lib folders searched after the script's own: the user libraries, then the standard library beside the
+		// executable. Compiled output names a file in one by its marker rather than by its path.
+		internal static IEnumerable<(string Dir, string Marker)> SharedLibraryDirs()
+		{
+			string docs = null, exeDir = null;
+			// The accessor, not GetFolderPath: an unverified Documents path still counts (see A_MyDocuments).
+			try { docs = Keysharp.Builtins.Accessors.A_MyDocuments; } catch { }
+			try { exeDir = System.IO.Path.GetDirectoryName(Environment.ProcessPath); } catch { }
+
+			if (!string.IsNullOrEmpty(docs))
+			{
+				yield return (System.IO.Path.Combine(docs, "Keysharp", "Lib"), "<UserLib>/");
+				yield return (System.IO.Path.Combine(docs, "AutoHotkey", "Lib"), "<UserLib>/");
+			}
+
+			if (!string.IsNullOrEmpty(exeDir))
+				yield return (System.IO.Path.Combine(exeDir, "Lib"), "<StdLib>/");
+		}
+
+		// Built-in variables AutoHotkey permits inside an #include path (the compile-time set). Restricting to this
+		// list keeps parsing from invoking accessors with side effects or runtime-only state.
+		private static readonly HashSet<string> includePathVars = new(System.StringComparer.OrdinalIgnoreCase)
+		{
+			"A_AhkPath", "A_AppData", "A_AppDataCommon", "A_ComputerName", "A_ComSpec", "A_Desktop", "A_DesktopCommon",
+			"A_IsCompiled", "A_LineFile", "A_MyDocuments", "A_ProgramFiles", "A_Programs", "A_ProgramsCommon",
+			"A_ScriptDir", "A_ScriptFullPath", "A_ScriptName", "A_Space", "A_StartMenu", "A_StartMenuCommon",
+			"A_Startup", "A_StartupCommon", "A_Tab", "A_Temp", "A_UserName", "A_WinDir"
+		};
+
+		// Expands %BuiltInVar% references in a path string. The script's own variables come from the caller (the parse
+		// context), which is the script being compiled, whatever script is running; the rest come from the Accessors
+		// built-ins (restricted to includePathVars). An unrecognized %name% (or one that can't be resolved, such as the
+		// file name of a script compiled from text) is left verbatim, matching AutoHotkey's "interpreted literally" rule.
+		internal static string ExpandPathVars(string s, string scriptDir, string lineFile, string mainScriptPath)
+		{
+			if (string.IsNullOrEmpty(s) || s.IndexOf('%') < 0) return s;
+			return ExpandPathRegEx().Replace(s, m =>
+			{
+				var name = m.Groups[1].Value;
+				if (!includePathVars.Contains(name)) return m.Value;
+				if (name.Equals("A_ScriptDir", System.StringComparison.OrdinalIgnoreCase)) return scriptDir ?? m.Value;
+				if (name.Equals("A_LineFile", System.StringComparison.OrdinalIgnoreCase)) return lineFile ?? m.Value;
+				if (name.Equals("A_ScriptFullPath", System.StringComparison.OrdinalIgnoreCase)) return mainScriptPath ?? m.Value;
+				if (name.Equals("A_ScriptName", System.StringComparison.OrdinalIgnoreCase)) return System.IO.Path.GetFileName(mainScriptPath) ?? m.Value;
+				try
+				{
+					var prop = typeof(Keysharp.Builtins.Accessors).GetProperty(name,
+						System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.IgnoreCase);
+					return prop?.GetValue(null)?.ToString() ?? m.Value;
+				}
+				catch { return m.Value; }
+			});
+		}
+
+		/// <summary>
+		/// Maps the path separators of a compile-time directive path (<c>#Include</c>, <c>#Import</c>, <c>#CSharp</c>)
+		/// onto the host's. Such a path is a literal written by the script author and never carries user data, so the
+		/// separator set is fixed by the LANGUAGE — '\' and '/' both separate components on every platform — rather
+		/// than by the host filesystem. Without this, an AHK-ecosystem `#Include Lib\Thing.ahk` resolves on Unix to a
+		/// single file whose NAME contains a backslash and fails. Windows needs no mapping: Path.GetFullPath already
+		/// folds '/' to '\'. The cost is that a Unix file with a literal '\' in its name cannot be named by a
+		/// directive (rename it, or read it at run time), which is the better trade — a botched unzip of a
+		/// Windows-authored archive is the one realistic way such a file appears, and resolving to it is never meant.
+		/// <paramref name="sep"/> defaults to the host separator and exists so the Unix mapping stays testable from a
+		/// Windows host.
+		/// </summary>
+		internal static string NormalizeDirectiveSeparators(string path, char sep = '\0')
+		{
+			if (sep == '\0') sep = System.IO.Path.DirectorySeparatorChar;
+			return sep == '\\' || string.IsNullOrEmpty(path) || path.IndexOf('\\') < 0 ? path : path.Replace('\\', sep);
+		}
 
 		private static bool IsCondDirective(string name) =>
 			name.Equals("if", System.StringComparison.OrdinalIgnoreCase) || name.Equals("elif", System.StringComparison.OrdinalIgnoreCase)
@@ -1719,24 +1693,21 @@ namespace Keysharp.Parsing.Syntax
 			var staticInits = new List<Stmt>();     // `static x.y := z` member/index-target static initializers
 			var instanceInits = new List<Stmt>();   // `x.y := z` member/index-target instance initializers
 			var classImports = new List<ImportDirective>();   // `#import` directives → class-scoped bindings (Lowerer)
+			string classRequires = null;
 			List<CSharpDirective> classCSharp = null;
-			// As in AutoHotkey, the static __Init begins with the class and __Init with the first instance initializer.
-			var staticMode = ModeAt(start.Inclusion);
-			(bool Set, bool? Mode) instanceMode = default;
-			void BeginInstanceInit(int inclusion)
-			{
-				if (!instanceMode.Set) instanceMode = (true, ModeAt(inclusion));
-			}
-			// A class starts with the enclosing class's or module's #StructPack, and its own ends with it.
-			var enclosingPack = _structPack;
+			long structPack = 0;   // #StructPack alignment in effect for subsequent typed fields (0 = default)
 			SkipNewlines();
 			while (!At(TokenKind.RBrace) && !At(TokenKind.EOF))
 			{
 				var p = _pos;
+				// A directive in the class body (e.g. `#Requires AutoHotkey v2.1` sets the class's compatibility mode).
 				if (At(TokenKind.Hash))
 				{
 					var dir = (DirectiveStmt)ParseDirective();
-					if (dir.Name.Equals("StructPack", System.StringComparison.OrdinalIgnoreCase)) { }   // ParseDirective applied it
+					if (dir.Name.Equals("Requires", System.StringComparison.OrdinalIgnoreCase)) classRequires = dir.Args;
+					// #StructPack [1|2|4|8] sets the max alignment for subsequent typed fields (0/omitted resets to default).
+					else if (dir.Name.Equals("StructPack", System.StringComparison.OrdinalIgnoreCase))
+						structPack = long.TryParse((dir.Args ?? "").AsSpan().Trim(), out var sp) ? sp : 0;
 					// A class-body `#import` scopes its bindings to this class (retained for the Lowerer instead of
 					// being silently discarded).
 					else if (dir is ImportDirective imp) classImports.Add(imp);
@@ -1783,12 +1754,10 @@ namespace Keysharp.Parsing.Syntax
 					}
 					SkipNewlines();
 					ClassMethod method;
-					bool? mode;
 					if (Match(TokenKind.FatArrow))
-						method = new ClassMethod(symbol, ps, null, ParseCallable(() => ParseExpression(1), out mode), isStatic, true);
+						method = new ClassMethod(symbol, ps, null, ParseCallable(() => ParseExpression(1)), isStatic, true);
 					else
-						method = new ClassMethod(symbol, ps, ParseCallable(ParseBlock, out mode), null, isStatic, true);
-					method.BackCompat = mode;
+						method = new ClassMethod(symbol, ps, ParseCallable(ParseBlock), null, isStatic, true);
 					methods.Add(method);
 					operatorTokens.Add(method, symbolToken);
 				}
@@ -1797,12 +1766,10 @@ namespace Keysharp.Parsing.Syntax
 					var mname = Advance().Text;
 					var ps = ParseParamList();
 					SkipNewlines();
-					bool? mode;
-					var method = Match(TokenKind.FatArrow)
-						? new ClassMethod(mname, ps, null, ParseCallable(() => ParseExpression(1), out mode), isStatic)
-						: new ClassMethod(mname, ps, ParseCallable(ParseBlock, out mode), null, isStatic);
-					method.BackCompat = mode;
-					methods.Add(method);
+					if (Match(TokenKind.FatArrow))
+						methods.Add(new ClassMethod(mname, ps, null, ParseCallable(() => ParseExpression(1)), isStatic));
+					else
+						methods.Add(new ClassMethod(mname, ps, ParseCallable(ParseBlock), null, isStatic));
 				}
 				else if (At(TokenKind.Identifier))
 				{
@@ -1820,11 +1787,7 @@ namespace Keysharp.Parsing.Syntax
 						if (At(TokenKind.LBrace))   // property body, possibly with the brace on the next line
 						{
 							if (!isStatic && indexParams.Count == 0 && fname.Equals("union", System.StringComparison.OrdinalIgnoreCase) && IsUnionBlock())
-							{
-								var firstOfUnion = fields.Count;
-								ParseUnionBlock(fields);
-								if (fields.FindIndex(firstOfUnion, field => field.Init != null) >= 0) BeginInstanceInit(nameToken.Inclusion);
-							}
+								ParseUnionBlock(fields, structPack);
 							else
 								properties.Add(ParsePropertyBody(fname, indexParams, isStatic));
 							break;
@@ -1839,12 +1802,10 @@ namespace Keysharp.Parsing.Syntax
 								Line = nameToken.Line, Column = nameToken.Column, File = nameToken.File
 							};
 							(isStatic ? staticInits : instanceInits).Add(stmt);
-							if (!isStatic) BeginInstanceInit(nameToken.Inclusion);
 						}
 						else if (Match(TokenKind.FatArrow))
 						{
-							properties.Add(new ClassProperty(fname, indexParams, null, ParseCallable(() => ParseExpression(1), out var mode), null, null, isStatic)
-							{ GetBackCompat = mode });
+							properties.Add(new ClassProperty(fname, indexParams, null, ParseCallable(() => ParseExpression(1)), null, null, isStatic));
 							break;
 						}
 						else if (At(TokenKind.Colon))   // typed struct field `name : Type [:= init]`
@@ -1852,13 +1813,11 @@ namespace Keysharp.Parsing.Syntax
 							Advance();
 							var typeExpr = ParseFieldType();
 							Expr tinit = Match(TokenKind.Assign) ? ParseExpression(1) : null;
-							if (tinit != null && !isStatic) BeginInstanceInit(nameToken.Inclusion);
-							fields.Add(new ClassField(fname, tinit, isStatic, typeExpr, _structPack));
+							fields.Add(new ClassField(fname, tinit, isStatic, typeExpr, structPack));
 						}
 						else
 						{
 							Expr init = Match(TokenKind.Assign) ? ParseExpression(1) : null;
-							if (init != null && !isStatic) BeginInstanceInit(nameToken.Inclusion);
 							fields.Add(new ClassField(fname, init, isStatic));
 						}
 						// Another comma-separated field may follow, after a trailing comma on the next line.
@@ -1888,11 +1847,9 @@ namespace Keysharp.Parsing.Syntax
 				}
 			}
 			Expect(TokenKind.RBrace, isStruct ? "struct body" : "class body");
-			_structPack = enclosingPack;
 			return new ClassDecl(name, baseName, fields, methods, properties, nested, isStruct)
 			{
-				StaticBackCompat = staticMode, InstanceBackCompat = instanceMode.Set ? instanceMode.Mode : staticMode,
-				Imports = classImports, StaticInit = staticInits, InstanceInit = instanceInits, CSharpBlocks = classCSharp,
+				Requires = classRequires, Imports = classImports, StaticInit = staticInits, InstanceInit = instanceInits, CSharpBlocks = classCSharp,
 				Line = start.Line, Column = start.Column, File = start.File,
 			};
 		}
@@ -1916,7 +1873,7 @@ namespace Keysharp.Parsing.Syntax
 
 		// A union block holds only typed field declarations, each but the first taking the first one's offset, so the
 		// union is as large as its largest member. [v2.1-alpha.34+]
-		private void ParseUnionBlock(List<ClassField> fields)
+		private void ParseUnionBlock(List<ClassField> fields, long structPack)
 		{
 			Expect(TokenKind.LBrace, "union block");
 			SkipNewlines();
@@ -1929,7 +1886,7 @@ namespace Keysharp.Parsing.Syntax
 				Advance();   // :
 				var typeExpr = ParseFieldType();
 				Expr init = Match(TokenKind.Assign) ? ParseExpression(1) : null;
-				fields.Add(new ClassField(name, init, false, typeExpr, _structPack, first));
+				fields.Add(new ClassField(name, init, false, typeExpr, structPack, first));
 				first ??= name;
 				_ = Match(TokenKind.Comma);
 				SkipNewlines();
@@ -1943,20 +1900,18 @@ namespace Keysharp.Parsing.Syntax
 			Expect(TokenKind.LBrace, "property");
 			Block getBody = null, setBody = null;
 			Expr getArrow = null, setArrow = null;
-			bool? getMode = null, setMode = null;
 			SkipNewlines();
 			while (!At(TokenKind.RBrace) && !At(TokenKind.EOF))
 			{
 				var p = _pos;
-				if (AtKeyword("get")) { Advance(); if (Match(TokenKind.FatArrow)) getArrow = ParseCallable(() => ParseExpression(1), out getMode); else { SkipNewlines(); getBody = ParseCallable(ParseBlock, out getMode); } }
-				else if (AtKeyword("set")) { Advance(); if (Match(TokenKind.FatArrow)) setArrow = ParseCallable(() => ParseExpression(1), out setMode); else { SkipNewlines(); setBody = ParseCallable(ParseBlock, out setMode); } }
+				if (AtKeyword("get")) { Advance(); if (Match(TokenKind.FatArrow)) getArrow = ParseCallable(() => ParseExpression(1)); else { SkipNewlines(); getBody = ParseCallable(ParseBlock); } }
+				else if (AtKeyword("set")) { Advance(); if (Match(TokenKind.FatArrow)) setArrow = ParseCallable(() => ParseExpression(1)); else { SkipNewlines(); setBody = ParseCallable(ParseBlock); } }
 				else Error($"expected 'get' or 'set' in property but found {Got()}");
 				if (_pos == p) Advance();
 				SkipNewlines();
 			}
 			Expect(TokenKind.RBrace, "property");
-			return new ClassProperty(name, indexParams, getBody, getArrow, setBody, setArrow, isStatic)
-			{ GetBackCompat = getMode, SetBackCompat = setMode };
+			return new ClassProperty(name, indexParams, getBody, getArrow, setBody, setArrow, isStatic);
 		}
 
 		// No-parentheses command call:  Name arg1, arg2   /   obj.Method arg   /   Name , arg (omit first).
@@ -2010,9 +1965,7 @@ namespace Keysharp.Parsing.Syntax
 					return true;
 				case TokenKind.Minus: case TokenKind.Plus: case TokenKind.Not: case TokenKind.BitNot:
 				case TokenKind.Star: case TokenKind.BitAnd: case TokenKind.LBracket:
-					// After a name or member chain these start an argument whatever follows them, as in AutoHotkey, so `F - 3` calls F.
-					// A chain that indexes is an expression, as is one before a `[`, which indexes it.
-					return !sawBracket && (!sawDot || next.Kind != TokenKind.LBracket);
+					return i + 1 < _t.Count && !_t[i + 1].LeadingWhitespace;   // unary/ref (adjacent operand) => arg; spaced => binary
 				default: return false;                                          // := / + / = etc. => expression statement
 			}
 		}
@@ -2059,11 +2012,9 @@ namespace Keysharp.Parsing.Syntax
 			RejectReservedName(name, nameTok, "a function name");
 			var ps = ParseParamList();
 			SkipNewlines();
-			bool? mode;
 			var fn = Match(TokenKind.FatArrow)
-				? new FunctionDecl(name, ps, null, ParseCallable(() => ParseExpression(1), out mode), isStatic)
-				: new FunctionDecl(name, ps, ParseCallable(ParseBlock, out mode), null, isStatic);
-			fn.BackCompat = mode;
+				? new FunctionDecl(name, ps, null, ParseCallable(() => ParseExpression(1)), isStatic)
+				: new FunctionDecl(name, ps, ParseCallable(ParseBlock), null, isStatic);
 			// Named hotkey and hotstring callbacks bypass ParseStatement.
 			(fn.Line, fn.Column, fn.File) = (nameTok.Line, nameTok.Column, nameTok.File);
 			return fn;
@@ -2669,11 +2620,12 @@ namespace Keysharp.Parsing.Syntax
 				ps = ParseParamList();
 			if (_groupDepth > 0) SkipNewlines();
 			if (At(TokenKind.LBrace))   // anonymous block-bodied function `(params) { … }`
-				return new FatArrowExpr(ps, ParseCallable(ParseBlock, out var blockMode))
-				{ BackCompat = blockMode, Name = faName, Line = start.Line, Column = start.Column, File = start.File };
+				return new FatArrowExpr(ps, ParseCallable(ParseBlock)) { Name = faName, Line = start.Line, Column = start.Column, File = start.File };
 			Expect(TokenKind.FatArrow, "fat-arrow function");
-			return new FatArrowExpr(ps, ParseCallable(() => ParseExpression(1), out var mode))
-			{ BackCompat = mode, Name = faName, Line = start.Line, Column = start.Column, File = start.File };
+			return new FatArrowExpr(ps, ParseCallable(() => ParseExpression(1))) { Name = faName, Line = start.Line, Column = start.Column, File = start.File };
 		}
+
+		[GeneratedRegex("%([A-Za-z_][A-Za-z0-9_]*)%")]
+		private static partial Regex ExpandPathRegEx();
 	}
 }

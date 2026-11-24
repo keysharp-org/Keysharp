@@ -161,20 +161,8 @@ namespace Keysharp.Builtins
 				var hPrc = prc.Handle;
 				var icon = WindowsAPI.ExtractIcon(hPrc, source, n);
 
-				// 1 means the file holds no icons at all. Icon.FromHandle does not adopt a handle, so the icon returned is a
-				// copy which owns its own, and the extracted one is released here.
-				if (icon is not (0 or 1))
-				{
-					try
-					{
-						using var borrowed = Icon.FromHandle(icon);
-						return (Icon)borrowed.Clone();
-					}
-					finally
-					{
-						_ = WindowsAPI.DestroyIcon(icon);
-					}
-				}
+				if (icon != 0)
+					return Icon.FromHandle(icon);
 
 				return Icon.ExtractAssociatedIcon(source);
 			}

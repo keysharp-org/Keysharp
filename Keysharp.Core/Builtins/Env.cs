@@ -260,11 +260,7 @@ namespace Keysharp.Builtins
 				var command = Runner.Parse(newArgs);
 
 				if (command.RequiresLauncher)
-					throw new Exception("This option is only available from the Keysharp launcher, not from a compiled script: --compile:exe, --daemon, --kpm"
-#if WINDOWS
-						+ ", --install, --uninstall, --close-instances"
-#endif
-						+ ".");
+					throw new Exception("This option is only available from the Keysharp launcher, not from a compiled script: --compile exe/exe-min, --daemon, --install, --uninstall.");
 
 				Environment.ExitCode = Runner.Execute(command);
 				throw new Flow.UserRequestedExitException();
@@ -755,8 +751,8 @@ namespace Keysharp.Builtins
 					return Errors.ValueErrorOccurred(badSwitch);
 			}
 
-			CompiledUnitLoader.Snapshot compiledUnit = null;
-			Keysharp.Components.Scripting.ScriptCompileRequest compileRequest = null;
+			string result = null;
+			byte[] compiledBytes = null;
 			string compiledPath = null;
 			var isFile = script.IsNamedPipe() || File.Exists(script);
 
@@ -771,34 +767,35 @@ namespace Keysharp.Builtins
 			}
 			else
 			{
-				compileRequest = new Keysharp.Components.Scripting.ScriptCompileRequest
+				if (!TryCompileScript(new Keysharp.Components.Scripting.ScriptCompileRequest
 				{
 					SourceText = isFile ? null : script,
 					ScriptPath = isFile ? script : null,
 					CompilationName = nameVal,
-					RuntimeDirectory = Keysharp.Internals.Os.DeploymentPaths.RuntimeDirectory,
+					RuntimeDirectory = Path.GetDirectoryName(typeof(Script).Assembly.Location),
 					Defines = defineNames ?? [],
 					IncludeFile = includeFile,
 					Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
-				};
-				var compilation = CompileService.Compile(compileRequest, mayStartDaemon: false);
+				}, out var compilation, out var componentFailure))
+					return Errors.ErrorOccurred(componentFailure);
 
-				if (!compilation.HasProgram)
-					return Errors.ErrorOccurred(compilation.ErrorText);
+				compiledBytes = compilation.AssemblyBytes;
+				result = compilation.ErrorText;
 
-				compiledUnit = compilation.Program;
+				if (compiledBytes == null)
+					return Errors.ErrorOccurred(result);
 
 				// Non-fatal #Warning text from the nested compile; the caller's console is the only place to show it.
 				if (!string.IsNullOrEmpty(compilation.WarningText))
 					Console.Error.WriteLine(compilation.WarningText);
 			}
 
-			// Relaunch a Keysharp host that understands "--script --assembly" with either a compiled script's path
-			// or "*" and the runtime graph and compile request sent through stdin. Environment.ProcessPath is only our
-			// app when published; under the dotnet host (e.g. "dotnet Keysharp.dll" while debugging from an IDE) it
-			// is "dotnet", which does not understand Keysharp's args. Prefer the native apphost that sits beside the
-			// entry assembly; fall back to "dotnet <entry.dll>", and finally to ProcessPath (single-file publish has
-			// no separate dll).
+			// Relaunch a Keysharp host that understands "--script --assembly" with either an assembly path
+			// or bytes piped as "*". Environment.ProcessPath is only our app when published; under the dotnet
+			// host (e.g. "dotnet Keysharp.dll" while debugging from an IDE) it is "dotnet", and handing
+			// Keysharp's args to dotnet makes it exit without reading stdin -- so the pipe write below
+			// would time out. Prefer the native apphost that sits beside the entry assembly; fall back to
+			// "dotnet <entry.dll>", and finally to ProcessPath (single-file publish has no separate dll).
 			if (!executable.CoerceString(out var launcher))
 				return DefaultObject;
 
@@ -841,7 +838,25 @@ namespace Keysharp.Builtins
 					launcher = Environment.ProcessPath;
 			}
 
-			var program = compiledPath == null ? Runner.ChildProgram(compiledUnit.Write, compileRequest) : null;
+			string transportPath = null;
+
+			if (compiledPath == null)
+			{
+				transportPath = Path.Combine(Path.GetTempPath(), $"keysharp-runscript-{Environment.ProcessId}-{Guid.NewGuid():N}.cks");
+
+				try
+				{
+					using var transport = new FileStream(transportPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+					transport.Write(compiledBytes);
+				}
+				catch
+				{
+					try { File.Delete(transportPath); }
+					catch (IOException) { }
+					catch (UnauthorizedAccessException) { }
+					throw;
+				}
+			}
 
 			var scriptProcess = new Process
 			{
@@ -859,7 +874,10 @@ namespace Keysharp.Builtins
 			foreach (var arg in launcherArgs)
 				scriptProcess.StartInfo.ArgumentList.Add(arg);
 
-			var info = new ScriptProcess(scriptProcess);
+			if (transportPath != null)
+				scriptProcess.StartInfo.Environment[Runner.RunScriptAssemblyEnvironmentVariable] = transportPath;
+
+			var info = new ScriptProcess(scriptProcess, transportPath);
 			var ownerScheduler = cb == null ? null : Script.TheScript?.EventScheduler;
 
 			if (!info.AttachExitCallback(cb, ownerScheduler))
@@ -872,8 +890,6 @@ namespace Keysharp.Builtins
 			{
 				_ = scriptProcess.Start();
 				info.CaptureIdentity();
-				if (program != null)
-					info.SendProgram(program);
 			}
 			catch
 			{
@@ -942,24 +958,47 @@ namespace Keysharp.Builtins
 				return DefaultObject;
 
 			var isFile = source.IsNamedPipe() || File.Exists(source);
-			var result = CompileService.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest
+			if (!TryCompileScript(new Keysharp.Components.Scripting.ScriptCompileRequest
 			{
 				SourceText = isFile ? null : source,
 				ScriptPath = isFile ? source : null,
 				CompilationName = isFile ? Path.GetFileNameWithoutExtension(source) : "CompileScript",
-				RuntimeDirectory = Keysharp.Internals.Os.DeploymentPaths.RuntimeDirectory,
+				RuntimeDirectory = Path.GetDirectoryName(typeof(Script).Assembly.Location),
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
 				AllowPackageRestore = false,
-			}, mayStartDaemon: false);
-
-			if (result.CompilerMissing)
-				return Errors.ErrorOccurred(result.ErrorText);
+			}, out var result, out var failure))
+				return Errors.ErrorOccurred(failure);
 
 			static IEnumerable<string> Lines(string text)
 				=> (text ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-			var success = result.HasProgram;
+			var success = result.AssemblyBytes != null;
 			return ScriptCheckResult(success, success ? [] : Lines(result.ErrorText), Lines(result.WarningText));
+		}
+
+		private static bool TryCompileScript(Keysharp.Components.Scripting.ScriptCompileRequest request,
+			out (byte[] AssemblyBytes, string ErrorText, string WarningText) result, out string failure)
+		{
+			result = default;
+			failure = null;
+
+			if (CompileDaemonClient.Enabled)
+			{
+				var reply = CompileDaemonClient.TryCompile(request);
+
+				if (!CompileDaemonClient.ShouldRetryLocally(reply, request.AllowPackageRestore))
+				{
+					result = (reply.AssemblyBytes, reply.ErrorText, reply.WarningText);
+					return true;
+				}
+			}
+
+			if (!ScriptingComponentRegistry.TryGetCompiler(out var compiler, out failure))
+				return false;
+
+			var compilation = compiler.Compile(request);
+			result = (compilation.AssemblyBytes, compilation.ErrorText, compilation.WarningText);
+			return true;
 		}
 
 		private static KeysharpObject ScriptCheckResult(bool isValid, IEnumerable<string> errors, IEnumerable<string> warnings)

@@ -43,7 +43,7 @@ namespace Keysharp.Runtime
 				// only members prefixed with "static" are placed on the class static instance.
 				// Native built-ins can still implement prototype members as CLR static methods
 				// which accept an explicit `@this` argument when that is more convenient.
-				var isBuiltin = !Keywords.IsProgramNamespace(t.Namespace);
+				var isBuiltin = script.ProgramType.Namespace != t.Namespace;
 
 				// Every module object is a Module, whichever module it is, so each has Module's prototype, as in AutoHotkey.
 				if (IsModule(t))
@@ -54,8 +54,6 @@ namespace Keysharp.Runtime
 
 				_ = proto.EnsureOwnProps();
 				_ = staticInst.EnsureOwnProps();
-
-				var members = new DeclaredMembers(t, fromMetadata: !isBuiltin);
 
 				// Get all static and instance methods
 				MethodInfo[] methods;
@@ -81,7 +79,7 @@ namespace Keysharp.Runtime
 						.ToArray();
 				}
 				else
-					methods = members.GetMethods();
+					methods = t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
 				foreach (var method in methods)
 				{
@@ -158,7 +156,7 @@ namespace Keysharp.Runtime
 						.Select(mph => mph.pi)
 						.ToArray();
 				else
-					properties = members.GetProperties();
+					properties = t.GetProperties(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
 				foreach (var prop in properties)
 				{
@@ -248,7 +246,7 @@ namespace Keysharp.Runtime
 				if (t != typeof(KeysharpFunc) && t != typeof(Any))
 					staticInst.SetBaseInternal(script.Vars.Statics[t.BaseType]);
 
-				var nestedTypes = members.GetNestedTypes();
+				var nestedTypes = t.GetNestedTypes(BindingFlags.Public);
 
 				foreach (var nestedType in nestedTypes)
 				{
@@ -298,7 +296,7 @@ namespace Keysharp.Runtime
 		/// </summary>
 		internal static bool IsNestedInClass(Type type, Script script) =>
 			type.DeclaringType != null
-			&& type.DeclaringType != script.ProgramType && !script.Units.IsProgramType(type.DeclaringType)
+			&& type.DeclaringType != script.ProgramType
 			&& !IsModule(type.DeclaringType);
 
 		/// <summary>
@@ -324,8 +322,7 @@ namespace Keysharp.Runtime
 		// Most members carry no such attribute, which IsDefined answers without the arrays GetCustomAttribute builds even
 		// when nothing matches.
 		public static string GetUserDeclaredName(MemberInfo mb) =>
-			mb is Type type && typeof(Module).IsAssignableFrom(type) && CompiledUnitLoader.GetModuleName(type) is { } moduleName ? moduleName
-			: mb.IsDefined(typeof(UserDeclaredNameAttribute), false) ? mb.GetCustomAttribute<UserDeclaredNameAttribute>().Name : null;
+			mb.IsDefined(typeof(UserDeclaredNameAttribute), false) ? mb.GetCustomAttribute<UserDeclaredNameAttribute>().Name : null;
 
 		public static object SetObject(object item, params object[] args)
 		{

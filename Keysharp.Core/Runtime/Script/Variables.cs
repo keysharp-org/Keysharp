@@ -1,5 +1,4 @@
 using Keysharp.Builtins;
-using Keysharp.Internals.Scripting;
 
 namespace Keysharp.Runtime
 {
@@ -14,8 +13,7 @@ namespace Keysharp.Runtime
 		private readonly ConcurrentDictionary<Type, ModuleScope> modules = new();
 		// Physical members use (declaring type, CLR name); classes and nested built-in modules use (their type, null).
 		internal readonly ConcurrentDictionary<(Type, string), VarRef> VariableRefs = new();
-		// The graph's module types, which grow with each run-time import.
-		private Type[] ProgramModules => script.Units.ModuleTypes;
+		private readonly Lazy<Type[]> programModules;
 		// Defensive fallback for a script with no modules at all (the generated program always has the main module,
 		// so this is effectively never used).
 		private Dictionary<string, ScriptVar> programVars;
@@ -24,25 +22,50 @@ namespace Keysharp.Runtime
 		internal Dictionary<string, ScriptVar> GlobalVars => GetModuleVars(script.CurrentModuleType);
 		// All modules and their global-variable stores, in declaration order, for ListVars.
 		internal IEnumerable<KeyValuePair<Type, KeyValuePair<string, ScriptVar>[]>> AllModuleVars =>
-			ProgramModules.Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
+			programModules.Value.Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
 		private readonly Type defaultModuleType;
-		private readonly ConcurrentDictionary<Type, Ahk> ahkObjects = new();
+		private readonly Lazy<Type> ahkModuleType;
 		internal Type DefaultModuleType => defaultModuleType;
 
 		internal Variables(Script script)
 		{
 			this.script = script ?? throw new ArgumentNullException(nameof(script));
+			programModules = new(FindProgramModules);
+			ahkModuleType = new(() => programModules.Value.FirstOrDefault(type => type.Name == "AHK"));
 			Prototypes = new(null, RegisterProgramClass);
 			Statics = new(null, RegisterProgramClass);
-			defaultModuleType = script.Units.EntryModuleType;
+			// Generated programs name their main module, so startup need not enumerate every nested type.
+			var main = script.ProgramType?.GetNestedType(Keywords.MainModuleName);
+			defaultModuleType = main != null && Script.IsModule(main) ? main : programModules.Value.FirstOrDefault();
+		}
+
+		private Type[] FindProgramModules()
+		{
+			var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+			// A module class can be declared inside another: a nested module's in its parent's, and an imported file's other
+			// modules' in the file's initial module's.
+			var found = new List<Type>();
+			void AddModules(Type[] types)
+			{
+				foreach (var type in types)
+					if (Script.IsModule(type))
+					{
+						found.Add(type);
+						AddModules(type.GetNestedTypes(flags));
+					}
+			}
+			if (script.ProgramType != null) AddModules(script.ProgramType.GetNestedTypes(flags));
+			return [.. found];
 		}
 
 		// Only classes the script uses need registry entries. A class is the script's when it and each type around it, up
-		// to its module, is public, as generated classes are and as built-in classes are found.
+		// to the program type, is public, as generated classes are and as built-in classes are found.
 		internal bool RegisterProgramClass(Type type)
 		{
 			// Nesting is tested first, as it alone settles a lookup of a built-in type which has no entry.
-			if (!script.Units.OwnsClass(type)) return false;
+			for (var nested = type; nested != script.ProgramType; nested = nested.DeclaringType)
+				if (!nested.IsNestedPublic)
+					return false;
 
 			if (!typeof(Any).IsAssignableFrom(type))
 				return false;
@@ -53,56 +76,20 @@ namespace Keysharp.Runtime
 
 		private sealed class ModuleScope(Type type)
 		{
-			private readonly Lock sync = new();
 			// Module identity is available without reflecting over its variables, functions and classes.
-			private ModuleNames names;
-			internal readonly Type Type = type;
+			private readonly Lazy<ModuleNames> names = new(() => new ModuleNames(type));
 			internal Module Instance;
 
-			private ModuleNames Names => Volatile.Read(ref names) ?? Build();
-			internal Dictionary<string, ScriptVar> Variables => Names.Variables;
-			internal KeyValuePair<string, ScriptVar>[] OriginalFields => Names.OriginalFields;
-			internal HashSet<string> Imported => Names.Imported;
-
-			private ModuleNames Build()
-			{
-				lock (sync)
-					return names ??= new ModuleNames(Type, Script.TheScript?.Units?.ImportsOf(Type) ?? []);
-			}
-
-			/// <summary>
-			/// Adds the names a run-time import's sections reopening this module declare. The names are replaced as a whole,
-			/// keeping the variables the module has, so a reader sees them before or after.
-			/// </summary>
-			internal void Extend(Type extension, CompiledImportTable.Entry[] imports)
-			{
-				lock (sync)
-					Volatile.Write(ref names, new ModuleNames(names ?? new ModuleNames(Type, Script.TheScript.Units.ImportsOf(Type)),
-						new ModuleNames(extension, imports)));
-			}
+			internal Dictionary<string, ScriptVar> Variables => names.Value.Variables;
+			internal KeyValuePair<string, ScriptVar>[] OriginalFields => names.Value.OriginalFields;
 		}
 
 		private sealed class ModuleNames
 		{
 			internal readonly Dictionary<string, ScriptVar> Variables;
 			internal readonly KeyValuePair<string, ScriptVar>[] OriginalFields;
-			// The names that are imports, which the module does not declare.
-			internal readonly HashSet<string> Imported = new(StringComparer.OrdinalIgnoreCase);
 
-			// A module's names with those reopened sections add: a name the module has stays its own.
-			internal ModuleNames(ModuleNames module, ModuleNames extension)
-			{
-				Variables = new Dictionary<string, ScriptVar>(module.Variables, StringComparer.OrdinalIgnoreCase);
-				Imported.UnionWith(module.Imported);
-				var fields = module.OriginalFields.ToList();
-				foreach (var (name, variable) in extension.Variables)
-					if (Variables.TryAdd(name, variable) && extension.Imported.Contains(name))
-						Imported.Add(name);
-				fields.AddRange(extension.OriginalFields.Where(field => !module.Variables.ContainsKey(field.Key)));
-				OriginalFields = [.. fields];
-			}
-
-			internal ModuleNames(Type type, CompiledImportTable.Entry[] imports)
+			internal ModuleNames(Type type)
 			{
 				var declared = GatherTypeVariables(type);
 				var builtin = type.Assembly == typeof(Module).Assembly;
@@ -146,12 +133,6 @@ namespace Keysharp.Runtime
 							throw new InvalidOperationException($"Invalid module binding on {type.FullName}.");
 						Variables[pairs[i]] = ResolveMember(bindings.Owner, pairs[i + 1], bindings.Kind);
 					}
-				}
-
-				foreach (var (name, owner, member, kind) in imports)
-				{
-					Variables[name] = ResolveMember(owner, member, kind);
-					Imported.Add(name);
 				}
 			}
 		}
@@ -252,66 +233,36 @@ namespace Keysharp.Runtime
 			return GetModule(moduleType).Variables;
 		}
 
-		private ModuleScope GetModule(Type type) => modules.GetOrAdd(type, static type => new(type));
-
-		/// <summary>
-		/// Makes <paramref name="extension"/>, which holds a run-time import's sections reopening <paramref name="module"/>,
-		/// part of that module: its names join the module's, and its code runs in the module's scope and context.
-		/// </summary>
-		internal void Extend(Type extension, Type module, CompiledImportTable.Entry[] imports)
-		{
-			var scope = GetModule(module);
-			modules[extension] = scope;
-			ModuleData.Alias(extension, module);
-			scope.Extend(extension, imports);
-		}
+		private ModuleScope GetModule(Type type) => modules.GetOrAdd(type, static t => new(t));
 
 		// The one object of a module. Creating it can start the module's initializer, which a circular import leads back
 		// here, so the object stored first is the module's.
 		internal Module ModuleObject(Type type)
 		{
 			var scope = GetModule(type);
-			return scope.Instance ?? Interlocked.CompareExchange(ref scope.Instance, (Module)FastCtor.Instantiate(scope.Type), null) ?? scope.Instance;
+			return scope.Instance ?? Interlocked.CompareExchange(ref scope.Instance, (Module)FastCtor.Instantiate(type), null) ?? scope.Instance;
 		}
 
 		/// <summary>
-		/// The names a module declares, in name order: its variables, functions and classes, without what it imports.
+		/// The names a module declares, in name order: its variables, functions and classes, without what it imports. AHK's
+		/// are every global built-in along with what a script's #Module AHK declares.
 		/// </summary>
 		internal string[] DeclaredNames(Type type)
 		{
-			var scope = GetModule(type);
-			return Ordered(scope.Variables.Keys.Except(scope.Imported, StringComparer.OrdinalIgnoreCase));
+			var names = type == typeof(Ahk) ? script.ReflectionsData.GlobalNames.Concat(ahkModuleType.Value != null ? DeclaredNames(ahkModuleType.Value) : [])
+				: GetModule(type).Variables.Keys.Except(type.GetCustomAttributes<ModuleBindingsAttribute>()
+					.Where(bindings => !bindings.Declared).SelectMany(bindings => bindings.NameMemberPairs.Where((_, i) => (i & 1) == 0)),
+					StringComparer.OrdinalIgnoreCase);
+			return [.. names.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
 		}
-
-		/// <summary>AHK's names: every global built-in along with what the given custom #Module AHK declares.</summary>
-		internal string[] AhkDeclaredNames(Type custom) =>
-			Ordered(script.ReflectionsData.GlobalNames.Concat(custom != null ? DeclaredNames(custom) : []));
-
-		private static string[] Ordered(IEnumerable<string> names) => [.. names.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
 
 		/// <summary>
 		/// Every module with its qualified name: the script's, nested ones included, and the built-in ones. A script's
-		/// #Module AHK adds to the built-in AHK module, so it is listed as the AHK object its code has.
+		/// #Module AHK is the built-in AHK module, whose object answers for both.
 		/// </summary>
 		internal IEnumerable<(string Name, Module Object)> AllModules =>
-			ProgramModules.Concat(Reflections.BuiltinModules)
-				.Select(type => (Module.QualifiedName(type), IsCustomAhk(type) ? AhkObject(type) : ModuleObject(type)));
-
-		/// <summary>Whether <paramref name="type"/> is a script's own #Module AHK, which adds to the built-in one.</summary>
-		internal static bool IsCustomAhk(Type type) => type.Name == "AHK" && !Script.IsModule(type.DeclaringType) && Script.IsModule(type);
-
-		/// <summary>
-		/// The custom AHK module the code of <paramref name="module"/> was compiled with, or null. Each compiled unit keeps
-		/// its own, so a sealed library's dynamic lookups and the importer's do not see each other's.
-		/// </summary>
-		internal Type CapturedAhk(Type module) => script.Units.CapturedAhk(module ?? defaultModuleType);
-
-		/// <summary>
-		/// The AHK module object for code compiled with the custom AHK module <paramref name="custom"/>, or the built-in
-		/// names alone when it is null. The object keeps that owner wherever it is passed.
-		/// </summary>
-		internal Ahk AhkObject(Type custom) => custom == null ? (Ahk)ModuleObject(typeof(Ahk))
-			: ahkObjects.GetOrAdd(custom, static type => new Ahk(type));
+			programModules.Value.Where(type => type != ahkModuleType.Value).Concat(Reflections.BuiltinModules)
+				.Select(type => (Module.QualifiedName(type), ModuleObject(type)));
 
 		internal static ScriptVar ResolveMember(Type owner, string member, ModuleBindingKind kind)
 		{
@@ -476,21 +427,13 @@ namespace Keysharp.Runtime
 				typeof(Module),
 				typeof(Ahk)
 			});
-			// Lazy-initialize all other classes, shallower ones first and each depth in discovery order: what OrderBy gave,
-			// without the SIMD helper it compiles at every launch.
-			var byDepth = new List<List<Type>>();
-			foreach (var type in types)
-				if (!typesToRemoveSet.Contains(type))
-				{
-					var depth = Reflections.GetInheritanceDepth(type);
-					while (byDepth.Count <= depth)
-						byDepth.Add([]);
-					byDepth[depth].Add(type);
-				}
+			var orderedTypes = types.Where(type => !typesToRemoveSet.Contains(type)).OrderBy(Reflections.GetInheritanceDepth);
 
-			foreach (var level in byDepth)
-				foreach (var t in level)
-					Script.InitClass(t);
+			// Lazy-initialize all other classes
+			foreach (var t in orderedTypes)
+			{
+				Script.InitClass(t);
+			}
 		}
 
 		public bool HasVariable(string key) => HasVariable(script.CurrentModuleType, key);
@@ -531,17 +474,14 @@ namespace Keysharp.Runtime
 			return v.Exists;
 		}
 
-		// AHK holds what a custom #Module AHK declares as well as built-in variables, functions and classes.
-		internal bool TryGetAhkMember(Type custom, string key, out ScriptVar v)
-		{
-			v = default;
-			return custom != null && TryGetModuleVar(custom, key, out v)
-				|| TryGetBuiltinVar(key, out v) || TryGetBuiltinFunction(key, out v) || TryGetGlobalClass(key, out v);
-		}
+		// AHK holds script-created variables as well as built-in variables, functions and classes.
+		internal bool TryGetAhkMember(string key, out ScriptVar v) =>
+			ahkModuleType.Value != null && TryGetModuleVar(ahkModuleType.Value, key, out v)
+			|| TryGetBuiltinVar(key, out v) || TryGetBuiltinFunction(key, out v) || TryGetGlobalClass(key, out v);
 
-		// What a global name finds from a module: its effective binding, then a name of the AHK its code was compiled with.
+		// What a global name finds from a module: its effective binding, then an AHK name.
 		internal bool TryGetGlobal(Type module, string key, out ScriptVar v) =>
-			TryGetModuleVar(module, key, out v) || TryGetAhkMember(CapturedAhk(module), key, out v);
+			TryGetModuleVar(module, key, out v) || TryGetAhkMember(key, out v);
 
 		private bool TryGetBuiltinFunction(string key, out ScriptVar v)
 		{

@@ -89,8 +89,13 @@ public class DirectiveTests : TestRunner
 		// name and not via GetCustomAttribute. It overrides the name derived from the script file.
 		Assert.That(asm.GetName().Name, Is.EqualTo("ThisIsAnAsmName"));
 		//
-		// The artifact's graph carries the whole manifest.
-		Assert.That(EmbeddedManifest(asm)?.Name, Is.EqualTo("ThisIsAnAsmName"));
+		// The whole manifest also rides in the assembly as a JSON resource, readable without executing it.
+		using (var res = asm.GetManifestResourceStream("Keysharp.App.json"))
+		{
+			Assert.That(res, Is.Not.Null, "the #App manifest must be embedded as a resource");
+			var json = new StreamReader(res).ReadToEnd();
+			Assert.IsTrue(json.Contains("ThisIsAnAsmName"), "the embedded manifest should carry the declared keys; got: " + json);
+		}
 		//
 		Assert.IsTrue(TestScript("directive-asminfo", false));
 	}
@@ -142,9 +147,7 @@ public class DirectiveTests : TestRunner
 		Rejects("#App { Title: -\"text\" }\nx := 1\n", "compile-time constant");
 		Rejects("#App { Title: [1] . \"text\" }\nx := 1\n", "compile-time constant");
 		Rejects("#App { ConsoleApp: \"maybe\" }\nx := 1\n", "must be true or false");
-		Rejects("#App { ApplicationId: \"\" }\nx := 1\n", "must be a non-empty string");
-		Rejects("#App { ApplicationId: \"example.product.desktop\" }\nx := 1\n", "#App 'ApplicationId' must be an application identifier");
-		Rejects("#App { DesktopEntry: \"example.product\" }\nx := 1\n", "unknown #App key 'DesktopEntry'");
+		Rejects("#App { DesktopEntry: \"\" }\nx := 1\n", "must be a non-empty string");
 		Rejects("#App { Icon: \"missing.png\" }\nx := 1\n", "must be a .ico file");
 		Rejects("#App { Files: \"not-an-array\" }\nx := 1\n", "array of path strings");
 		var rootedFile = Path.GetFullPath(string.Concat(path, "directive-misc.ahk"));
@@ -166,7 +169,7 @@ public class DirectiveTests : TestRunner
 		{
 			"#SingleInstance Ignore\n#ErrorStdOut\n#NoTrayIcon\n#App { Title: \"a\" . \"b\" }\nx := 1\n",
 			"#SingleInstance Force\n#App { Title: \"a\" }\nx := 1\n",
-			"#App { Title: \"first\", Files: [] }\n#App { Title: \"second\", ApplicationId: \"com.example-1.Product\", Files: [] }\nx := 1\n",
+			"#App { Title: \"first\", Files: [] }\n#App { Title: \"second\", DesktopEntry: \"example.product\", Files: [] }\nx := 1\n",
 			"#App { Title: \"first\", Title: true . false . -2, Version: \"0.65534.2.3\" }\nx := 1\n",
 			"#App {\n\tTitle: \"multi\",\n\tCompany: \"line\",\n}\nx := 1\n",
 		})
@@ -202,10 +205,15 @@ public class DirectiveTests : TestRunner
 		var ch = new CompilerHelper();
 
 		// Tray suppression is explicit in the startup manifest and independent of a custom tray source.
-		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, true, ScriptCompilationOutput.Assembly);
+		var (arrMani, codeMani, _) = ch.CompileCodeToByteArray("#NoTrayIcon\nx := 1\n", "app-mani", null, false, true);
 		Assert.That(arrMani, Is.Not.Null, codeMani);
 		var asm = Assembly.Load(arrMani);
-		Assert.That(EmbeddedManifest(asm)?.NoTrayIcon, Is.True, "canonical directives alone must still produce the manifest");
+		using (var res = asm.GetManifestResourceStream("Keysharp.App.json"))
+		{
+			Assert.That(res, Is.Not.Null, "canonical directives alone must still produce the manifest resource");
+			var json = new StreamReader(res).ReadToEnd();
+			Assert.IsTrue(json.Contains("\"noTrayIcon\":true"), json);
+		}
 
 		// #App Icon and #TrayIcon are validated at compile time and embedded as distinct managed resources.
 		var icon = Path.GetFullPath(string.Concat(path, "Gui/monkey.ico"));
@@ -213,7 +221,7 @@ public class DirectiveTests : TestRunner
 		var iconRelative = @"Gui\monkey.ico";
 		var (arrIcon, codeIcon, _) = ch.CompileCodeToByteArray(
 			$"#App {{ Icon: \"{iconRelative}\" }}\n#TrayIcon \"{iconRelative}\", 1\nx := 1\n",
-			"app-icon", null, true, ScriptCompilationOutput.Assembly, includeDirOverride: path);
+			"app-icon", null, false, true, includeDirOverride: path);
 		Assert.That(arrIcon, Is.Not.Null, codeIcon);
 		var iconAsm = Assembly.Load(arrIcon);
 		using var iconRes = iconAsm.GetManifestResourceStream("Keysharp.App.ico");
@@ -221,38 +229,43 @@ public class DirectiveTests : TestRunner
 		Assert.That(iconRes.Length, Is.EqualTo(new FileInfo(icon).Length), "the embedded icon must be the declared file");
 		using var trayRes = iconAsm.GetManifestResourceStream("Keysharp.App.Tray.ico");
 		Assert.That(trayRes, Is.Not.Null, "the #TrayIcon payload must be embedded as its own managed resource");
-		var iconManifest = EmbeddedManifest(iconAsm);
-		Assert.That((iconManifest?.Icon, iconManifest?.TrayIcon, iconManifest?.TrayIconNumber),
-			Is.EqualTo(("Gui/monkey.ico", "Gui/monkey.ico", (long?)1)), "the manifest names sources relative to the script");
+		using (var iconManifest = iconAsm.GetManifestResourceStream("Keysharp.App.json"))
+		{
+			Assert.That(iconManifest, Is.Not.Null);
+			var json = new StreamReader(iconManifest).ReadToEnd();
+			Assert.IsTrue(json.Contains("\"icon\":\"Gui/monkey.ico\"")
+				&& json.Contains("\"trayIcon\":\"Gui/monkey.ico\"")
+				&& json.Contains("\"trayIconNumber\":1"), json);
+			Assert.That(json.Contains(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase), Is.False, json);
+		}
 
 		// Blocks and duplicate keys are applied in source order. Files: [] clears an earlier payload, while scalar
 		// concatenation uses AHK's boolean spelling.
 		var lastWinsSource = "#App { Title: \"first\", Files: [\"directive-misc.ahk\"] }\n"
 			+ "#App { Title: \"second\", Files: [] }\n"
-			+ "#App { Title: \"third\", Title: true . false . -2, Version: \"0.65534.2.3\", ApplicationId: \"example.product\" }\n"
+			+ "#App { Title: \"third\", Title: true . false . -2, Version: \"0.65534.2.3\", DesktopEntry: \"example.product\" }\n"
 			+ "x := 1\n";
 		var (arrLast, codeLast, lastCompilation) = ch.CompileCodeToByteArray(lastWinsSource, "app-last",
 			emitCode: true, output: ScriptCompilationOutput.Executable, includeDirOverride: path);
 		Assert.That(arrLast, Is.Not.Null, codeLast);
 		Assert.IsEmpty(lastCompilation.Manifest.FileSources);
-		Assert.That(lastCompilation.Manifest.ApplicationId, Is.EqualTo("example.product"));
+		Assert.That(lastCompilation.Manifest.DesktopEntry, Is.EqualTo("example.product"));
 		var lastAsm = Assembly.Load(arrLast);
 		Assert.That(lastAsm.GetManifestResourceNames().Any(n => n.StartsWith(AppManifest.FileResourcePrefix, StringComparison.Ordinal)), Is.False);
-		var lastManifest = EmbeddedManifest(lastAsm);
-		Assert.That((lastManifest?.Title, lastManifest?.ApplicationId), Is.EqualTo(("10-2", "example.product")));
-		Assert.IsEmpty(lastManifest.Files);
-		Assert.That(lastManifest.TrayIcon, Is.Null);
+		using (var lastManifest = lastAsm.GetManifestResourceStream("Keysharp.App.json"))
+		{
+			var json = new StreamReader(lastManifest).ReadToEnd();
+			Assert.IsTrue(json.Contains("\"title\":\"10-2\"")
+				&& json.Contains("\"desktopEntry\":\"example.product\"")
+				&& json.Contains("\"files\":[]"), json);
+			Assert.That(json.Contains("trayIcon", StringComparison.OrdinalIgnoreCase), Is.False, json);
+		}
 
 		// A script with no manifest keys or canonical manifest directives embeds no manifest at all.
-		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, true, ScriptCompilationOutput.Assembly);
+		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray("x := 1\n", "app-none", null, false, true);
 		Assert.That(arrNone, Is.Not.Null, codeNone);
-		Assert.IsNull(EmbeddedManifest(Assembly.Load(arrNone)), "a manifest-less script must not carry an empty manifest");
-	}
-
-	private static AppManifest EmbeddedManifest(Assembly artifact)
-	{
-		using var stream = artifact.GetManifestResourceStream(CompiledUnitFormat.ResourceName);
-		return AppManifest.FromBinary(CompiledUnitFormat.Read(stream).Application.Manifest, artifact.GetManifestResourceStream, "The artifact's manifest");
+		Assert.IsNull(Assembly.Load(arrNone).GetManifestResourceStream("Keysharp.App.json"),
+			"a manifest-less script must not carry an empty manifest resource");
 	}
 
 	[Test, Category("Directives")]
@@ -492,7 +505,7 @@ public class DirectiveTests : TestRunner
 			{
 				var file = Path.Combine(root, name);
 				_ = Directory.CreateDirectory(Path.GetDirectoryName(file));
-				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n" + source);
+				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n" + source);
 			}
 			Environment.SetEnvironmentVariable("AhkLibPath", "Libraries");
 			var output = RunScript(Path.Combine(root, "main.ahk"), "include_search_paths", true, false);
@@ -512,171 +525,22 @@ public class DirectiveTests : TestRunner
 	[Test, Category("Directives")]
 	public void Misc() => Assert.IsTrue(TestScript("directive-misc", false));
 
-	// A positional setting belongs to its module within its file, whatever the order of the imports. Calls use the owning
-	// file's settings and later changes, and only #Startup's changes seed another file's declarations.
-	[TestCase("first", "second"), TestCase("second", "first"), Category("Directives"), Category("Internal")]
-	public void ModuleDeclarationSettings(string earlier, string later)
-	{
-		var root = Path.Combine(Path.GetTempPath(), "ks-declaration-settings-" + Guid.NewGuid().ToString("N"));
-		_ = Directory.CreateDirectory(root);
-		try
-		{
-			const string header = "#Warn All, StdOut\n#Warn StdOut\n";
-			var main = Path.Combine(root, "main.ahk");
-			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n" + header + $$"""
-				#Import Ks { A_MaxThreadsBuffer, A_MaxThreadsPerHotkey }
-				#Startup A_MaxThreadsPerHotkey := 2
-				#Startup Hotstring("P4")
-				#InputLevel 50
-				#MaxThreadsPerHotkey 3
-				#MaxThreadsBuffer true
-				#UseHook
-				#SuspendExempt
-				#Hotstring X
-				#HotIf true
-				^!+F13::return
-				:X0:kszqmain::a
-				#Import Other
-				#Import "{{earlier}}" as Earlier
-				#Import "{{later}}" as Later
-				Hotkey("^!+F17", (*) => 0)
-				Module.Import("__Main:Owned").MakeOwned()
-				MakeAhk()
-				A_MaxThreadsPerHotkey := 5
-				A_MaxThreadsBuffer := false
-				Hotstring("P8")
-				Module.Import("Reopen")
-				Hotkey("^!+F18", (*) => 0)
-				Module.Import("Startup")
-				Module.Import("AfterStartup")
-				Hotkey("^!+F19", (*) => 0)
-
-				#Module Other
-				^!+F14::return
-				::kszqother::b
-				#InputLevel 7
-				Hotkey("^!+F15", (*) => 0)
-
-				#Module __Main
-				^!+F16::return
-				""");
-			// Both files declare in each module before setting it, so neither passes whatever the other left.
-			string Contributor(string name, string keys) => header + $"""
-				#Module __Main
-				{keys}F13::return
-				::kszq{name}text::[
-				#HotIf true
-				#InputLevel 9
-				#MaxThreadsPerHotkey 4
-				#MaxThreadsBuffer true
-				#UseHook
-				#SuspendExempt
-				#Hotstring X P9
-				{keys}F14::return
-				::kszq{name}code::return
-				#Module __Main:Owned
-				{keys}F15::return
-				#InputLevel 8
-				#MaxThreadsPerHotkey 6
-				#Module AHK
-				{keys}F16::return
-				#InputLevel 8
-				#MaxThreadsPerHotkey 6
-				#Module __Main
-				{keys}F17::return
-
-				""";
-			File.WriteAllText(Path.Combine(root, "first.ahk"), Contributor("first", "^!#")
-				+ "#Module __Main:Owned\nMakeOwned() => Hotkey(\"^!+F20\", (*) => 0)\n"
-				+ "#Module AHK\nMakeAhk() => Hotkey(\"^!+F21\", (*) => 0)\n");
-			File.WriteAllText(Path.Combine(root, "second.ahk"), Contributor("second", "^+#"));
-			File.WriteAllText(Path.Combine(root, "Reopen.ahk"), header + "#Module __Main\n^!+F22::return\n::kszqruntime::[\n");
-			File.WriteAllText(Path.Combine(root, "Startup.ahk"), header + "#Module __Main\n#Startup A_MaxThreadsBuffer := true\n^!+F23::return\n");
-			File.WriteAllText(Path.Combine(root, "AfterStartup.ahk"), header + "#Module __Main\n^!+F24::return\n");
-			var request = new ScriptCompileRequest { ScriptPath = main, CompilationName = "declaration-settings", Output = ScriptCompilationOutput.InMemory };
-			var compilation = new CompilerComponent().Compile(request);
-			Assert.That(compilation.CompiledGraph, Is.Not.Null, compilation.ErrorText);
-			// As a launcher does, so Module.Import can compile against what the script loaded.
-			ScriptExecutionState.SourcePath = main;
-			ScriptExecutionState.CompileRequest = request;
-			ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
-			var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
-			// The startup phases alone, as an exit would remove the hotkeys to inspect.
-			InvokeCompiledScript(() =>
-			{
-				_ = new Script(program);
-				_ = Script.TheScript.Units.AutoExecSection();
-			});
-
-			void Check(string name, long level, uint threads, bool buffer, bool hook, bool exempt, bool condition = false)
-			{
-				var hotkey = s.HotkeyData.shk.Single(hotkey => hotkey.Name == name);
-				var variant = hotkey.firstVariant;
-				Assert.That((variant.inputLevel, variant.maxThreads, variant.maxThreadsBuffer, hotkey.keybdHookMandatory, variant.suspendExempt, variant.hotCriterion != null),
-					Is.EqualTo((level, threads, buffer, hook, exempt, condition)), name);
-			}
-			Check("^!+F13", 50, 3, true, true, true, true);
-			Check("^!+F14", 0, 1, false, false, false);
-			Check("^!+F15", 7, 1, false, true, false);
-			Check("^!+F16", 50, 3, true, true, true, true);
-			// Hotkey applies the owning file's settings, but not #SuspendExempt and #HotIf, which only declarations take.
-			Check("^!+F17", 50, 3, true, true, false);
-			foreach (var keys in new[] { "^!#", "^+#" })
-			{
-				Check(keys + "F13", 0, 2, false, false, false);
-				Check(keys + "F14", 9, 4, true, true, true, true);
-				Check(keys + "F15", 0, 1, false, false, false);
-				Check(keys + "F16", 0, 1, false, false, false);
-				Check(keys + "F17", 9, 4, true, true, true, true);
-			}
-			// The main script owns __Main's nested modules and AHK, and sets nothing in either.
-			Check("^!+F20", 0, 1, false, false, false);
-			Check("^!+F21", 0, 1, false, false, false);
-			// Run-time changes act on calls and seed no file, while an import's #Startup does both.
-			Check("^!+F18", 50, 5, false, true, false);
-			Check("^!+F22", 0, 2, false, false, false);
-			Check("^!+F23", 0, 2, true, false, false);
-			Check("^!+F24", 0, 2, true, false, false);
-			Check("^!+F19", 50, 5, true, true, false);
-
-			void CheckHotstring(string text, long level, long priority, string replacement)
-			{
-				var hotstring = hsm.Hotstrings.ToArray().Single(hotstring => hotstring.str == text);
-				Assert.That((hotstring.inputLevel, hotstring.priority, hotstring.replacement), Is.EqualTo((level, priority, replacement)), text);
-			}
-			CheckHotstring("kszqmain", 50, 4, "a");
-			CheckHotstring("kszqother", 0, 0, "b");
-			foreach (var name in new[] { "first", "second" })
-			{
-				CheckHotstring($"kszq{name}text", 0, 4, "[");
-				CheckHotstring($"kszq{name}code", 9, 9, null);
-			}
-			CheckHotstring("kszqruntime", 0, 4, "[");
-		}
-		finally
-		{
-			try { Directory.Delete(root, true); }
-			catch { }
-		}
-	}
-
 	[Test, Category("Directives")]
 	public void SuspendExempt()
 	{
 		var scriptPath = Path.Combine(path, "directive-misc.ahk");
 		var compiler = new CompilerHelper();
-		var (assemblyBytes, diagnostics, compilation) = compiler.CompileCodeToByteArray(File.ReadAllText(scriptPath),
+		var (assemblyBytes, diagnostics, _) = compiler.CompileCodeToByteArray(File.ReadAllText(scriptPath),
 			"directive-misc-suspend-exempt", defines: ["SUSPENDEXEMPT_INSPECT"], includeDirOverride: path);
 		Assert.That(assemblyBytes, Is.Not.Null, diagnostics);
-		ScriptExecutionState.SourcePath = "*";
-		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
-		var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
+		ScriptExecutionState.Assembly = Assembly.Load(assemblyBytes);
+		var program = ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program");
 		Assert.That(program, Is.Not.Null);
-		// The application's script exists before its startup phases run, as a launch creates it.
+		// Force the script singleton to exist before invoking the hoisted registration method directly.
 		InvokeCompiledScript(() =>
 		{
-			_ = new Script(program);
-			_ = Script.TheScript.Units.AutoExecSection();
+			_ = program.GetField("MainScript", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+			program.GetMethod("AutoExecSection").Invoke(null, null);
 		});
 		Assert.IsTrue(s.FlowData.suspended);
 		Assert.That(s.HotkeyData.shk.Length, Is.EqualTo(6));
@@ -731,43 +595,30 @@ public class DirectiveTests : TestRunner
 #endif
 	}
 
-	[Test, Category("Directives"), Category("Internal")]
+	[Test, Category("Directives")]
 	public void SuspendExemptModuleOrder()
 	{
-		const string source = "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#NoTrayIcon\n#SuspendExempt true\n#HotIf true\nF1::return\n"
-			+ "#import \"module_suspend_exempt_target\"\n#Module Tail\nF3::return\n"
-			+ "#SuspendExempt true\n#HotIf true\nF5::return\n#Module __Main\nF6::return\n"
-			+ "#Module Tail\nF7::return\n#SuspendExempt false\n#HotIf\nF8::return\n";
+		const string source = "#ErrorStdOut\n#Warn All, StdOut\n#NoTrayIcon\n#SuspendExempt false\nF1::return\n"
+			+ "#import \"module_suspend_exempt_target\"\n#Module Tail\nF3::return\n";
 		var compiler = new CompilerHelper();
-		var (assemblyBytes, diagnostics, compilation) = compiler.CompileCodeToByteArray(source,
+		var (assemblyBytes, diagnostics, _) = compiler.CompileCodeToByteArray(source,
 			"directive-suspend-exempt-modules", includeDirOverride: path);
 		Assert.That(assemblyBytes, Is.Not.Null, diagnostics);
-		ScriptExecutionState.SourcePath = "*";
-		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
-		var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
+		ScriptExecutionState.Assembly = Assembly.Load(assemblyBytes);
+		var program = ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program");
 		Assert.That(program, Is.Not.Null);
-		object leftCriterion = null;
 		InvokeCompiledScript(() =>
 		{
-			_ = new Script(program);
-			_ = Script.TheScript.Units.AutoExecSection();
-			leftCriterion = Script.TheScript.Threads.CurrentThread.hotCriterion;
+			_ = program.GetField("MainScript", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+			_ = program.GetMethod("AutoExecSection").Invoke(null, null);
 		});
-		// No module's last #HotIf reaches the next module or the module bodies.
-		Assert.That(leftCriterion, Is.Null);
 		var hotkeys = Script.TheScript.HotkeyData.shk;
-		Assert.That(hotkeys.Length, Is.EqualTo(8));
-		var variants = hotkeys.ToDictionary(hotkey => hotkey.Name, hotkey => hotkey.firstVariant);
-		foreach (var key in new[] { "F1", "F2", "F5", "F6", "F7" })
-			Assert.IsTrue(variants[key].suspendExempt, key);
-		foreach (var key in new[] { "F3", "F4", "F8" })
-			Assert.That(variants[key].suspendExempt, Is.False, key);
-		Assert.That(variants["F1"].hotCriterion, Is.Not.Null);
-		Assert.That(variants["F6"].hotCriterion, Is.SameAs(variants["F1"].hotCriterion));
-		Assert.That(variants["F5"].hotCriterion, Is.Not.Null);
-		Assert.That(variants["F7"].hotCriterion, Is.SameAs(variants["F5"].hotCriterion));
-		foreach (var key in new[] { "F2", "F3", "F4", "F8" })
-			Assert.That(variants[key].hotCriterion, Is.Null, key);
+		Assert.That(hotkeys.Length, Is.EqualTo(4));
+		var exemptByName = hotkeys.ToDictionary(hotkey => hotkey.Name, hotkey => hotkey.firstVariant.suspendExempt);
+		Assert.That(exemptByName["F1"], Is.False);
+		Assert.That(exemptByName["F3"], Is.False);
+		Assert.IsTrue(exemptByName["F2"]);
+		Assert.That(exemptByName["F4"], Is.False);
 	}
 
 	[Test, Category("Directives")]
@@ -987,7 +838,7 @@ public class DirectiveTests : TestRunner
 		// firing a hotkey needs the hook and focus.
 		static string Compile(string src)
 		{
-			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "hotiftest", null, true, ScriptCompilationOutput.InMemory);
+			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "hotiftest", null, false, true, ScriptCompilationOutput.InMemory);
 			Assert.That(arr, Is.Not.Null, code);
 			return code;
 		}
@@ -1023,7 +874,7 @@ public class DirectiveTests : TestRunner
 		// generated C# (emitCode: true) so nothing has to run.
 		static string Compile(string src, params string[] defines)
 		{
-			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "definetest", null, true, ScriptCompilationOutput.InMemory, defines);
+			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(src, "definetest", null, false, true, ScriptCompilationOutput.InMemory, defines);
 			Assert.That(arr, Is.Not.Null, code);
 			return code;
 		}
@@ -1123,7 +974,7 @@ public class DirectiveTests : TestRunner
 
 			string Compile(params string[] defines)
 			{
-				var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(main, "defmain", null, true, ScriptCompilationOutput.InMemory, defines);
+				var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(main, "defmain", null, false, true, ScriptCompilationOutput.InMemory, defines);
 				Assert.That(arr, Is.Not.Null, code);
 				return code;
 			}
@@ -1144,67 +995,79 @@ public class DirectiveTests : TestRunner
 	[Test, Category("Directives")]
 	public void RequiresCapability()
 	{
-		// `#Requires capability <names>` is a fact of the unit declaring it, which the application's schedule checks
-		// after #Startup and before hooks are installed. Unlike the runtime RequestCapabilities builtin, denial of a
-		// declared hard requirement terminates startup instead of allowing the script to continue without the required
-		// permission. A bare version requirement (`#Requires AutoHotkey v2.0`) declares none. Only the descriptor is
-		// inspected, so the check never contacts the permission daemon.
+		// `#Requires capability <names>` must lower to a RequireCapabilities(...) call in the auto-exec
+		// section. Unlike the runtime RequestCapabilities builtin, denial of a declared hard requirement
+		// terminates startup instead of allowing the script to continue without the required permission.
+		// A bare version requirement (`#Requires AutoHotkey v2.0`) must NOT emit one. Assert on the
+		// generated C# (emitCode: true) so the check never contacts the permission daemon.
 		var ch = new CompilerHelper();
-		string[] Capabilities(string source, string name)
-		{
-			var (arr, text, compilation) = ch.CompileCodeToByteArray(source, name, null, false, emitArtifact: false);
-			Assert.That(arr, Is.Not.Null, text);
-			return compilation.CompiledGraph.EntryUnit.Descriptor.Capabilities;
-		}
 
-		Assert.That(Capabilities("#Requires AutoHotkey v2.0\n#Requires capability ScreenCapture, InputMonitoring\nx := 1\n", "reqcap-emit"),
-			Is.EqualTo(new[] { "ScreenCapture, InputMonitoring" }));
+		var (arr, code, _) = ch.CompileCodeToByteArray(
+			"#Requires AutoHotkey v2.0\n#Requires capability ScreenCapture, InputMonitoring\nx := 1\n",
+			"reqcap-emit", null, false, true);
+		Assert.That(arr, Is.Not.Null, code);
+		Assert.IsTrue(code.Contains("RequireCapabilities(\"ScreenCapture, InputMonitoring\")"),
+			"the capability directive should emit a RequireCapabilities call; generated:\n" + code);
+		Assert.That(code.IndexOf("RequireCapabilities(\"ScreenCapture, InputMonitoring\")", StringComparison.Ordinal),
+			Is.LessThan(code.IndexOf("ManifestAllHotkeysHotstringsHooks", StringComparison.Ordinal)),
+			"capabilities must be granted before static hooks can request them independently; generated:\n" + code);
+
 		// The plural alias also works.
-		Assert.That(Capabilities("#Requires AutoHotkey v2.0\n#Requires capabilities InputMonitoring\nx := 1\n", "reqcap-plural"),
-			Is.EqualTo(new[] { "InputMonitoring" }));
-		// Control: a version-only #Requires requests no capability.
-		Assert.That(Capabilities("#Requires AutoHotkey v2.0\nx := 1\n", "reqcap-none"), Is.Empty);
+		var (arrPl, codePl, _) = ch.CompileCodeToByteArray(
+			"#Requires AutoHotkey v2.0\n#Requires capabilities InputMonitoring\nx := 1\n",
+			"reqcap-plural", null, false, true);
+		Assert.That(arrPl, Is.Not.Null, codePl);
+		Assert.IsTrue(codePl.Contains("RequireCapabilities(\"InputMonitoring\")"),
+			"the plural `#Requires capabilities` alias should emit a RequireCapabilities call");
+
+		// Control: a version-only #Requires must NOT emit a capability request.
+		var (arrNone, codeNone, _) = ch.CompileCodeToByteArray(
+			"#Requires AutoHotkey v2.0\nx := 1\n", "reqcap-none", null, false, true);
+		Assert.That(arrNone, Is.Not.Null, codeNone);
+		Assert.That(codeNone.Contains("RequireCapabilities"),
+			Is.False,
+			"a version-only #Requires must not emit RequireCapabilities");
 	}
 
 	[Test, Category("Directives")]
 	public void WarnFile()
 	{
-		// Warning sites and excerpt text must refer to the same file. Inspect the metadata without opening dialogs.
+		// A #Warn line number counts from the file the offending line is IN, but the dialog excerpt was always
+		// read from the MAIN script — so a warning raised in an #included file quoted whatever unrelated text the
+		// main script happened to have at that line number, and named no file. Both the VarUnset and the
+		// Unreachable warning are checked; assert on the generated C# (emitCode: true) so nothing has to run.
 		var dir = Path.Combine(Path.GetTempPath(), "ks_warnfile_" + Guid.NewGuid().ToString("N"));
 		_ = Directory.CreateDirectory(dir);
 
 		try
 		{
-			// Line 3 of the include is unreachable. The main script's own lines 3/4 are
+			// Line 3 of the include is the unset read; line 4 is unreachable. The main script's own lines 3/4 are
 			// deliberately different text, so quoting the wrong file is unmistakable.
 			var incPath = Path.Combine(dir, "warn-inc.ks");
 			File.WriteAllText(incPath, "IncWarnHelper() {\n\treturn 1\n\tzzUnsetInInclude := zzUnsetInInclude + 1\n\tzzNeverRuns := 2\n}\n");
 			var mainPath = Path.Combine(dir, "warn-main.ks");
 			File.WriteAllText(mainPath, $"#Warn All, MsgBox\n#include \"{incPath}\"\nMainWarnHelper() {{\n\treturn zzUnsetInMain\n}}\n");
 
-			var (arr, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(mainPath, "warn-main");
-			Assert.That(arr, Is.Not.Null, diagnostics);
-			var metadata = compilation.CompiledGraph.EntryInstance.Source;
-			var unreachable = metadata.Warnings.Single(warning => warning.Message == "This line will never be executed.");
-			var mainUnset = metadata.Warnings.Single(warning => warning.Message.Contains("zzUnsetInMain."));
+			var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(mainPath, "warn-main", null, false, true);
+			Assert.That(arr, Is.Not.Null, code);
 
-			Assert.That(unreachable.Mode, Is.EqualTo("MsgBox"));
-			var site = metadata.Sites[unreachable.Site];
-			Assert.That(site.Line, Is.EqualTo(3));
-			Assert.That(site.FileIndex, Is.GreaterThan(0));
-			var file = metadata.Files[site.FileIndex];
-			Assert.That(file.Name, Is.EqualTo(incPath));
-			var lines = file.Text.Split('\n');
-			Assert.That(lines[site.Line - 1].Trim(), Is.EqualTo("zzUnsetInInclude := zzUnsetInInclude + 1"));
-			Assert.That(lines[site.Line].Trim(), Is.EqualTo("zzNeverRuns := 2"));
+			// The included file's warnings quote ITS text at ITS line numbers, and name it.
+			Assert.IsTrue(code.Contains("In warn-inc.ks:"), "an included file's warning should name the file; generated:\n" + code);
+			Assert.IsTrue(code.Contains("3: zzUnsetInInclude := zzUnsetInInclude + 1"),
+				"the VarUnset excerpt should quote the include's own line 3; generated:\n" + code);
+			Assert.IsTrue(code.Contains("4: zzNeverRuns := 2"),
+				"the Unreachable excerpt should quote the include's own line 4; generated:\n" + code);
+			// The regression: the main script's line 3 must never be quoted for a warning raised in the include.
+			Assert.That(code.Contains("3: MainWarnHelper"),
+				Is.False,
+				"an included file's warning must not quote the main script at the same line number; generated:\n" + code);
 
-			var mainSite = metadata.Sites[mainUnset.Site];
-			Assert.That(mainUnset.Mode, Is.EqualTo("MsgBox"));
-			Assert.That(mainSite.Line, Is.EqualTo(4));
-			Assert.That(mainSite.FileIndex, Is.Zero);
-			Assert.That(metadata.Files[mainSite.FileIndex].Name, Is.EqualTo(mainPath));
-			Assert.That(metadata.Files[mainSite.FileIndex].Text.Split('\n')[mainSite.Line - 1].Trim(),
-				Is.EqualTo("return zzUnsetInMain"));
+			// A main-script warning is unchanged: its own text, no file header.
+			Assert.IsTrue(code.Contains("4: return zzUnsetInMain"),
+				"a main-script warning should still quote the main script; generated:\n" + code);
+			Assert.That(code.Contains("In warn-main.ks:"),
+				Is.False,
+				"a main-script warning should not be prefixed with a file name; generated:\n" + code);
 		}
 		finally
 		{
@@ -1214,118 +1077,19 @@ public class DirectiveTests : TestRunner
 		}
 	}
 
-	// As in AutoHotkey, each module has its own #Warn settings: a file's first one starts from the defaults and a new
-	// #Module copies the module open before it, so neither a file before nor the importer changes another file's warnings.
-	[TestCase("Off", "Plain"), TestCase("Plain", "Off"), Category("Directives")]
-	public void WarnPerModule(string first, string second)
-	{
-		var root = Path.Combine(Path.GetTempPath(), "ks-warn-modules-" + Guid.NewGuid().ToString("N"));
-		_ = Directory.CreateDirectory(root);
-		try
-		{
-			var files = new Dictionary<string, string>
-			{
-				["main.ahk"] = $$"""
-					#NoTrayIcon
-					#ErrorStdOut
-					#Warn StdOut
-					#Warn All, StdOut
-					#Warn VarUnset, Off
-					#Import "{{first}}.ahk" as First
-					#Import "{{second}}.ahk" as Second
-					FnMain() {
-						return U_main
-					}
-					Module.Import("Late")
-					FileAppend "pass", "*"
-					#Module Copy
-					FnCopy() {
-						return U_copy
-					}
-					#Module Fresh
-					#Warn VarUnset
-					FnFresh() {
-						return U_fresh
-					}
-					""",
-				["Off.ahk"] = "#Warn VarUnset, Off\nFnOff() {\n\treturn U_off\n}\n",
-				["Plain.ahk"] = "FnPlain() {\n\treturn U_plain\n}\n#Module PlainInner\n#Warn VarUnset, Off\nFnInner() {\n\treturn U_inner\n}\n",
-				["Late.ahk"] = "FnLate() {\n\treturn U_late\n}\n",
-			};
-
-			foreach (var (name, text) in files)
-				File.WriteAllText(Path.Combine(root, name), text);
-
-			var output = RunScript(Path.Combine(root, "main.ahk"), "warn_per_module", true, false);
-			Assert.That(output, Does.Contain("pass"));
-
-			foreach (var warned in new[] { "U_plain", "U_fresh", "U_late" })
-				Assert.That(output, Does.Contain(warned));
-
-			foreach (var silent in new[] { "U_main", "U_copy", "U_off", "U_inner" })
-				Assert.That(output, Does.Not.Contain(silent));
-		}
-		finally
-		{
-			try
-			{ Directory.Delete(root, true); }
-			catch { }
-		}
-	}
-
-	// #Include skips a file once per module within a file, and #StructPack starts at each module's default.
-	[Test, Category("Directives")]
-	public void IncludeAndStructPackPerModule()
-	{
-		var root = Path.Combine(Path.GetTempPath(), "ks-include-modules-" + Guid.NewGuid().ToString("N"));
-		_ = Directory.CreateDirectory(root);
-		try
-		{
-			File.WriteAllText(Path.Combine(root, "part.ahk"), "Part() => 1\nstruct Packed {\n\tA : Int8\n\tB : Int32\n}\n");
-			var main = Path.Combine(root, "main.ahk");
-			File.WriteAllText(main, """
-				#NoTrayIcon
-				#ErrorStdOut
-				#Warn StdOut
-				#Warn All, StdOut
-				#Import Other { Part as OtherPart, Packed as OtherPacked }
-				#StructPack 1
-				#Include part.ahk
-				#Include part.ahk
-				FileAppend(Part() OtherPart() " " Packed().Size " " OtherPacked().Size, "*")
-				#Module Other
-				#Include part.ahk
-				""");
-			Assert.That(RunScript(main, "include_per_module", true, false).Trim(), Is.EqualTo("11 5 8"));
-
-			// Each file includes for itself, so two of them contributing one file to __Main declare it twice.
-			File.WriteAllText(Path.Combine(root, "more.ahk"), "#Module __Main\n#Include part.ahk\n");
-			File.WriteAllText(main, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Import \"more.ahk\" as More\n#Include part.ahk\n");
-			Assert.That(RunScript(main, "include_two_files", false, false), Does.Contain("conflicts with an existing"));
-		}
-		finally
-		{
-			try
-			{ Directory.Delete(root, true); }
-			catch { }
-		}
-	}
-
 	// A global a function only declares has no value until something assigns it, so reading it warns, as in
 	// AutoHotkey, while one a function assigns does not, however it is global there.
 	[Test, Category("Directives")]
 	public void WarnVarUnsetDeclaredGlobal()
 	{
-		static SourceWarning[] Compiled(string source)
+		static string Compiled(string source)
 		{
-			var (bytes, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray("#Warn VarUnset, StdOut\n" + source, "warn-declared-global");
-			Assert.That(bytes, Is.Not.Null, diagnostics);
-			Assert.That(compilation.CompiledGraph.EntryInstance.Source.Warnings.Where(warning => warning.Message.Contains("appears to never be assigned a value:"))
-				.All(warning => warning.Mode == "StdOut"), Is.True);
-			return compilation.CompiledGraph.EntryInstance.Source.Warnings;
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray("#Warn VarUnset, StdOut\n" + source, "warn-declared-global", null, false, true);
+			Assert.That(bytes, Is.Not.Null, code);
+			return code;
 		}
 
-		static bool Warns(string source) => Compiled(source).Any(warning => warning.Message.Contains("appears to never be assigned a value: declaredOnly."));
+		static bool Warns(string source) => Compiled(source).Contains("appears to never be assigned a value: declaredOnly.");
 
 		Assert.IsTrue(Warns("F() {\n\tglobal declaredOnly\n}\nx := declaredOnly\n"));
 		Assert.IsTrue(Warns("F() {\n\tglobal declaredOnly\n}\nG() => declaredOnly\n"));
@@ -1340,7 +1104,7 @@ public class DirectiveTests : TestRunner
 		Assert.That(Warns("declaredOnly ??= 3\nx := declaredOnly\n"), Is.False);
 		Assert.That(Warns("declaredOnly += 1\nx := declaredOnly\nF() => declaredOnly\n"), Is.False);
 		Assert.IsTrue(Compiled("F() {\n\tglobal declaredOnly\n}\nG() {\n\tdeclaredOnly += 1\n}\n")
-			.Any(warning => warning.Message == "This local variable appears to never be assigned a value: declaredOnly."));
+			.Contains("This local variable appears to never be assigned a value: declaredOnly."));
 		// A function reading a global only an assume-global function assigns reads an assigned global.
 		Assert.That(Warns("F() {\n\tglobal\n\tdeclaredOnly := 1\n}\nG() {\n\treturn declaredOnly\n}\n"), Is.False);
 	}
@@ -1353,26 +1117,27 @@ public class DirectiveTests : TestRunner
 	public void WarnHotCallbacks(string trigger, bool named)
 	{
 		var parameter = named ? "KeyName" : "ThisHotkey";
-		SourceWarning[] Compiled(string body)
+		string Compiled(string body)
 		{
 			var source = "#ErrorStdOut\n#Warn All, StdOut\nReadShared() => sharedValue\n"
 				+ trigger + "\n" + (named ? $"Handler({parameter})\n" : "") + "{\n" + body + "\n}\n";
-			var (bytes, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(source, "warn-hot-callbacks");
-			Assert.That(bytes, Is.Not.Null, diagnostics);
-			Assert.That(compilation.CompiledGraph.EntryInstance.Source.Warnings.All(warning => warning.Mode == "StdOut"), Is.True);
-			return compilation.CompiledGraph.EntryInstance.Source.Warnings;
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(source, "warn-hot-callbacks", null, false, true);
+			Assert.That(bytes, Is.Not.Null, code);
+			return code;
 		}
 
 		// Compile only: registering these callbacks would install input hooks.
-		Assert.That(Compiled($"global sharedValue := {parameter}\nNested() => sharedValue . {parameter}"), Is.Empty);
-		Assert.That(Compiled($"global\nNested() => sharedValue := {parameter}"), Is.Empty);
+		Assert.That(Compiled($"global sharedValue := {parameter}\nNested() => sharedValue . {parameter}")
+			.Contains("Warning:"), Is.False);
+		Assert.That(Compiled($"global\nNested() => sharedValue := {parameter}")
+			.Contains("Warning:"), Is.False);
 		Assert.IsTrue(Compiled("global sharedValue")
-			.Any(warning => warning.Message.Contains("appears to never be assigned a value: sharedValue.")));
+			.Contains("appears to never be assigned a value: sharedValue."));
 		Assert.IsTrue(Compiled($"sharedValue := {parameter}")
-			.Any(warning => warning.Message.Contains("appears to never be assigned a value: sharedValue.")));
+			.Contains("appears to never be assigned a value: sharedValue."));
 		var warned = Compiled($"global sharedValue := {parameter}\nlocalValue := missingValue\nreturn\nlocalValue := 2");
-		Assert.IsTrue(warned.Any(warning => warning.Message == "This local variable appears to never be assigned a value: missingValue."));
-		Assert.IsTrue(warned.Any(warning => warning.Message == "This line will never be executed."));
+		Assert.IsTrue(warned.Contains("This local variable appears to never be assigned a value: missingValue."));
+		Assert.IsTrue(warned.Contains("This line will never be executed."));
 	}
 
 	[TestCase("F1:: result := ThisHotkey . missingValue"), Category("Directives")]
@@ -1381,20 +1146,19 @@ public class DirectiveTests : TestRunner
 	[TestCase("::trigger::\nHandler(KeyName) => KeyName . missingValue")]
 	public void WarnHotCallbackExpressions(string source)
 	{
-		SourceWarning[] Compiled(string mode)
+		string Compiled(string mode)
 		{
-			var (bytes, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(
-				$"#ErrorStdOut\n#Warn All, {mode}\n" + source, "warn-hot-expressions");
-			Assert.That(bytes, Is.Not.Null, diagnostics);
-			Assert.That(compilation.CompiledGraph.EntryInstance.Source.Warnings.All(warning => warning.Mode == mode), Is.True);
-			return compilation.CompiledGraph.EntryInstance.Source.Warnings;
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(
+				$"#ErrorStdOut\n#Warn All, {mode}\n" + source, "warn-hot-expressions", null, false, true);
+			Assert.That(bytes, Is.Not.Null, code);
+			return code;
 		}
 
 		var warned = Compiled("StdOut");
-		Assert.IsTrue(warned.Any(warning => warning.Message == "This local variable appears to never be assigned a value: missingValue."));
-		Assert.That(warned.Any(warning => warning.Message.Contains("appears to never be assigned a value: ThisHotkey.")), Is.False);
-		Assert.That(warned.Any(warning => warning.Message.Contains("appears to never be assigned a value: KeyName.")), Is.False);
-		Assert.That(Compiled("Off"), Is.Empty);
+		Assert.IsTrue(warned.Contains("This local variable appears to never be assigned a value: missingValue."));
+		Assert.That(warned.Contains("appears to never be assigned a value: ThisHotkey."), Is.False);
+		Assert.That(warned.Contains("appears to never be assigned a value: KeyName."), Is.False);
+		Assert.That(Compiled("Off").Contains("Warning:"), Is.False);
 	}
 
 	// As in AutoHotkey, only an undeclared local is compared against the globals, which include the module's functions and
@@ -1404,11 +1168,9 @@ public class DirectiveTests : TestRunner
 	{
 		static bool Warns(string source, string name = "g")
 		{
-			var (bytes, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray("#Warn LocalSameAsGlobal, StdOut\ng := 1\n" + source, "warn-local-same-as-global");
-			Assert.That(bytes, Is.Not.Null, diagnostics);
-			var warnings = compilation.CompiledGraph.EntryInstance.Source.Warnings.Where(warning => warning.Message.Contains($"same name as a global variable: {name}.")).ToArray();
-			Assert.That(warnings.All(warning => warning.Mode == "StdOut"), Is.True);
-			return warnings.Length != 0;
+			var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray("#Warn LocalSameAsGlobal, StdOut\ng := 1\n" + source, "warn-local-same-as-global", null, false, true);
+			Assert.That(bytes, Is.Not.Null, code);
+			return code.Contains($"same name as a global variable: {name}.");
 		}
 
 		Assert.IsTrue(Warns("UserFn() => 1\nF() {\n\tuserfn := 1\n}\n", "userfn"));
@@ -1431,9 +1193,6 @@ public class DirectiveTests : TestRunner
 
 	[Test, Category("Directives"), NonParallelizable]
 	public void CSharpBlock() => Assert.IsTrue(TestScript("directive-csharp", true));
-
-	[Test, Category("Directives")]
-	public void CSharpNativeResolver() => Assert.IsTrue(TestScript("directive-csharp-native-resolver", false));
 
 	[Test, Category("Directives"), NonParallelizable]
 	public void CSharpSymbolOrder() => Assert.IsTrue(TestScript("directive-csharp-symbols", false));
@@ -1573,8 +1332,6 @@ public class DirectiveTests : TestRunner
 					"globalcol", "collides with a variable or function the script declares", line: 4);
 			Rejects("#NoTrayIcon\n#CSharp\nstatic long AutoExecSection;\n#EndCSharp\nx := 1\n",
 					"reserved", "is a name Keysharp generates");
-			Rejects("#NoTrayIcon\n#CSharp\npublic static object RegisterDeclarations() => \"\";\n#EndCSharp\nx := 1\n",
-					"reservedfunc", "is a name Keysharp generates");
 			Rejects("#NoTrayIcon\n#Import Ks\nx := Ks.Cosh(1)\n#CSharp\npublic static object KS_Ks_Cosh() => 1;\n#EndCSharp\n",
 					"cachedfield", "is a name Keysharp generates");
 			Rejects("#NoTrayIcon\n#Import Ks\nx := Ks.Cosh(1)\n#CSharp\n[UserDeclaredName(\"Other\")] private static long KS_Ks_Cosh;\n#EndCSharp\n",
@@ -1678,10 +1435,8 @@ public class DirectiveTests : TestRunner
 			});
 			_ = proc.WaitForExit(120000);
 			Assert.That(proc.ExitCode, Is.Zero, proc.StandardError.ReadToEnd());
-			var project = Path.Combine(dir, "t-csharp");
-			Assert.IsTrue(File.Exists(Path.Combine(project, "t.csproj")), "the project must be exported beside the script");
-			Assert.IsTrue(File.Exists(Path.Combine(project, "Modules", "t.cs")), "the lowered module's .cs must be written");
-			var inline = Path.Combine(project, "Inline", "t.inline.cs");
+			Assert.IsTrue(File.Exists(Path.Combine(dir, "t.cs")), "the lowered tree's .cs must be written");
+			var inline = Path.Combine(dir, "t.inline.cs");
 			Assert.IsTrue(File.Exists(inline), "the inline C# must be written to its own .inline.cs");
 			var text = File.ReadAllText(inline);
 			Assert.IsTrue(text.Contains("Marker"), "the user's member must be in the inline file:\n" + text);
@@ -1689,7 +1444,7 @@ public class DirectiveTests : TestRunner
 			// generated file reads like code rather than a paste at column zero.
 			Assert.IsTrue(text.Contains("\t\t\tpublic static object Marker"),
 						  "the member must be indented to its scope depth:\n" + text);
-			Assert.That(File.ReadAllText(Path.Combine(project, "Modules", "t.cs")).Contains("Marker()"),
+			Assert.That(File.ReadAllText(Path.Combine(dir, "t.cs")).Contains("Marker()"),
 						   Is.False,
 						   "the user's C# must not leak into the lowered tree's file");
 		}
@@ -1716,7 +1471,7 @@ public class DirectiveTests : TestRunner
 		{
 			var script = Path.Combine(dir, "csart.ks");
 			File.WriteAllText(script,
-							  "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#App { ConsoleApp: true }\n"
+							  "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n"
 							  + "#CSharp\npublic static object Marker() => \"mod\";\n#EndCSharp\n"
 							  + "class C {\n#CSharp\n"
 							  + "[Keysharp.Runtime.Static] public static object Tag(object @this) => \"cls\";\n"
@@ -1724,14 +1479,15 @@ public class DirectiveTests : TestRunner
 							  + "#EndCSharp\n}\n"
 							  + "caught := \"\"\ntry\n\tC.Boom()\ncatch\n\tcaught := \"caught\"\n"
 							  + "FileAppend(Marker() \"-\" C.Tag() \"-\" caught, \"*\")\nExitApp()\n");
-			var (compileExit, _, compileErr) = Run(launcher, $"--errorstdout --compile:exe \"{script}\"");
+			var (compileExit, _, compileErr) = Run(launcher, $"--errorstdout --compile exe \"{script}\"");
 			Assert.That(compileExit, Is.Zero, "compile failed: " + compileErr);
 			var exe = Path.ChangeExtension(script, OperatingSystem.IsWindows() ? ".exe" : null);
 			Assert.IsTrue(File.Exists(exe), $"compile produced no exe at {exe}");
 #if LINUX
-			Assert.That(ExecutableBuildTests.BundledFiles(exe), Does.Contain("Eto.Gtk.dll").And.Contain("GtkSharp.dll"),
-				"the executable must carry its GUI backend and that backend's dependencies");
+			Assert.IsTrue(File.Exists(Path.Combine(dir, "Eto.Gtk.dll")), "the executable must carry its GUI backend");
+			Assert.IsTrue(File.Exists(Path.Combine(dir, "GtkSharp.dll")), "the backend's runtime dependencies must be deployed");
 #endif
+			Assert.That(Directory.Exists(Path.Combine(dir, "components", "scripting")), Is.False, "this script needs no parser or compiler");
 			var (runExit, stdout, stderr) = Run(exe, "");
 			Assert.That(runExit, Is.Zero, stderr);
 			Assert.That(stdout.Trim(), Is.EqualTo("mod-cls-caught"),
@@ -2034,9 +1790,11 @@ public class DirectiveTests : TestRunner
 			var ordered = Path.Combine(root, "ordered.ks");
 			File.WriteAllText(ordered, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n"
 				+ "#CSharp\n#nullable enable\n#EndCSharp\nclass Holder {\n#CSharp\npublic object First() => null;\n#EndCSharp\n}\n");
-			var orderedDiagnostics = new List<Microsoft.CodeAnalysis.Diagnostic>();
-			var (orderedBytes, orderedText, _) = new CompilerHelper().CompileCodeToByteArray(ordered, "ordered", emitArtifact: false, diagnosticSink: orderedDiagnostics);
-			Assert.That(orderedBytes, Is.Not.Null, orderedText);
+			var helper = new CompilerHelper();
+			var orderedCompilation = helper.CreateCompilationUnitFromFile(ordered, "ordered");
+			Assert.That(orderedCompilation.Errors.HasErrors, Is.False);
+			var (orderedDiagnostics, orderedError) = helper.DiagnoseFromTree(orderedCompilation, "ordered", root);
+			Assert.IsNull(orderedError);
 			Assert.That(orderedDiagnostics.Any(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error), Is.False);
 			Assert.IsTrue(orderedDiagnostics.Any(diagnostic => diagnostic.Id == "CS8603"),
 				"the preceding module block's nullable context must reach the class block");
@@ -2045,9 +1803,10 @@ public class DirectiveTests : TestRunner
 				+ "#CSharp\n#nullable enable\n#EndCSharp\nclass Holder {\n#CSharp\npublic object First() => new object();\n"
 				+ "#nullable disable\n#pragma warning disable CS0162\n#EndCSharp\n}\n"
 				+ "#CSharp\npublic static object Later() { return null; return null; }\n#EndCSharp\nx := Later()\n");
-			var laterDiagnostics = new List<Microsoft.CodeAnalysis.Diagnostic>();
-			var (laterBytes, laterText, _) = new CompilerHelper().CompileCodeToByteArray(ordered, "later", emitArtifact: false, diagnosticSink: laterDiagnostics);
-			Assert.That(laterBytes, Is.Not.Null, laterText);
+			var laterCompilation = helper.CreateCompilationUnitFromFile(ordered, "later");
+			Assert.That(laterCompilation.Errors.HasErrors, Is.False);
+			var (laterDiagnostics, laterError) = helper.DiagnoseFromTree(laterCompilation, "later", root);
+			Assert.IsNull(laterError);
 			Assert.That(laterDiagnostics.Any(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error), Is.False);
 			Assert.That(laterDiagnostics.Any(diagnostic => diagnostic.Id is "CS8603" or "CS0162"),
 				Is.False,

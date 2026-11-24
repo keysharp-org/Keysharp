@@ -98,8 +98,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Keysharp-only descriptor for assembly metadata, Icon, GuiTheme, ConsoleApp, HookMutexName, ApplicationId and Files; multiple blocks merge independently by key in source order, later keys win, and Files: [] clears the list. ApplicationId is the Linux desktop file ID, Wayland app_id and Taskbar target, and the bundle identifier of a macOS .app from --compile:exe, which is unverified on macOS. On Linux, KEYSHARP_APPLICATION_ID applies only when no ApplicationId is set. Asset paths are main-script-relative logical paths and artifact builds embed Files.",
-                     "tested-by":  "directive-asminfo.ahk; directive-misc.ahk; file-fileinstall.ahk; DirectiveTests.AppErrors; DirectiveTests.AppData; IconInternals.LinuxApplicationIdControlsWindowAndTaskbarIdentity; AppManifestTests.ApplicationIdValidation; AppManifestTests.ResolveApplicationId; FileAndDirTests.FileInstallResources"
+                     "notes":  "Keysharp-only descriptor for assembly metadata, Icon, GuiTheme, ConsoleApp, HookMutexName, Linux DesktopEntry and Files; multiple blocks merge independently by key in source order, later keys win, and Files: [] clears the list. DesktopEntry selects the Linux desktop file, Wayland app_id and Taskbar target unless DESKTOP_ENTRY overrides it. Asset paths are main-script-relative logical paths and artifact builds embed Files.",
+                     "tested-by":  "directive-asminfo.ahk; directive-misc.ahk; file-fileinstall.ahk; DirectiveTests.AppErrors; DirectiveTests.AppData; IconInternals.LinuxDesktopEntryControlsWindowAndTaskbarIdentity; FileAndDirTests.FileInstallResources"
                   },
                   {
                      "category":  "Environment/System",
@@ -153,8 +153,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode. A block sees the preprocessor symbols its C# names, and DEBUG and TRACE, where they are defined. CallerFilePath gives the module's file name and CallerLineNumber a line of the generated C#, which can change between releases.",
-                     "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; ProviderDeploymentTests.InlineNamesFromPackageConstants; DirectiveTests.CSharpNativeResolver; CompiledUnitLinkTests.CallerFilePathIsTheModuleFileName; CompiledUnitLinkTests.AccessAcrossFilesIsOneAssemblys"
+                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode.",
+                     "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; ProviderDeploymentTests.InlineNamesFromPackageConstants"
                  },
                  {
                      "category":  "Environment/System",
@@ -175,8 +175,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Loads native libraries or sets their search directory after #Startup and before module auto-execution. Path variables use launch-time values, including in compiled scripts.",
-                     "tested-by":  "directive-misc.ahk; ScriptingComponentTests.CodeImageKeepsDllExpansionInMetadata"
+                     "notes":  "The #DllLoad directive loads a DLL or EXE file before the script starts executing.",
+                     "tested-by":  "directive-misc.ahk"
                  },
                  {
                      "category":  "Environment/System",
@@ -251,8 +251,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Creates context-sensitive hotkeys, hotstrings and remaps. The condition is the module's within a file and its #Includes, resumed when that file reopens the module, where AutoHotkey clears it at every module switch; an imported file starts without one. Static declarations register by module load order before any module body runs.",
-                     "tested-by":  "hotkey-hotstring-parsing.ahk; Gui/guitest.ks; DirectiveTests.SuspendExemptModuleOrder; DirectiveTests.ModuleDeclarationSettings; module-startup-state.ahk"
+                     "notes":  "Creates context-sensitive hotkeys, hotstrings and remaps. Switching modules clears the condition, including when reopening an earlier module; repeating the current module preserves it. Static declarations are registered before any module auto-execute section runs.",
+                     "tested-by":  "hotkey-hotstring-parsing.ahk; Gui/guitest.ks"
                  },
                  {
                      "category":  "Environment/System",
@@ -272,8 +272,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Changes the defaults of its module within the file and its #Includes; an imported file starts from the defaults, and Hotstring calls use those of the file owning the module. X decides at compile time whether a same-line body is code, and T or R whether a lone { there opens a block. EndChars and NoMouse affect the shared recognizer. Keysharp adds `I<n>` (0 through 100), overriding #InputLevel. Invalid options raise ValueError.",
-                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel; module-startup-state.ahk; ParserTests.HotstringModuleInterpretation; ParserTests.HotstringIncludeInterpretation; ParserTests.HotstringImportedFileInterpretation; DirectiveTests.ModuleDeclarationSettings"
+                     "notes":  "Changes hotstring options or ending characters. Keysharp adds `I<n>` (0 through 100), setting a hotstring default that overrides #InputLevel. Invalid options raise ValueError.",
+                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel"
                  },
                  {
                      "category":  "Environment/System",
@@ -294,8 +294,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Imports modules or names with shared variable storage. Function imports are lexical and reject the Export modifier and conflicting declarations in the same scope, including locals and parameters; class and block imports are Keysharp extensions. Imported files load recursively, and their modules' static hotkeys and hotstrings register in module load order. Lookup searches the directive file directory, module directory and main script directory, then AhkLibPath or the default library directories. Relative AhkLibPath entries and A_LineFile use the module root file. A:B names a nested module, quoted or not, a Keysharp extension. Also imports .cks files without source, retaining their compiled bindings. Imports of the same file share state; independent copies have separate state and class identities.",
-                     "tested-by":  "module-export.ahk; module-basic.ahk; module-import.ahk; module-scoped-import.ahk; module-object-members.ahk; module-extends.ahk; module-wildcard-own-vars.ahk; ModuleTests.FileIdentity; ModuleTests.SearchPaths; ModuleTests.ImportDiagnostics; ModuleTests.ImportDirectiveOrder; directive-csharp-modules.ahk; ParserTests.DistinctCaseModuleSearchDirectories; CompiledUnitGraphTests.SourcelessImport; CompiledUnitGraphTests.CompiledModuleBesideSource; CompiledUnitGraphTests.ArtifactImportInstances; UnitRuntimeGraphTests.EqualContentCopiesTransportOneImageAndKeepTheirStateAndTypes; UnitLoadContextTests.CanonicalCopiesAndRepeatedLoadsKeepExactTypes"
+                     "notes":  "Imports modules or names with shared variable storage. Function imports are lexical and reject the Export modifier and conflicting declarations in the same scope, including locals and parameters; class and block imports are Keysharp extensions. Imported files load recursively, preserving load-time hotkey and hotstring directive order. Lookup searches the directive file directory, module directory and main script directory, then AhkLibPath or the default library directories. Relative AhkLibPath entries and A_LineFile use the module root file. A:B names a nested module, quoted or not, a Keysharp extension.",
+                     "tested-by":  "module-export.ahk; module-basic.ahk; module-import.ahk; module-scoped-import.ahk; module-object-members.ahk; module-extends.ahk; module-wildcard-own-vars.ahk; ModuleTests.FileIdentity; ModuleTests.SearchPaths; ModuleTests.ImportDiagnostics; ModuleTests.ImportDirectiveOrder; directive-csharp-modules.ahk; ParserTests.DistinctCaseModuleSearchDirectories"
                  },
                  {
                      "category":  "Environment/System",
@@ -305,8 +305,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Includes the specified file at this position. A file is included once per module within a file. Library lookup keeps module-root/Lib and main-script/Lib first, followed by AhkLibPath or the default libraries. v2.1 library includes search the directive file directory first, try exact filenames before suffixes and have no underscore fallback; v2.0 uses suffixes and repeated last-underscore fallback. Backslash path separators work on all platforms.",
-                     "tested-by":  "directive-include.ahk; DirectiveTests.IncludeSearchPaths; DirectiveTests.IncludeAndStructPackPerModule"
+                     "notes":  "Includes the specified file at this position. Library lookup keeps module-root/Lib and main-script/Lib first, followed by AhkLibPath or the default libraries. v2.1 library includes search the directive file directory first, try exact filenames before suffixes and have no underscore fallback; v2.0 uses suffixes and repeated last-underscore fallback. Backslash path separators work on all platforms.",
+                     "tested-by":  "directive-include.ahk; DirectiveTests.IncludeSearchPaths"
                  },
                  {
                      "category":  "Environment/System",
@@ -327,8 +327,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the input level (0 through 100, omitted: 0) for subsequent hotkeys and hotstrings of its module in the same file without an explicit I default, and, in the file owning the module, for Hotkey and Hotstring calls from it. Invalid values are rejected during parsing.",
-                     "tested-by":  "directive-misc.ahk; HotstringTests.HotstringInputLevel; ParserTests.InputLevel; DirectiveTests.ModuleDeclarationSettings"
+                     "notes":  "Sets the default input level (0 through 100, omitted: 0) for subsequent hotkeys and hotstrings without an explicit I default. Invalid values are rejected during parsing.",
+                     "tested-by":  "directive-misc.ahk; HotstringTests.HotstringInputLevel; ParserTests.InputLevel"
                  },
                  {
                      "category":  "Environment/System",
@@ -359,8 +359,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Makes subsequent hotkeys of its module in the same file, and, in the file owning the module, those its Hotkey calls create, buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached.",
-                     "tested-by":  "directive-misc.ahk; DirectiveTests.ModuleDeclarationSettings"
+                     "notes":  "The #MaxThreadsBuffer directive causes some or all hotkeys to buffer rather than ignore keypresses when their #MaxThreadsPerHotkey limit has been reached.",
+                     "tested-by":  "directive-misc.ahk"
                  },
                  {
                      "category":  "Environment/System",
@@ -370,8 +370,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the maximum number of simultaneous threads for subsequent hotkeys and hotstrings of its module in the same file, and, in the file owning the module, for those its Hotkey and Hotstring calls create.",
-                     "tested-by":  "directive-misc.ahk; DirectiveTests.ModuleDeclarationSettings; module-startup-state.ahk"
+                     "notes":  "The #MaxThreadsPerHotkey directive sets the maximum number of simultaneous threads per hotkey or hotstring.",
+                     "tested-by":  "directive-misc.ahk"
                  },
                  {
                      "category":  "Environment/System",
@@ -381,8 +381,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. Reopening resumes the module's hotkey and hotstring directive settings from the same file and its #Includes, while another file starts from the defaults. A:B declares a nested module, a Keysharp extension.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; module-startup-state.ahk; ParserTests.HotstringModuleInterpretation; ParserTests.HotstringImportedFileInterpretation; DirectiveTests.ModuleDeclarationSettings"
+                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity"
                  },
                  {
                      "category":  "Environment/System",
@@ -394,17 +394,6 @@
                      "macos":  "full",
                      "notes":  "Keysharp-only: enumerates the names a module declares, in name order, without what it imports. A module's own __Enum takes precedence, as in AutoHotkey.",
                      "tested-by":  "module-object-members.ahk"
-                 },
-                 {
-                     "category":  "Core Language",
-                     "feature":  "Module.Import()",
-                     "syntax":  "ModuleObject := Module.Import(ModuleName)",
-                     "windows":  "full",
-                     "linux_x11":  "full",
-                     "linux_wayland":  "full",
-                     "macos":  "full",
-                     "notes":  "Keysharp-only: imports as an #Import in the calling file would, reusing loaded modules even if their source changed or disappeared. Script modules take precedence over built-ins. Pinned packages are applied and module ownership is registered before publication; reopened modules retain their owner, and the importing file's declarations in them start from no #HotIf and the state after #Startup. A continued hard capability error stops the remaining import phases. Loading a new module requires the compiler component.",
-                     "tested-by":  "DirectiveTests.ModuleDeclarationSettings; module-startup-state.ahk; RuntimeImportLifecycleTests.ImportPreservesHostPackageRestoreRequirement; RuntimeImportLifecycleTests.ImportsUseHostPackages; ModuleTests.ImportAtRunTime; ModuleTests.ImportIntoCustomAhk; ModuleTests.ImportLoadedWithoutSource; ModuleTests.ImportOwnNamedModule; RuntimeImportLifecycleTests.ContinuedRequirementErrorStopsImportedStartup; RuntimeImportLifecycleTests.ImportedPackagesAreReadyBeforeStartup; RuntimeImportLifecycleTests.ImportRejectsAConflictingPinnedPackage; RuntimeImportLifecycleTests.ReopenedSectionsHaveTheirOwnerBeforeStartup; RuntimeImportLifecycleTests.VisibleImportedModulesAreRegisteredWithTheRunningScript; DaemonCompilationTests.ExistingDaemonAndLocalFallback; DaemonCompilationTests.ImportRequestRoundTrip"
                  },
                  {
                      "category":  "Core Language",
@@ -446,7 +435,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. An elevated process restores nothing and takes no package from the cache, only assets deployed beside a compiled script. A --compile:exe executable loads package assemblies from inside itself, so they have no file location. Above medium integrity and in executables, a package that registers its own native-library resolver is refused; ordinary medium source and .cks runs leave its resolver in place. On Windows a package native loaded by Keysharp takes its own imports only from its folder and System32; a missing deployed file fails instead of being searched for. Windows verified.",
+                     "notes":  "Keysharp-only. Resolves NuGet packages at compile time for Clr and inline C#. Supports managed, resource and native assets, but not package build hooks. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {
@@ -477,8 +466,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #Requires directive displays an error and quits if a version requirement is not met. A version requirement also sets, positionally, the compatibility mode of the definitions after it until the end of its function or file, and a module's first one outside functions, in the file that declares the module, sets the module's. The capability form requests permissions at startup and exits if one is denied or unsupported. During Module.Import, a failed capability check stops the remaining import phases even if OnError continues reporting. On Linux a foreground controlling terminal can authenticate through polkit\u0027s terminal agent.",
-                     "tested-by":  "module-compatibility-mode.ahk; DirectiveTests.RequiresCapability; RuntimeImportLifecycleTests.ContinuedRequirementErrorStopsImportedStartup; LinuxServiceSessionTests; LinuxTerminalAuthenticationTests"
+                     "notes":  "The #Requires directive displays an error and quits if a version requirement is not met. A version requirement also sets the compatibility mode of the definitions after it, and a module's first one outside functions and classes, in the file that declares the module, sets the module's. The capability form requests permissions at startup and exits if one is denied or unsupported; on Linux a foreground controlling terminal can authenticate through polkit\u0027s terminal agent.",
+                     "tested-by":  "module-compatibility-mode.ahk; LinuxServiceSessionTests; LinuxTerminalAuthenticationTests"
                  },
                  {
                      "category":  "Environment/System",
@@ -499,8 +488,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup. All Startup sections finish in dependency order before capability checks and declaration setup, and their changes to declaration defaults seed every file's declarations in that module. All static declarations register in module load order before any module body runs. Reopened sections and includes retain source order within a module. Results are ignored; an uncaught error stops startup. Normal expression continuations and calls to multiline functions are supported.",
-                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; module-startup-state.ahk"
+                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup, before capability checks, hotkey setup and auto-execute. Imported modules run in dependency order, then source order within each module, including included files. Results are ignored; an uncaught error prevents auto-execute. Normal expression continuations and calls to multiline functions are supported; auto-execute assignments have not run.",
+                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure"
                  },
                  {
                      "category":  "Environment/System",
@@ -510,7 +499,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Sets the maximum alignment for subsequent typed struct fields in its class, or, outside a class, in the open module."
+                     "notes":  "Sets the maximum alignment for subsequent typed struct fields."
                  },
                  {
                      "category":  "Environment/System",
@@ -520,7 +509,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Exempts subsequent hotkey and hotstring declarations of its module in the same file from suspension. Each file starts without exemption and resumes its setting when it reopens the module. It does not affect runtime Hotkey() or Hotstring() calls.",
+                     "notes":  "Exempts physically subsequent hotkey and hotstring declarations from suspension. It does not affect Hotkey() or Hotstring() calls made while the script runs.",
                      "tested-by":  "directive-misc.ahk; DirectiveTests.SuspendExempt; DirectiveTests.SuspendExemptModuleOrder"
                   },
                   {
@@ -553,8 +542,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Forces the hook for subsequent keyboard hotkeys of its module in the same file, and, in the file owning the module, for those its Hotkey calls create.",
-                     "tested-by":  "directive-misc.ahk; DirectiveTests.ModuleDeclarationSettings"
+                     "notes":  "The #UseHook directive forces the use of the hook to implement all or some keyboard hotkeys.",
+                     "tested-by":  "directive-misc.ahk"
                  },
                  {
                      "category":  "Environment/System",
@@ -564,8 +553,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental) per module, with a program-wide default mode; VarUnset, Unreachable and NamedArg are on by default. Experimental reports resolved experimental class imports once per compilation; off by default and included in #Warn All. Dynamic object access is not checked.",
-                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; DirectiveTests.WarnPerModule"
+                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental); VarUnset, Unreachable and NamedArg are on by default. Experimental reports resolved experimental class imports once per compilation; off by default and included in #Warn All. Dynamic object access is not checked.",
+                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal"
                  },
                  {
                      "category":  "Environment/System",
@@ -1595,7 +1584,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1606,7 +1595,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1617,7 +1606,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1628,7 +1617,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1639,7 +1628,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1650,7 +1639,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1661,7 +1650,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the ending-character set shared by all modules. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1672,7 +1661,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1683,7 +1672,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports whether mouse clicks leave the shared hotstring recognizer state unchanged. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1694,7 +1683,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1705,7 +1694,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1716,7 +1705,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -1727,7 +1716,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reports the calling module's default, set by its owning file's #Hotstring and run-time changes, which its later Hotstring calls take. Read-only.",
+                     "notes":  "Gets/sets default option used for newly created hotstrings.",
                      "tested-by":  "hotstring-directives.ahk"
                  },
                  {
@@ -2077,7 +2066,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets the path to Keysharp.Core. A --compile:exe executable carries Keysharp.Core inside itself, so the path names no file there, but Keysharp's icon functions read it."
+                     "notes":  "Gets the path to Keysharp.Core."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -3944,7 +3933,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only runtime NuGet package loading. Calls accumulate and report version conflicts. Prefer #Package when the dependency is known at compile time. An elevated process restores and resolves nothing through it. Windows verified.",
+                     "notes":  "Keysharp-only runtime NuGet package loading. Calls accumulate and report version conflicts. Prefer #Package when the dependency is known at compile time. Windows verified.",
                      "tested-by":  "PackageDirectiveTests.cs"
                  },
                  {
@@ -6824,8 +6813,8 @@
                      "linux_x11":  "partial",
                      "linux_wayland":  "partial",
                      "macos":  "partial",
-                     "notes":  "Creates, modifies, enables, or disables hotstrings. Mutable option defaults belong to the calling module and start from its owning file's #Hotstring; changes seed declarations only when #Startup makes them. Functions and callbacks use their declaring module. EndChars and MouseReset affect the shared recognizer. Static X/T/R bodies retain compile-time interpretation. Keysharp adds I<n> (0 through 100); omitted I preserves existing levels. Invalid options raise ValueError.",
-                     "tested-by":  "Gui/guitest.ks; HotstringTests.HotstringInputLevel; module-startup-state.ahk"
+                     "notes":  "Creates, modifies, enables, or disables hotstrings. Keysharp adds `I<n>` (0 through 100); omitted I preserves existing levels, and `Hotstring(\"I<n>\")` sets the default. Invalid options raise ValueError.",
+                     "tested-by":  "Gui/guitest.ks; HotstringTests.HotstringInputLevel"
                  },
                  {
                      "category":  "Flow/Expressions",
@@ -10024,8 +10013,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Compiles a replacement before requesting the old instance's exit with OnExit reason Reload, including in headless mode. The replacement waits for the old process to exit, offering a retry every 2 seconds; headless replacements and those using #ErrorStdOut or --errorstdout time out after 15 seconds and report to stderr. An OnExit veto leaves the replacement waiting; a timeout or declined retry exits it with code 2. The macOS handoff is unverified.",
-                     "tested-by":  "Gui/guitest.ks; RunnerTests.InstanceReplacementWaitTimeout (Windows); RunnerTests.ScriptMessageAndReload (Linux, macOS)"
+                     "notes":  "Compiles a replacement before requesting the old instance's exit with OnExit reason Reload, including in headless mode. The replacement waits for the old process to exit, offering a retry every 2 seconds; headless replacements and those using #ErrorStdOut or --errorstdout time out after 15 seconds and report to stderr. An OnExit veto leaves the replacement waiting; a timeout or declined retry exits it with code 2. Linux/macOS handoff unverified.",
+                     "tested-by":  "Gui/guitest.ks; RunnerTests.InstanceReplacementWaitTimeout (Windows)"
                  },
                  {
                      "category":  "Core Language",
@@ -10686,7 +10675,7 @@
                      "linux_x11":  "partial",
                      "linux_wayland":  "partial",
                      "macos":  "partial",
-                     "notes":  "Draws a badge and a progress bar on one window's taskbar button (SetBadge, SetProgress, SetProgressState). SetProgress raises ValueError when Value is outside 0 through Maximum. Called on the class it decorates the application's own button and every window opened afterwards, which is what Linux and macOS do in any case; constructed with a window handle it decorates that one button, a distinction only Windows makes. IsBadgeIconSupported/IsPerWindow report what the platform can draw. Windows uses ITaskbarList3, per window. Linux uses the Unity LauncherEntry protocol, which carries a number rather than an icon, covers the whole application, and decorates the desktop entry selected by #App ApplicationId, then KEYSHARP_APPLICATION_ID, then Keysharp. Plasma and implementing docks consume it natively; the keysharp-desktop extension maps it onto GNOME's stock overview dash and Cinnamon's grouped-window-list. macOS badges the dock tile with text and draws progress on the tile, also application-wide. Cinnamon 6.6.9 is runtime-verified; GNOME, Plasma and macOS are compile-checked or source-verified only.",
+                     "notes":  "Draws a badge and a progress bar on one window's taskbar button (SetBadge, SetProgress, SetProgressState). SetProgress raises ValueError when Value is outside 0 through Maximum. Called on the class it decorates the application's own button and every window opened afterwards, which is what Linux and macOS do in any case; constructed with a window handle it decorates that one button, a distinction only Windows makes. IsBadgeIconSupported/IsPerWindow report what the platform can draw. Windows uses ITaskbarList3, per window. Linux uses the Unity LauncherEntry protocol, which carries a number rather than an icon, covers the whole application, and decorates the desktop entry selected by DESKTOP_ENTRY, then #App DesktopEntry, then Keysharp. Plasma and implementing docks consume it natively; the keysharp-desktop extension maps it onto GNOME's stock overview dash and Cinnamon's grouped-window-list. macOS badges the dock tile with text and draws progress on the tile, also application-wide. Cinnamon 6.6.9 is runtime-verified; GNOME, Plasma and macOS are compile-checked or source-verified only.",
                      "tested-by":  "IconInternals.cs; Gui/guitest.ks"
                  },
                  {
@@ -11843,7 +11832,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets or sets the calling module's #MaxThreadsBuffer setting, initially its owning file's, which its later Hotkey calls take. Only a change by #Startup seeds declarations."
+                     "notes":  "Gets or sets whether new threads are buffered at the thread limit."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -11853,7 +11842,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Gets or sets the calling module's #MaxThreadsPerHotkey setting, initially its owning file's, which its later Hotkey and Hotstring calls take. Only a change by #Startup seeds declarations."
+                     "notes":  "Gets or sets the default thread limit per hotkey or hotstring."
                  },
                  {
                      "category":  "Keysharp Module (Ks)",

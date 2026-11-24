@@ -25,11 +25,17 @@ namespace Keysharp.Parsing.Lexing
 		private int _pos;
 		private int _line = 1;
 		private int _col = 1;
-		// Where the same-line hotstring body the lexer stopped at begins, or -1; see Resume.
-		private int _bodyStart = -1;
 
 		/// <summary>Lexing diagnostics (e.g. unterminated string literals), as "line:col: message".</summary>
 		public readonly List<string> Diagnostics = new();
+
+		// Default hotstring execute mode, toggled by `#Hotstring X` / `#Hotstring X0`. In execute mode a hotstring's
+		// replacement is treated as code (a function body) rather than literal text.
+		private bool _hsExecuteDefault;
+
+		// Default hotstring raw/text mode, toggled by `#Hotstring T`/`R` (and their `0` forms). It rules out an
+		// OTB block body, so a lone `{` after the separator is replacement text.
+		private bool _hsRawDefault;
 
 		// When a string token is a continuation section, ScanString stores the equivalent escaped double-quoted
 		// literal here (so the existing DecodeString reproduces the joined text); the Tokenize loop uses it as the
@@ -56,13 +62,7 @@ namespace Keysharp.Parsing.Lexing
 		private int _noSectionBefore;   // where the last probe for a continuation section stopped without finding one
 		private ObjectStackPool<List<Token>> _scratchSkipBlankAndCommentLinesTrivia = new(() => [], item => item.Clear());
 
-		/// <summary>
-		/// A lexer that stops at each hotstring body written on its trigger's line, which ends the run as a
-		/// <see cref="TokenKind.HotstringBody"/>. Whether that body is code depends on the module's #Hotstring options,
-		/// which only the caller tracks, so the caller continues with <see cref="Resume"/>.
-		/// </summary>
-		public Lexer(string source, string file = null)
-			: this(source, file, mergedLine: false) { }
+		public Lexer(string source, string file = null) : this(source, file, mergedLine: false) { }
 
 		private Lexer(string source, string file, bool mergedLine)
 		{
@@ -72,22 +72,7 @@ namespace Keysharp.Parsing.Lexing
 			_mergedLine = mergedLine;
 		}
 
-		/// <summary>The text of the <see cref="TokenKind.HotstringBody"/> which ended the last run.</summary>
-		internal ReadOnlySpan<char> PendingBody => _s.AsSpan(_bodyStart, _pos - _bodyStart);
-
-		/// <summary>
-		/// Replaces the <see cref="TokenKind.HotstringBody"/> ending <paramref name="tokens"/>, the last run, and continues
-		/// up to the next such body or the end. As code the body is lexed as a statement; as text it becomes a
-		/// <see cref="TokenKind.HotstringExpansion"/> ending where a comment begins.
-		/// </summary>
-		internal void Resume(List<Token> tokens, bool bodyIsCode)
-		{
-			var body = tokens[^1];
-			tokens.RemoveAt(tokens.Count - 1);
-			(_pos, _line, _col, _bodyStart) = (body.Offset, body.Line, body.Column, -1);
-			if (!bodyIsCode) ScanHotstringExpansion(tokens);
-			Lex(tokens, leadingWs: false);
-		}
+		public static List<Token> Tokenize(string source) => new Lexer(source).Tokenize();
 
 		/// <summary>Creates a token tagged with this lexer's source file.</summary>
 		private Token Tok(TokenKind kind, string text, int line, int col, int offset, int length, bool leadingWs) =>
@@ -201,10 +186,6 @@ namespace Keysharp.Parsing.Lexing
 		private static bool IsInlineWhitespace(char c) =>
 			c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v' || c == ' ';
 
-		/// <summary>
-		/// Lexes from the start of the source. The list ends with <see cref="TokenKind.EOF"/>, or with a
-		/// <see cref="TokenKind.HotstringBody"/> when the rest of the source waits for <see cref="Resume"/>.
-		/// </summary>
 		public List<Token> Tokenize()
 		{
 			var tokens = new List<Token>(_n / 4 + 16);
@@ -215,12 +196,6 @@ namespace Keysharp.Parsing.Lexing
 			if (!_mergedLine)
 				_ = TryMergeCodeSection(tokens, ref leadingWs);
 
-			Lex(tokens, leadingWs);
-			return tokens;
-		}
-
-		private void Lex(List<Token> tokens, bool leadingWs)
-		{
 			while (_pos < _n)
 			{
 				var c = _s[_pos];
@@ -282,15 +257,11 @@ namespace Keysharp.Parsing.Lexing
 				// hotstring definition. The trigger text is taken raw (it can contain operator characters).
 				if (!_mergedLine && LastKind(tokens) == TokenKind.Newline)
 				{
+					MaybeTrackHotstringDirective();   // `#Hotstring X` sets the default execute mode for later hotstrings
 					// Capture C# before other line-start scanners can interpret its body.
 					if (TryScanCSharpBlock(tokens, leadingWs)) { leadingWs = false; continue; }
 					if (TryScanRawDirective(tokens, leadingWs)) { leadingWs = false; continue; }
-					if (!AtModuleDirective() && TryScanHot(tokens, leadingWs))
-					{
-						if (_bodyStart >= 0) return;
-						leadingWs = false;
-						continue;
-					}
+					if (!AtModuleDirective() && TryScanHot(tokens, leadingWs)) { leadingWs = false; continue; }
 				}
 
 				int tl = _line, tc = _col, to = _pos;
@@ -343,6 +314,7 @@ namespace Keysharp.Parsing.Lexing
 			}
 
 			tokens.Add(Tok(TokenKind.EOF, "", _line, _col, _pos, 0, leadingWs));
+			return tokens;
 		}
 
 		private string Interned(int start, int length)
@@ -958,7 +930,7 @@ namespace Keysharp.Parsing.Lexing
 		// offending text was written at, rather than anywhere in the merged text, which exists only in memory.
 		private static string RemapDiagnostic(string text, List<MergeSegment> segs, string d)
 		{
-			var sep = d.IndexOf(": ", StringComparison.Ordinal);
+			var sep = d.IndexOf(": ");
 
 			if (sep < 0 || segs.Count == 0)
 				return d;
@@ -1037,7 +1009,7 @@ namespace Keysharp.Parsing.Lexing
 					TokenKind.EOF or TokenKind.Newline or TokenKind.Comment or TokenKind.Directive or
 					TokenKind.ContinuationDelimiter or TokenKind.CSharpBlock or TokenKind.DoubleColon or
 					TokenKind.HotkeyTrigger or TokenKind.RemapSourceKey or TokenKind.RemapTargetKey or
-					TokenKind.HotstringTrigger or TokenKind.HotstringExpansion or TokenKind.HotstringBody);
+					TokenKind.HotstringTrigger or TokenKind.HotstringExpansion);
 
 		// A '(' at the start of a line opens a continuation section unless it's '(:' or its option text contains another
 		// '(' or ')', in which case AHK treats the line as an ordinary parenthesised expression (e.g. `(x.y)()`, `(a OR b)`).
@@ -1068,6 +1040,33 @@ namespace Keysharp.Parsing.Lexing
 				if (_s[j] is not ('#' or '!' or '^' or '+' or '<' or '>' or '*' or '~' or '$'))
 					return false;
 			return true;
+		}
+
+		// Resolves whether a hotstring with the given option text runs in execute mode (replacement is code): an explicit
+		// `X` (or `X0` to turn it off) overrides the `#Hotstring`-set default.
+		private bool HotstringExecutes(ReadOnlySpan<char> opts)
+		{
+			bool exec = _hsExecuteDefault;
+			for (int k = 0; k < opts.Length; k++)
+				if (opts[k] is 'x' or 'X') exec = !(k + 1 < opts.Length && opts[k + 1] == '0');
+			return exec;
+		}
+
+		// Resolves whether a hotstring sends its replacement literally (`T`/`R`, or the `#Hotstring`-set default).
+		private bool HotstringSendsRaw(ReadOnlySpan<char> opts)
+		{
+			bool raw = _hsRawDefault;
+			for (int k = 0; k < opts.Length; k++)
+				if (opts[k] is 't' or 'T' or 'r' or 'R') raw = !(k + 1 < opts.Length && opts[k + 1] == '0');
+			return raw;
+		}
+
+		// Whether only whitespace — optionally then a whitespace-preceded comment — remains on the line from `i`.
+		private bool IsLastOnLine(int i)
+		{
+			bool ws = false;
+			while (i < _n && (_s[i] == ' ' || _s[i] == '\t')) { ws = true; i++; }
+			return i >= _n || _s[i] == '\n' || _s[i] == '\r' || (ws && _s[i] == ';');
 		}
 
 		// Directives whose argument is free-form raw text (may contain quotes, `;`, brackets) — captured verbatim so it
@@ -1169,7 +1168,7 @@ namespace Keysharp.Parsing.Lexing
 			if (cmt >= 0)
 				opt = opt[..cmt];
 
-			return !opt.Contains('"') && !opt.Contains('\'') && !opt.TrimStart().StartsWith('<');
+			return !opt.Contains('"') && !opt.Contains('\'') && !opt.TrimStart().StartsWith("<");
 		}
 
 		/// <summary>Recognizes the exact EndCSharp directive name.</summary>
@@ -1253,6 +1252,32 @@ namespace Keysharp.Parsing.Lexing
 			}
 
 			return sb.ToString();
+		}
+
+		// At a line start, if the line is a `#Hotstring <options>` directive, update the defaults it sets for later
+		// hotstrings. Does not consume input — the directive is still lexed normally and emitted to the DHHR.
+		private void MaybeTrackHotstringDirective()
+		{
+			if (Cur != '#') return;
+			int i = _pos + 1;
+			while (i < _n && (_s[i] == ' ' || _s[i] == '\t')) i++;
+			const string kw = "hotstring";
+			if (i + kw.Length > _n) return;
+			if (!_s.AsSpan(i, kw.Length).Equals(kw, StringComparison.OrdinalIgnoreCase)) return;
+			i += kw.Length;
+			int s = i;
+			while (i < _n && _s[i] != '\n' && _s[i] != '\r') i++;
+			var opts = _s.AsSpan(s, i - s).Trim();
+			// The word forms set end chars / mouse reset; only the other form is a list of option letters.
+			if (opts.Contains("EndChars", System.StringComparison.OrdinalIgnoreCase)) return;
+			if (opts.StartsWith("NoMouse", System.StringComparison.OrdinalIgnoreCase)) return;
+			for (int k = 0; k < opts.Length; k++)
+			{
+				// The options end where a comment begins, as in `#Hotstring C ; runs first`.
+				if (opts[k] == ';' && (k == 0 || opts[k - 1] is ' ' or '\t')) break;
+				if (opts[k] is 'x' or 'X') _hsExecuteDefault = !(k + 1 < opts.Length && opts[k + 1] == '0');
+				else if (opts[k] is 't' or 'T' or 'r' or 'R') _hsRawDefault = !(k + 1 < opts.Length && opts[k + 1] == '0');
+			}
 		}
 
 		// `Module A` is no key, so AutoHotkey's hotkey check rejects `#Module A::B` and the line is read as a directive with a
@@ -1451,6 +1476,7 @@ namespace Keysharp.Parsing.Lexing
 			int i = _pos + 1;
 			while (i < _n && _s[i] != ':' && _s[i] != '\n' && _s[i] != '\r') i++;
 			if (i >= _n || _s[i] != ':') return false;
+			var opts = _s.AsSpan(_pos + 1, i - (_pos + 1));              // option chars between the two colons
 			int trigStart = i + 1;                                          // after the second ':'
 			int sep = FindSeparator(trigStart, escapeAware: true, allowEmpty: true, rawText: true);
 			if (sep < 0) return false;
@@ -1460,11 +1486,13 @@ namespace Keysharp.Parsing.Lexing
 			tokens.Add(Tok(TokenKind.HotstringTrigger, trigTok, sl, sc, start, sep - start, leadingWs));
 			tokens.Add(Tok(TokenKind.DoubleColon, "::", sl, sc + (sep - start), sep, 2, false));
 
-			// Body: a continuation-section expansion, a following statement after the line ends, or a same-line body,
-			// whose code or text reading the caller decides from the module's options.
+			// Body: a block `{`, an inline expansion, a continuation-section expansion, or (EOL) a following statement.
 			int save = _pos, saveL = _line, saveC = _col;
 			bool sawWs = false;
 			while (Cur == ' ' || Cur == '\t') { sawWs = true; Advance(); }
+			// OTB block body, but only when the `{` is the last thing on the line — otherwise a replacement such as
+			// `::sig::{Enter}Regards` would be swallowed as code. Raw/text mode makes even a lone `{` literal text.
+			if (Cur == '{' && IsLastOnLine(_pos + 1) && !HotstringSendsRaw(opts)) return true;
 			// A `;` only starts a comment when whitespace precedes it, so `::btu::; but` replaces with "; but".
 			if (sawWs && Cur == ';') { while (_pos < _n && Cur != '\n') Advance(); }
 			if (Cur == '\n' || Cur == '\r' || _pos >= _n)
@@ -1480,16 +1508,10 @@ namespace Keysharp.Parsing.Lexing
 				_pos = save; _line = saveL; _col = saveC;                   // code body follows on later lines
 				return true;
 			}
-			while (_pos < _n && Cur is not ('\n' or '\r')) Advance();
-			tokens.Add(Tok(TokenKind.HotstringBody, null, saveL, saveC, save, _pos - save, false));
-			_bodyStart = save;
-			return true;
-		}
-
-		// A same-line body read as text: the rest of the line up to a comment, which only a preceding blank starts, with
-		// the blanks before the comment trimmed.
-		private void ScanHotstringExpansion(List<Token> tokens)
-		{
+			// In execute mode the replacement is code: leave the rest of the line to lex as a normal statement body.
+			if (HotstringExecutes(opts)) { _pos = save; _line = saveL; _col = saveC; return true; }
+			// Inline expansion: the rest of the line (stop at a whitespace-preceded comment).
+			_pos = save; _line = saveL; _col = saveC;
 			int expStart = _pos, el = _line, ec = _col;
 			bool prevWs = false;                          // the char before the expansion is the separator's ':'
 			while (_pos < _n && Cur != '\n' && Cur != '\r')
@@ -1501,9 +1523,12 @@ namespace Keysharp.Parsing.Lexing
 			int expEnd = _pos;
 			int cs = _pos, cl = _line, cc = _col;
 			while (_pos < _n && Cur != '\n') Advance();   // consume any trailing comment so it is not re-lexed
+			// Trim a trailing run of whitespace (a preceding-comment delimiter or line padding).
 			while (expEnd > expStart && (_s[expEnd - 1] == ' ' || _s[expEnd - 1] == '\t')) expEnd--;
-			tokens.Add(Tok(TokenKind.HotstringExpansion, _s.Substring(expStart, expEnd - expStart), el, ec, expStart, expEnd - expStart, false));
+			string exp = _s.Substring(expStart, expEnd - expStart);
+			tokens.Add(Tok(TokenKind.HotstringExpansion, exp, el, ec, expStart, expEnd - expStart, false));
 			AddTrivia(tokens, cs, _pos, cl, cc);
+			return true;
 		}
 
 		// Captures a continuation-section hotstring expansion (`::trigger::` then `(`…`)` on following lines),

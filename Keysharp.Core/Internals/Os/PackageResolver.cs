@@ -27,63 +27,11 @@ namespace Keysharp.Internals.Os
 					_ = KsDebug.OutputDebug($"{label}: {hit.Id} {request.Version} resolved to {hit.Version}");
 		}
 
-		/// <summary>
-		/// Whether this process takes no package from the folders a provider or this class choose, where other processes
-		/// could have put what it loads. On Windows that is above medium integrity, where the compile daemon is not used
-		/// either. On Linux and macOS it is where another user than the effective one can change the home or cache folder,
-		/// by the daemon's ownership rule, as for root under sudo -E. Tests set it to take either standing.
-		/// </summary>
-		internal static bool Elevated { get; set; } = IsElevatedProcess();
-
-		private static bool IsElevatedProcess()
-		{
-#if WINDOWS
-			return Keysharp.Internals.Scripting.CompileDaemonSecurity.IsAboveMedium;
-#else
-			return !IsSafeOrMissing(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) || !IsSafeOrMissing(CacheFolder.Root);
-
-			// A folder not made yet is as safe as the nearest one that exists, below which this process creates it.
-			static bool IsSafeOrMissing(string folder)
-			{
-				if (string.IsNullOrEmpty(folder))
-					return false;
-				folder = Path.GetFullPath(folder);
-				while (!Directory.Exists(folder) && Path.GetDirectoryName(folder) is { } parent)
-					folder = parent;
-				return Keysharp.Internals.Scripting.CompileDaemonSecurity.IsSafeFolder(folder);
-			}
-#endif
-		}
-
-		/// <summary>Why a process of this standing restores and resolves no package, or null when it may.</summary>
-		internal static string ElevationRefusal(string label, bool elevated) => elevated
-#if WINDOWS
-			? $"{label}: an elevated process restores no package and loads none from the package cache, which other processes of this user can change. {ElevatedRoute}"
-#else
-			? $"{label}: this process restores no package and loads none from the package cache, because another user can change its home or cache folder, as under sudo -E. {ElevatedRoute}"
-#endif
-			: null;
-
-		/// <summary>What a script that needs packages does to run elevated.</summary>
-		internal const string ElevatedRoute =
-#if WINDOWS
-			"Compile the script with --compile and run the .cks, with its packages deployed beside it, from a folder only administrators can write, or run the script without elevation.";
-#else
-			"Compile the script with --compile and run the .cks, with its packages deployed beside it, from a folder no other user can write, or run the script with its own user's home folder, as sudo -H does.";
-#endif
-
 		internal static bool TryResolve(List<PackageRef> packages, bool allowRestore, string label,
 			out List<ResolvedPackage> resolved, out string failure, string settingsDirectory = null)
 		{
 			failure = null;
 			resolved = null;
-			// Before any provider: one would read the user's package configuration and cache, and restore from the sources
-			// they name.
-			if (ElevationRefusal(label, Elevated) is { } refusal)
-			{
-				failure = refusal;
-				return false;
-			}
 			_ = Interlocked.Increment(ref ResolveCount);
 			settingsDirectory ??= Keysharp.Builtins.Accessors.A_ScriptDir as string ?? Environment.CurrentDirectory;
 			settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -256,8 +204,17 @@ namespace Keysharp.Internals.Os
 			return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{tfm}\n{rid}\n{settingsDirectory}\n{identity}")).AsSpan(0, 8));
 		}
 
-		/// <summary>The folder of the package graphs, which providers rebuild when it is gone.</summary>
-		internal static string CacheRoot() => Path.Combine(CacheFolder.Root, "packages");
+		private static string CacheRoot()
+		{
+#if WINDOWS
+			var root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+#else
+			var root = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+			if (string.IsNullOrEmpty(root))
+				root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+#endif
+			return Path.Combine(root, "Keysharp", "packages");
+		}
 
 		internal static string TargetFramework => tfm;
 		internal static string RuntimeId => rid;

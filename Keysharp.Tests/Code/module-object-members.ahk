@@ -1,7 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 #Import Members
 #Import Members { StrReplace as MembersStrReplace }
 #Import Members { Count as MembersCount }

@@ -12,7 +12,7 @@ public class FunctionTests : TestRunner
 						  + "Addressed() {\nVaLuE := 1\nfirst := &VALUE\nsecond := &value\nreturn [first, second]\n}\n";
 		var (program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source);
 		Assert.IsEmpty(diagnostics, string.Join("; ", diagnostics));
-		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").Tree();
+		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test");
 		var methods = generated.DescendantNodes().OfType<MethodDeclarationSyntax>()
 			.Where(method => method.Identifier.ValueText is "FN_Plain" or "FN_Addressed")
 			.ToDictionary(method => method.Identifier.ValueText);
@@ -57,7 +57,7 @@ public class FunctionTests : TestRunner
 		const string source = "Required(&b) {\nb := 2\n}\nOptional(&b?) {\nreturn IsSet(b)\n}\n";
 		var (program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source);
 		Assert.IsEmpty(diagnostics, string.Join("; ", diagnostics));
-		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").Tree();
+		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test");
 		var methods = generated.DescendantNodes().OfType<MethodDeclarationSyntax>()
 			.Where(method => method.Identifier.ValueText is "FN_Required" or "FN_Optional")
 			.ToDictionary(method => method.Identifier.ValueText);
@@ -274,7 +274,7 @@ public class FunctionTests : TestRunner
 	{
 		var (program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source);
 		Assert.IsEmpty(diagnostics, string.Join("; ", diagnostics));
-		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").Tree();
+		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test");
 		var method = generated.DescendantNodes().OfType<MethodDeclarationSyntax>()
 			.Single(method => method.Identifier.ValueText == "FN_Probe");
 		var calls = method.Body.DescendantNodes(node => node is not LocalFunctionStatementSyntax)
@@ -448,7 +448,7 @@ public class FunctionTests : TestRunner
 							  + "F13::MsgBox A_ThisFunc\n";
 		var (program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source);
 		Assert.IsEmpty(diagnostics, string.Join("; ", diagnostics));
-		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").Tree().ToFullString();
+		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").ToFullString();
 		Assert.That(generated.Contains("Keysharp.Builtins.Accessors.A_ThisFunc", StringComparison.Ordinal), Is.False, generated);
 		Assert.IsTrue(generated.Contains("\"Probe\"", StringComparison.Ordinal), generated);
 		Assert.IsTrue(generated.Contains("\"C.M\"", StringComparison.Ordinal), generated);

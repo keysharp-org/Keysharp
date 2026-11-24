@@ -6,12 +6,10 @@ Tests exercise the highest stable boundary that can deterministically prove the 
 
 AHK syntax, built-ins, classes, directives, and runtime behavior belong in `Code/*.ahk`. A small NUnit method should invoke the script through `TestScript(...)`. This path covers lexing, parsing, lowering, compilation, dynamic dispatch, and runtime behavior together.
 
-New test scripts must include the directives below so failures cannot open a modal dialog. `#Warn All, StdOut` covers
-only its own module, and `#Warn StdOut` sets the mode of the whole program, imported files included:
+New test scripts must include both directives below so failures cannot open a modal dialog:
 
 ```ahk
 #ErrorStdOut
-#Warn StdOut
 #Warn All, StdOut
 ```
 
@@ -41,7 +39,7 @@ run to find out what was actually produced. `Assert` is for everything else — 
 tests, inequalities — where there is no single pair of values to show. `AssertEq` compares with `==`, so a
 check that genuinely depends on `=`'s case-insensitive string match must stay an `Assert`.
 
-`A_LineNumber` uses the current source metadata, so the assertion tag follows its source line. Omit it and
+`A_LineNumber` folds to a literal at compile time, so the tag costs nothing and can never go stale. Omit it and
 the failure is tagged with the assertion's ordinal instead. For "this must not throw", use a plain `try`/`catch`
 with `Assert(false, A_LineNumber)` in the catch.
 

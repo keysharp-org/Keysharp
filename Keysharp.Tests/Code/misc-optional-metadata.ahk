@@ -65,14 +65,15 @@ try {
 FileAppend "pass", "*"
 
 CheckOptional(value, name) {
+    #Requires AutoHotkey v2.0
     Assert(HasProp(value, name), A_LineNumber)
     AssertEq(value.%name%, "", A_LineNumber)
     CheckMissing21(value, name)
     AssertEq(value.%name%, "", A_LineNumber)
 }
 
-#Requires AutoHotkey v2.1-alpha
 CheckMissing21(value, name) {
+    #Requires AutoHotkey v2.1-alpha
     Assert(HasProp(value, name), A_LineNumber)
     Assert(!IsSet(value.%name%?), A_LineNumber)
     AssertEq(value.%name% ?? "missing", "missing", A_LineNumber)
@@ -80,6 +81,7 @@ CheckMissing21(value, name) {
 }
 
 CheckValue21(value, name, expected) {
+    #Requires AutoHotkey v2.1-alpha
     AssertEq(value.%name%, expected, A_LineNumber)
     AssertEq(value.%name% ?? "missing", expected, A_LineNumber)
 }

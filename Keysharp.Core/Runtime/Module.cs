@@ -11,26 +11,6 @@ namespace Keysharp.Runtime
 	{
 		private protected virtual bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetMember(GetType(), name, out m);
 
-		private protected virtual string[] DeclaredNames() => TheScript.Vars.DeclaredNames(GetType());
-
-		/// <summary>
-		/// Imports a module while the script runs and returns its module object. <paramref name="ModuleName"/> is resolved
-		/// as an #Import of it written in the calling code's file would be, and a module the script has loaded, by #Import
-		/// or an earlier call, is returned as it is. Otherwise the module and what it imports are compiled and loaded, and
-		/// each new module's startup runs before this returns, its body as a thread of its own.
-		/// </summary>
-		/// <param name="ModuleName">A module name, path or specifier, as #Import takes it.</param>
-		/// <returns>The module object.</returns>
-		/// <exception cref="Error">Thrown if the module cannot be found or compiled, or the compiler component is not installed.</exception>
-		[Static]
-		public static object Import(object @this, object ModuleName)
-		{
-			if (!ModuleName.CoerceString(out var name))
-				return DefaultObject;
-
-			return TheScript.Units.Imports.Import(name);
-		}
-
 		/// <summary>Returns the module variable's reference, or unset when the module has no such member.</summary>
 		public object __Ref(object Name)
 		{
@@ -49,7 +29,7 @@ namespace Keysharp.Runtime
 			if (!Count.CoerceInt(out var count, 1))
 				return DefaultObject;
 
-			var names = DeclaredNames();
+			var names = TheScript.Vars.DeclaredNames(GetType());
 			var position = -1;
 			return new Enumerator(this, count, () => ++position < names.Length, () => names[position],
 				() => (names[position], TryGetMember(names[position], out var member) ? member.Get() : null), () => position = -1);
@@ -139,35 +119,22 @@ namespace Keysharp.Runtime
 		[PublicHiddenFromUser]
 		public override string ToString() => QualifiedName(GetType());
 
-		// A nested module, a script's or a built-in, takes its path from the modules declaring it. The application's file
-		// declares its modules as an imported file does, but they are named without it, as AutoHotkey names them.
+		// A nested module, a script's or a built-in, takes its path from the modules declaring it.
 		internal static string QualifiedName(Type type)
 		{
 			var name = Script.GetUserDeclaredName(type) ?? type.Name;
-			var entry = Script.TheScript?.Vars?.DefaultModuleType;
 
-			while ((type = type.DeclaringType) != null && Script.IsModule(type) && type != entry)
+			while ((type = type.DeclaringType) != null && Script.IsModule(type))
 				name = (Script.GetUserDeclaredName(type) ?? type.Name) + ":" + name;
 
 			return name;
 		}
 	}
 
-	/// <summary>
-	/// The AHK module, which holds the built-in variables, functions and classes, and what the custom #Module AHK of the
-	/// code that produced the object declares. A sealed library's object keeps its own custom AHK when passed to a host.
-	/// </summary>
+	/// <summary>The AHK module, which holds the built-in variables, functions and classes.</summary>
 	[UserDeclaredName("AHK")]
 	public class Ahk : Module
 	{
-		private readonly Type custom;
-
-		public Ahk() { }
-
-		internal Ahk(Type custom) => this.custom = custom;
-
-		private protected override bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetAhkMember(custom, name, out m);
-
-		private protected override string[] DeclaredNames() => TheScript.Vars.AhkDeclaredNames(custom);
+		private protected override bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetAhkMember(name, out m);
 	}
 }

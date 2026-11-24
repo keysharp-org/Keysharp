@@ -1432,9 +1432,6 @@ namespace Keysharp.Builtins
 	// expose the same ctor, ShowDialog() and Result, so Show/ShowFatal live here once instead of once per backend.
 	internal partial class ErrorDialog
 	{
-#if WINDOWS
-		static ErrorDialog() => Script.EnsureGdiPlus();
-#endif
 		internal enum ErrorDialogResult
 		{
 			Abort,

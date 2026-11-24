@@ -7,20 +7,13 @@ namespace Keysharp.Compilation.Syntax
 {
 	internal sealed partial class Lowerer
 	{
+		private readonly record struct InlineMemberFacts(string Name = null, bool Exported = false, bool Hidden = false, bool ScriptClass = false, bool StructClass = false);
 		private Dictionary<SyntaxNode, InlineMemberFacts> _inlineFacts;
-		// Each inline C# class's first base outside inline C#: a built-in type, or a script class.
-		private readonly Dictionary<TypeDeclarationSyntax, (Type Builtin, ClassDecl Script)> _inlineRoots = new(ReferenceEqualityComparer.Instance);
-		private readonly List<ClassDecl> _skeletons = [];
-		// Each inline C# class whose base the declarations' compilation cannot find.
-		private readonly HashSet<TypeDeclarationSyntax> _inlineUnresolvedBases = new(ReferenceEqualityComparer.Instance);
 		private IReadOnlyList<MetadataReference> _inlineReferences;
-		private IReadOnlyList<ModuleInfo> _inlineModules;
+		private IReadOnlyList<ModInfo> _inlineModules;
 		internal Func<IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef>, IReadOnlyList<MetadataReference>> InlineReferenceProvider { get; init; }
 
-		private IReadOnlyList<MetadataReference> InlineReferences() =>
-			_inlineReferences ??= CompilerHelper.CompilationReferences(_includeDir ?? Directory.GetCurrentDirectory(), true);
-
-		private bool PrepareInlineDeclarations(IReadOnlyList<ModuleInfo> modules)
+		private bool PrepareInlineDeclarations(IReadOnlyList<ModInfo> modules)
 		{
 			if (_inlineBlocks == null) return true;
 			_inlineModules = modules;
@@ -31,7 +24,7 @@ namespace Keysharp.Compilation.Syntax
 			return InlineReferenceProvider == null || _inlineReferences != null;
 		}
 
-		private protected override InlineMemberFacts InlineFacts(SyntaxNode member)
+		private InlineMemberFacts InlineFacts(SyntaxNode member)
 		{
 			if (member is MemberDeclarationSyntax { AttributeLists.Count: 0 } and not TypeDeclarationSyntax
 				|| member is ParameterSyntax { AttributeLists.Count: 0 })
@@ -40,37 +33,61 @@ namespace Keysharp.Compilation.Syntax
 			return _inlineFacts.GetValueOrDefault(member);
 		}
 
-		// Script types provide their identity and Any ancestry here; the final compilation validates their actual bases.
-		private ClassDeclarationSyntax InlineScriptClassSkeleton(ClassDecl declaration)
+		private string InlineDeclaredName(SyntaxNode member, string physicalName) => InlineFacts(member).Name ?? physicalName;
+		private bool InlineExported(MemberDeclarationSyntax member) => InlineFacts(member).Exported;
+
+		private void CheckInlineClassMember(MemberDeclarationSyntax member, string at, bool generatedClass)
 		{
-			_skeletons.Add(declaration);
-			return SyntaxFactory.ClassDeclaration(NameMangler.ClassType(declaration.Name)).AddModifiers(PublicTok, PartialTok)
-				.WithBaseList(BaseList(declaration.IsStruct ? "Keysharp.Builtins.Struct" : "Keysharp.Builtins.Any"))
-				.WithMembers(SyntaxFactory.List<MemberDeclarationSyntax>(declaration.Nested.Select(InlineScriptClassSkeleton)))
-				.WithAdditionalAnnotations(new SyntaxAnnotation(ScriptClassAnnotation, (_skeletons.Count - 1).ToString(CultureInfo.InvariantCulture)));
+			if (InlineExported(member))
+				Diag($"{at}#CSharp: [Export] is valid only at module scope");
+			CheckInlineClassMemberReceiver(member, at);
+			if (member is MethodDeclarationSyntax method && IsScriptVisible(method))
+				_ = CheckInlineBoundarySignature(method, at);
+			if (generatedClass)
+				foreach (var name in DeclaredNames(member))
+					if (Keywords.InlineReservedClassNames.Contains(name))
+						Diag($"{at}#CSharp: '{name}' is a name Keysharp generates into this class; rename it");
+			CheckInlineBoundaryProperty(member, at);
 		}
 
-		private const string ScriptClassAnnotation = "ScriptClass";
-
-		// The first base of an inline C# class that it doesn't declare: a built-in, or a script class as its skeleton stands for it.
-		private (Type Builtin, ClassDecl Script) InlineRoot(INamedTypeSymbol type)
+		private void CheckInlineBoundaryProperty(MemberDeclarationSyntax member, string at)
 		{
-			for (var current = type.BaseType; current != null; current = current.BaseType)
+			if (member is PropertyDeclarationSyntax property && IsScriptVisible(property) && IsUnsupportedBoundaryReturn(property.Type))
+				Diag($"{at}#CSharp: public property '{property.Identifier.Text}' has a type that cannot be handed to a script. "
+					+ "Use a supported scalar/reference type or make it non-public.");
+		}
+
+		private void CheckInlineScriptTypeMembers(MemberDeclarationSyntax member, string file, int lineOffset, int wrapperOffset)
+		{
+			if (member is not TypeDeclarationSyntax type || !IsScriptVisible(type) || InlineFacts(type) is not { ScriptClass: true, Hidden: false })
+				return;
+			foreach (var child in type.Members)
 			{
-				if (current.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax())
-					.FirstOrDefault(syntax => syntax.HasAnnotations(ScriptClassAnnotation)) is { } skeleton)
-					return (null, _skeletons[int.Parse(skeleton.GetAnnotations(ScriptClassAnnotation).First().Data, CultureInfo.InvariantCulture)]);
-				if (current.DeclaringSyntaxReferences.IsEmpty)
-				{
-					var name = current.MetadataName;
-					for (var containing = current.ContainingType; containing != null; containing = containing.ContainingType)
-						name = containing.MetadataName + "+" + name;
-					var space = current.ContainingNamespace?.ToDisplayString() is { Length: > 0 } text ? text + "." : "";
-					return (typeof(Keysharp.Builtins.Any).Assembly.GetType(space + name), null);
-				}
+				var line = lineOffset + child.GetLocation().GetLineSpan().StartLinePosition.Line - wrapperOffset + 1;
+				CheckInlineClassMember(child, $"{System.IO.Path.GetFileName(file)}:{line}:1: ", false);
+				CheckInlineScriptTypeMembers(child, file, lineOffset, wrapperOffset);
 			}
-			return default;
 		}
+
+		private MemberDeclarationSyntax MarkInlineBoundary(MemberDeclarationSyntax member, bool moduleScope)
+		{
+			var emitted = member is TypeDeclarationSyntax type && InlineFacts(type).ScriptClass
+				? type.WithMembers(SyntaxFactory.List(type.Members.Select(child => MarkInlineBoundary(child, false)))) : member;
+			if (!IsScriptVisible(member) || member is not (MethodDeclarationSyntax or PropertyDeclarationSyntax)
+				&& !(moduleScope && member is FieldDeclarationSyntax))
+				return emitted;
+			// Leading directives must precede the injected attribute and retain their line boundary.
+			var leading = emitted.GetLeadingTrivia();
+			emitted = emitted.WithoutLeadingTrivia();
+			return emitted.WithAttributeLists(emitted.AttributeLists.Insert(0, Attr("Keysharp.Runtime.InlineCSharp")))
+				.WithLeadingTrivia(leading);
+		}
+
+		// Script types provide their identity and Any ancestry here; the final compilation validates their actual bases.
+		private static ClassDeclarationSyntax InlineScriptClassSkeleton(ClassDecl declaration) =>
+			SyntaxFactory.ClassDeclaration(NameMangler.ClassType(declaration.Name)).AddModifiers(PublicTok, PartialTok)
+				.WithBaseList(BaseList(declaration.IsStruct ? "Keysharp.Builtins.Struct" : "Keysharp.Builtins.Any"))
+				.WithMembers(SyntaxFactory.List<MemberDeclarationSyntax>(declaration.Nested.Select(InlineScriptClassSkeleton)));
 
 		// Bind attributes in their real C# scope so aliases, constants and nameof have the same meaning as in the final compilation.
 		private void BindInlineDeclarationFacts()
@@ -105,8 +122,9 @@ namespace Keysharp.Compilation.Syntax
 					var blockMembers = new List<MemberDeclarationSyntax>();
 					foreach (var declaration in parsed.Members)
 					{
-						var annotated = declaration.ReplaceNodes(declaration.DescendantNodesAndSelf().Where(IsInlineDeclaration),
-							(original, rewritten) =>
+						var annotated = declaration.ReplaceNodes(declaration.DescendantNodesAndSelf()
+							.Where(node => node is TypeDeclarationSyntax or MemberDeclarationSyntax { AttributeLists.Count: > 0 }
+								or ParameterSyntax { AttributeLists.Count: > 0 }), (original, rewritten) =>
 							{
 								var annotation = new SyntaxAnnotation("InlineDeclaration", declarations.Count.ToString(CultureInfo.InvariantCulture));
 								declarations.Add(original);
@@ -116,14 +134,15 @@ namespace Keysharp.Compilation.Syntax
 					}
 					members.Add(Nest(path == null ? module.CodeName : module.CodeName + "." + path, blockMembers));
 				}
-				var program = SyntaxFactory.ClassDeclaration(Keywords.MainClassName).AddModifiers(PublicTok, PartialTok)
+				var program = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok, PartialTok)
 					.WithMembers(SyntaxFactory.List(members));
-				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(Keywords.MainNamespaceName))
+				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName("Keysharp.CompiledMain"))
 					.WithUsings(SyntaxFactory.List(usings.Select(text => SyntaxFactory.ParseCompilationUnit(text).Usings[0])))
 					.AddMembers(program);
 				trees.Add(CSharpSyntaxTree.Create(SyntaxFactory.CompilationUnit().AddMembers(scope)));
 			}
-			var compilation = CSharpCompilation.Create("InlineDeclarations", trees, InlineReferences(),
+			var references = _inlineReferences ?? CompilerHelper.CompilationReferences(_includeDir ?? Directory.GetCurrentDirectory(), true);
+			var compilation = CSharpCompilation.Create("InlineDeclarations", trees, references,
 				new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 			var nameAttribute = compilation.GetTypeByMetadataName(typeof(UserDeclaredNameAttribute).FullName);
 			var exportAttribute = compilation.GetTypeByMetadataName(typeof(Export).FullName);
@@ -149,47 +168,8 @@ namespace Keysharp.Compilation.Syntax
 						if (SymbolEqualityComparer.Default.Equals(type, anyType)) { scriptClass = true; break; }
 					}
 					_inlineFacts[original] = new(visible, Has(exportAttribute), Has(hiddenAttribute), scriptClass, structClass);
-					if (original is TypeDeclarationSyntax declared && symbol is INamedTypeSymbol named)
-					{
-						_inlineRoots[declared] = InlineRoot(named);
-						if (named.BaseType is { TypeKind: TypeKind.Error }) _inlineUnresolvedBases.Add(declared);
-					}
 				}
 			}
-		}
-
-		/// <summary>
-		/// Reports a class declared in inline C# whose base C# cannot find, where that base is a script class the module
-		/// imports or a class of a module it imports: C# names only its own module's script classes. A script class with a
-		/// #CSharp block in it can extend any class.
-		/// </summary>
-		private void CheckInlineClassBases(IReadOnlyList<ModuleInfo> modules)
-		{
-			if (_inlineBlocks == null) return;
-			foreach (var module in modules)
-				foreach (var (_, _, block) in _inlineBlocks.Where(entry => entry.Module == module.CodeName))
-				{
-					var parsed = Parsed(block);
-					foreach (var type in parsed.Members.SelectMany(member => member.DescendantNodesAndSelf().OfType<TypeDeclarationSyntax>()))
-					{
-						if (type.BaseList?.Types.FirstOrDefault()?.Type is not NameSyntax written) continue;
-						var head = written;
-						while (head is QualifiedNameSyntax qualified) head = qualified.Left;
-						if (head is not SimpleNameSyntax simple || !module.Bindings.TryGetValue(simple.Identifier.ValueText, out var binding)) continue;
-						var imported = written == head
-							? binding is { Kind: ExportK.Type } && binding.Module != module
-							: binding is { Kind: ExportK.Module };
-						// The declarations' compilation is needed only for a base that names an import.
-						if (!imported) continue;
-						if (_inlineFacts == null) BindInlineDeclarationFacts();
-						if (!_inlineUnresolvedBases.Contains(type)) continue;
-						var line = block.CodeLine + type.GetLocation().GetLineSpan().StartLinePosition.Line - parsed.WrapperOffset;
-						var at = $"{System.IO.Path.GetFileName(block.CodeFile ?? _scriptPath ?? "*")}:{line}:1: ";
-						var name = type.Identifier.ValueText;
-						Diag($"{at}#CSharp: class '{name}' extends '{written}', a class of another module, which C# cannot name. "
-							+ $"Declare '{name}' in the script, as class {name} extends {written}, with its C# in a #CSharp block inside it.");
-					}
-				}
 		}
 	}
 }

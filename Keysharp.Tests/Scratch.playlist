@@ -3221,13 +3221,15 @@
                     <Rule Match="All">
                       <Property Name="TestWithNormalizedFullyQualifiedName" Value="Keysharp.Tests.PackageDirectiveTests.CompiledLoadPackageCarriesProvider" />
                       <Rule Match="Any">
-                        <Property Name="DisplayName" Value="CompiledLoadPackageCarriesProvider" />
+                        <Property Name="DisplayName" Value="CompiledLoadPackageCarriesProvider(&quot;exe-min&quot;)" />
+                        <Property Name="DisplayName" Value="CompiledLoadPackageCarriesProvider(&quot;exe&quot;)" />
                       </Rule>
                     </Rule>
                     <Rule Match="All">
                       <Property Name="TestWithNormalizedFullyQualifiedName" Value="Keysharp.Tests.PackageDirectiveTests.CompiledPackages" />
                       <Rule Match="Any">
-                        <Property Name="DisplayName" Value="CompiledPackages" />
+                        <Property Name="DisplayName" Value="CompiledPackages(&quot;exe-min&quot;)" />
+                        <Property Name="DisplayName" Value="CompiledPackages(&quot;exe&quot;)" />
                       </Rule>
                     </Rule>
                     <Rule Match="All">
@@ -3464,6 +3466,12 @@
                       </Rule>
                     </Rule>
                     <Rule Match="All">
+                      <Property Name="TestWithNormalizedFullyQualifiedName" Value="Keysharp.Tests.ScriptingComponentTests.ContentAddressedCache" />
+                      <Rule Match="Any">
+                        <Property Name="DisplayName" Value="ContentAddressedCache" />
+                      </Rule>
+                    </Rule>
+                    <Rule Match="All">
                       <Property Name="TestWithNormalizedFullyQualifiedName" Value="Keysharp.Tests.ScriptingComponentTests.DefaultRuntimeDirectory" />
                       <Rule Match="Any">
                         <Property Name="DisplayName" Value="DefaultRuntimeDirectory" />
@@ -3485,6 +3493,12 @@
                       <Property Name="TestWithNormalizedFullyQualifiedName" Value="Keysharp.Tests.ScriptingComponentTests.DiscoveryFallback" />
                       <Rule Match="Any">
                         <Property Name="DisplayName" Value="DiscoveryFallback" />
+                      </Rule>
+                    </Rule>
+                    <Rule Match="All">
+                      <Property Name="TestWithNormalizedFullyQualifiedName" Value="Keysharp.Tests.ScriptingComponentTests.EmbeddedCompiler" />
+                      <Rule Match="Any">
+                        <Property Name="DisplayName" Value="EmbeddedCompiler" />
                       </Rule>
                     </Rule>
                     <Rule Match="All">

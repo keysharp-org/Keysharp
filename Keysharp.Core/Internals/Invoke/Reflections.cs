@@ -173,7 +173,7 @@ namespace Keysharp.Internals.Invoke
 					return fi;
 
 				t = t.BaseType;
-			} while (t.Assembly == typeof(Any).Assembly || Keywords.IsProgramNamespace(t.Namespace));
+			} while (t.Assembly == typeof(Any).Assembly || t.Namespace.StartsWith(script.ProgramNamespace, StringComparison.OrdinalIgnoreCase));
 
 			return null;
 		}
@@ -302,7 +302,7 @@ namespace Keysharp.Internals.Invoke
 
 				t = t.BaseType;
 			} while (t.Assembly == typeof(Any).Assembly
-					 || Keywords.IsProgramNamespace(t.Namespace)
+					 || t.Namespace.StartsWith(script.ProgramNamespace, StringComparison.OrdinalIgnoreCase)
 					 || isSystem);//Traverse down to the base, but only do it for types that are part of this library. Once a base crosses the library boundary, the loop stops.
 
 			return null;
@@ -367,7 +367,7 @@ namespace Keysharp.Internals.Invoke
 				t = t.BaseType;
 			} while (t.Assembly == typeof(Any).Assembly
 
-						|| Keywords.IsProgramNamespace(t.Namespace)
+						|| t.Namespace.StartsWith(script.ProgramNamespace, StringComparison.OrdinalIgnoreCase)
 						|| isSystem);
 
 			return null;
@@ -492,8 +492,8 @@ namespace Keysharp.Internals.Invoke
 			{
 				try
 				{
-					if (Keysharp.Internals.Os.DeploymentPaths.PathOf(assembly) is { } path)
-						dkt[path] = assembly;
+					if (!assembly.IsDynamic)
+						dkt[assembly.Location] = assembly;
 				}
 				catch (Exception ex)
 				{

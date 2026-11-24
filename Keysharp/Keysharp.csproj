@@ -99,7 +99,12 @@
 	</ItemGroup>
 
 	<ItemGroup>
+	  <PackageReference Include="Microsoft.NET.HostModel" Version="3.1.16" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<ProjectReference Include="..\Keysharp.Core\Keysharp.Core.csproj" />
+		<ProjectReference Include="..\Keysharp.Components\Scripting\Contracts\Keysharp.Components.Scripting.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

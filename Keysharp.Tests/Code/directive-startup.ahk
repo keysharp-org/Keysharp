@@ -1,7 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 #Requires AutoHotkey v2.1-alpha.39
 #Import Consumer
 #Import Recorder

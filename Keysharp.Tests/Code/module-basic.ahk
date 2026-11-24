@@ -1,7 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 
 ; =========================
 ; module-basic.ahk
@@ -185,15 +184,6 @@ Assert(UnicodeModule.__Ref("σ") == &SigmaValue, A_LineNumber)
 Assert(SigmaModule.__Ref("vALuE") == &%"õAlias"%, A_LineNumber)
 AssertEq(SymbolModule.InlineValue(), 42, A_LineNumber)
 AssertEq(LiteralPrefixModule.Value, 44, A_LineNumber)
-
-; A local or parameter spelled like the compiler's names for module classes hides none of them, and a parameter keeps
-; its name for a named argument.
-AliasParameters(__KSM0, __KSM1 := 0) => Other.ShowVar() + __KSM0 + __KSM1
-AliasLocal() {
-	__KSM0 := 3
-	return Other.ShowVar() + __KSM0
-}
-AssertEq(AliasParameters(1, __KSM1: 2) "," AliasLocal(), "5,5", A_LineNumber)
 FileAppend "pass", "*"
 
 #Module Õ

@@ -9,7 +9,7 @@ namespace Keysharp.Parsing
 		internal static string EscapedString(ReadOnlySpan<char> code)
 		{
 			if (code.Length == 0)
-				return "";
+				return DefaultObject;
 
 			var sb = new StringBuilder(code.Length + 32);
 			var escaped = false;
@@ -217,7 +217,7 @@ namespace Keysharp.Parsing
 					}
 				}
 
-				if (!ltrim.HasValue && !string.IsNullOrEmpty(indentSample) && line.StartsWith(indentSample, StringComparison.Ordinal))
+				if (!ltrim.HasValue && !string.IsNullOrEmpty(indentSample) && line.StartsWith(indentSample))
 				{
 					line = line.Substring(indentSample.Length);
 				}
@@ -259,7 +259,7 @@ namespace Keysharp.Parsing
 			}
 
 			if (sb.Length == 0)
-				return "";
+				return DefaultObject;
 
 			_ = sb.Remove(sb.Length - join.Length, join.Length);
 			return sb.ToString();

@@ -10,13 +10,26 @@ namespace Keysharp.Internals.Input.Keyboard
 		// Candidates beyond this many are collected into a pooled array instead.
 		private const int StackCandidates = 16;
 		private readonly Script script;
-		private const string DefaultEndChars = "-()[]{}:;'\"/\\,.?!\r\n \t";
-		internal string defEndChars = DefaultEndChars;
+		internal string defEndChars = "-()[]{}:;'\"/\\,.?!\r\n \t";
 		internal uint enabledCount;      // Keep in sync with the above.
 		internal List<char> hsBuf = new (256);
 		// Raised under registryLock and read under bufLock by TrimHotstringBuffer, where a stale value only shifts one trim.
 		private int hotstringBufferLimit = DefaultHotstringBufferLimit;
+		internal bool hsCaseSensitive;
+		internal bool hsConformToCase = true;
+		internal bool hsDetectWhenInsideWord;
+		internal bool hsDoBackspace = true;
+		internal bool hsDoReset;
+		internal bool hsEndCharRequired = true;
+		internal long hsKeyDelay;
+		internal long hsInputLevel = -1; // Unset defaults fall back to #InputLevel.
+		internal bool hsOmitEndChar;
+		internal long hsPriority;
 		internal bool hsResetUponMouseClick = true;
+		internal bool hsSameLineAction;
+		internal SendModes hsSendMode = SendModes.Input;
+		internal SendRawModes hsSendRaw = SendRawModes.NotRaw;
+		internal bool hsSuspendExempt;
 		// Readers such as SuspendAll don't take registryLock, so a hotstring is stored before the count which covers it,
 		// and a larger array is published before the count passes the old one's length.
 		private HotstringDefinition[] hotstrings = new HotstringDefinition[256];
@@ -250,13 +263,31 @@ namespace Keysharp.Internals.Input.Keyboard
 			}
 		}
 
-		public void RestoreDefaults()
+		public void RestoreDefaults(bool doNonPositional = false)
 		{
-			defEndChars = DefaultEndChars;
-			hsResetUponMouseClick = true;
-			enabledCount = 0;
-			ClearHotstrings();
+			if (doNonPositional)
+			{
+				defEndChars = "-()[]{}:;'\"/\\,.?!\r\n \t";
+				hsResetUponMouseClick = true;
+				enabledCount = 0;
+				ClearHotstrings();
+			}
+
 			ClearBuf();
+			hsCaseSensitive = false;
+			hsConformToCase = true;
+			hsDetectWhenInsideWord = false;
+			hsDoBackspace = true;
+			hsDoReset = false;
+			hsSameLineAction = false;
+			hsEndCharRequired = true;
+			hsKeyDelay = 0;
+			hsInputLevel = -1;
+			hsOmitEndChar = false;
+			hsPriority = 0;
+			hsSendMode = SendModes.Input;
+			hsSendRaw = SendRawModes.NotRaw;
+			hsSuspendExempt = false;
 		}
 
 		internal void ClearBuf()

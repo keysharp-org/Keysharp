@@ -241,45 +241,44 @@ public class FileAndDirTests : TestRunner
 		Assert.That(resources.Any(n => n.Contains("Keysharp_clone", StringComparison.OrdinalIgnoreCase)),
 			Is.False,
 			"managed resource names must not expose the physical build path");
-		var manifest = artifactCompilation.CompiledGraph.Application.Manifest;
-		Assert.That(manifest, Is.Not.Null);
-		Assert.That(Encoding.UTF8.GetString(manifest).Contains(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase), Is.False,
-			"the manifest must not expose the physical build path");
+		using (var manifestStream = artifactAssembly.GetManifestResourceStream("Keysharp.App.json"))
+		{
+			Assert.That(manifestStream, Is.Not.Null);
+			var json = new StreamReader(manifestStream).ReadToEnd();
+			var physicalPath = Path.GetFullPath(path);
+			Assert.That(json.Contains(physicalPath, StringComparison.OrdinalIgnoreCase), Is.False, json);
+			Assert.That(json.Contains(physicalPath.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase), Is.False, json);
+		}
 
 		var priorAssembly = ScriptExecutionState.Assembly;
+		var priorProgramType = s.ProgramType;
 		var priorWorkingDirectory = Environment.CurrentDirectory;
 		var temp = Path.Combine(Path.GetTempPath(), "keysharp-fileinstall-" + Guid.NewGuid().ToString("N"));
 		_ = Directory.CreateDirectory(temp);
 
 		try
 		{
+			s.SetName(scriptPath);
 			Environment.CurrentDirectory = temp;
-			ScriptExecutionState.Assembly = CompiledUnitLoader.Load(memoryCompilation.CompiledGraph, isCompiled: false);
-			using (var sourceScript = new Script(CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly))
-				{ ErrorStdOut = true, SuppressErrorOccurredDialog = true, NoTrayIcon = true, NoMainWindow = true })
-			{
-				sourceScript.SetApplicationName();
-				var fallbackDest = Path.Combine(temp, "source.ahk");
-				_ = Files.FileInstall("file-fileinstall.ahk", fallbackDest);
-				Assert.That(File.ReadAllText(fallbackDest), Is.EqualTo(File.ReadAllText(scriptPath)));
-				_ = Files.FileInstall(scriptPath, scriptPath);
-			}
+			ScriptExecutionState.Assembly = memoryAssembly;
+			s.ProgramType = memoryAssembly.GetType("Keysharp.CompiledMain.Program");
+			var fallbackDest = Path.Combine(temp, "source.ahk");
+			_ = Files.FileInstall("file-fileinstall.ahk", fallbackDest);
+			Assert.That(File.ReadAllText(fallbackDest), Is.EqualTo(File.ReadAllText(scriptPath)));
+			_ = Files.FileInstall(scriptPath, scriptPath);
 
-			ScriptExecutionState.Assembly = CompiledUnitLoader.LoadCompiled(artifactAssembly, isCompiled: false);
-			using (var artifactScript = new Script(CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly))
-				{ ErrorStdOut = true, SuppressErrorOccurredDialog = true, NoTrayIcon = true, NoMainWindow = true })
-			{
-				artifactScript.SetName(Path.Combine(temp, "missing-script.ahk"));
-				var iconDest = Path.Combine(temp, "icon.ico");
-				_ = Files.FileInstall(@"Gui\monkey.ico", iconDest);
-				Assert.That(
-					File.ReadAllBytes(iconDest), Is.EqualTo(File.ReadAllBytes(Path.Combine(path, "Gui", "monkey.ico"))).AsCollection);
-			}
+			s.SetName(Path.Combine(temp, "missing-script.ahk"));
+			ScriptExecutionState.Assembly = artifactAssembly;
+			s.ProgramType = artifactAssembly.GetType("Keysharp.CompiledMain.Program");
+			var iconDest = Path.Combine(temp, "icon.ico");
+			_ = Files.FileInstall(@"Gui\monkey.ico", iconDest);
+			Assert.That(
+				File.ReadAllBytes(iconDest), Is.EqualTo(File.ReadAllBytes(Path.Combine(path, "Gui", "monkey.ico"))).AsCollection);
 		}
 		finally
 		{
 			ScriptExecutionState.Assembly = priorAssembly;
-			Script.TheScript = s;
+			s.ProgramType = priorProgramType;
 			Environment.CurrentDirectory = priorWorkingDirectory;
 
 			if (Directory.Exists(temp))

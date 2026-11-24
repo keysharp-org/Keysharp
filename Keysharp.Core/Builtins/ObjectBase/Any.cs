@@ -244,7 +244,7 @@ namespace Keysharp.Builtins
 		/// </summary>
 		internal static bool IsBuiltinMember(object member, Type instanceType) =>
 			member is KeysharpFunc kf && kf.Mph?.mi is { } m
-			&& !Keywords.IsProgramNamespace(m.DeclaringType.Namespace)
+			&& m.DeclaringType.Namespace != TheScript?.ProgramType?.Namespace
 			&& m.DeclaringType.IsAssignableFrom(instanceType);
 
 		// A property or the base changed. Only an Object's __Delete depends on either (see KeysharpObject); anything else

@@ -31,7 +31,7 @@ namespace Keysharp.Builtins.COM
 
 				foreach (var kv in owner.ReflectionsData.typeToStringStaticMethods[owner.CurrentModuleType])
 				{
-					if (InlineReservedModuleNames.Contains(kv.Key))
+					if (string.Equals(kv.Key, AutoExecSectionName, StringComparison.OrdinalIgnoreCase))
 						continue;
 
 					if (kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Functions.MethodFunction(kv.Value.First().Value.mi) is { } fn)

@@ -2,7 +2,6 @@
 #Warn All, StdOut
 #NoTrayIcon
 #Import Ks { Input }
-#Requires AutoHotkey v2.0
 #Include <assert>
 
 Throws(() => Input(), A_LineNumber, Error)
@@ -37,6 +36,7 @@ CheckMetadata21(Devices[1], Devices[4])
 Registration.Dispose()
 
 CheckMetadata20(Known, Missing) {
+    #Requires AutoHotkey v2.0
     for Property in ["Id", "Name", "VendorId", "ProductId", "HardwareId", "Manufacturer", "Connection", "Location", "IsInternal"] {
         Assert(HasProp(Missing, Property), A_LineNumber)
         AssertEq(Missing.%Property%, "", A_LineNumber)
@@ -44,8 +44,8 @@ CheckMetadata20(Known, Missing) {
     CheckKnown(Known)
 }
 
-#Requires AutoHotkey v2.1-alpha
 CheckMetadata21(Known, Missing) {
+    #Requires AutoHotkey v2.1-alpha
     for Property in ["Id", "Name", "VendorId", "ProductId", "HardwareId", "Manufacturer", "Connection", "Location", "IsInternal"] {
         Assert(HasProp(Missing, Property), A_LineNumber)
         AssertEq(Missing.%Property% ?? "Unknown", "Unknown", A_LineNumber)
@@ -56,7 +56,6 @@ CheckMetadata21(Known, Missing) {
     AssertEq(Known.IsInternal ?? "Unknown", false, A_LineNumber)
     CheckKnown(Known)
 }
-#Requires AutoHotkey v2.0
 
 CheckKnown(Device) {
     AssertEq(Device.Id, 17, A_LineNumber)

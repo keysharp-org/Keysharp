@@ -18,6 +18,7 @@
   { "pname": "Microsoft.CodeAnalysis.CSharp", "version": "5.9.0", "hash": "sha256-dgLD26oSImjzsmxswN0C65Ik3qlELtJ69cP+VtZDmT8=" },
   { "pname": "Microsoft.Extensions.FileSystemGlobbing", "version": "6.0.0", "hash": "sha256-RAWHjkkfvGpjc49Q0kJbZyXgU6UEq/EJ0j557sj2/iU=" },
   { "pname": "Microsoft.Extensions.Primitives", "version": "5.0.1", "hash": "sha256-e4uoLnUSmON4If9qJh78+4z14IzW9qCu5YkqLdQqWQU=" },
+  { "pname": "Microsoft.NET.HostModel", "version": "3.1.16", "hash": "sha256-42cFtaZFzM93I0gZjuDbcEYWM5Pld+kx2MkWu0J66ww=" },
   { "pname": "Microsoft.NETCore.App.Host.linux-arm64", "version": "6.0.36", "hash": "sha256-9lC/LYnthYhjkWWz2kkFCvlA5LJOv11jdt59SDnpdy0=" },
   { "pname": "Microsoft.NETCore.App.Host.linux-arm64", "version": "8.0.29", "hash": "sha256-KkHfEHM1cxROH3IyZ95sIP26Mr++969IxUk/A70X2Ps=" },
   { "pname": "Microsoft.NETCore.App.Host.linux-x64", "version": "6.0.36", "hash": "sha256-VFRDzx7LJuvI5yzKdGmw/31NYVbwHWPKQvueQt5xc10=" },

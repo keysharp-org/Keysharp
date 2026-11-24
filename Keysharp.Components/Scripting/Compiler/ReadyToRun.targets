@@ -55,7 +55,7 @@
     <ItemGroup>
       <_CompilerProfileScript Include="$(MSBuildThisFileDirectory)../../../Keysharp.Install/payload/Template.ks;$(MSBuildThisFileDirectory)../../../Keysharp/Scripts/WindowSpy.ks;$(MSBuildThisFileDirectory)../../../Keysharp.Install/payload/Packages.ks;$(MSBuildThisFileDirectory)../../../Keysharp.Install/payload/Dash.ks;$(MSBuildThisFileDirectory)../../../demos/ClipboardHistory.ks;$(MSBuildThisFileDirectory)../../../demos/InputHUD.ks;$(MSBuildThisFileDirectory)../../../demos/WindowGrab.ks;$(MSBuildThisFileDirectory)../../../demos/WindowTiler.ks" />
       <_CompilerProfileInclude Include="$(MSBuildThisFileDirectory)../../../demos/Shell.ks" />
-      <_CompilerProfileBinary Include="@(_CompilerProfileHost);$(_CompilerProfileHostDirectory)Keysharp.Core.dll;$(_CompilerProfileHostDirectory)Keysharp.deps.json;$(_CompilerProfileHostDirectory)Keysharp.runtimeconfig.json;@(_BundledComponentPayload)" />
+      <_CompilerProfileBinary Include="@(_CompilerProfileHost);$(_CompilerProfileHostDirectory)Keysharp.Core.dll;$(_CompilerProfileHostDirectory)Keysharp.Components.Scripting.dll;$(_CompilerProfileHostDirectory)Keysharp.deps.json;$(_CompilerProfileHostDirectory)Keysharp.runtimeconfig.json;@(_BundledComponentPayload)" />
       <_CompilerProfileConfiguration Include="$(NETCoreSdkVersion)|$([System.Environment]::Version)|$(NETCoreSdkRuntimeIdentifier)|$(_CompilerProfileTool)" />
       <_CompilerProfileConfiguration Include="@(_CompilerProfileBinary->'%(FullPath)');@(_CompilerProfileScript->'%(FullPath)');@(_CompilerProfileInclude->'%(FullPath)')" />
       <FileWrites Include="$(ScriptingCompilerProfile);$(_CompilerProfileDirectory)inputs.txt" />
@@ -76,7 +76,7 @@
     <Copy SourceFiles="@(_CompilerProfileInclude)" DestinationFolder="$(_CompilerProfileDirectory)corpus" />
     <WriteLinesToFile File="$(_CompilerProfileDirectory)prelude.ahk" Lines="#ErrorStdOut;#Warn All, StdOut" Overwrite="true" />
     <Delete Files="$(_CompilerProfileDirectory)compile.nettrace;$(_CompilerProfileDirectory)compile.etlx;$(_CompilerProfileDirectory)pending.mibc" />
-    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;@(_CompilerProfileHost)&quot; --errorstdout --compile --include &quot;$(_CompilerProfileDirectory)prelude.ahk&quot; @(_CompilerProfileScript->'&quot;$(_CompilerProfileDirectory)corpus/%(Filename)%(Extension)&quot;', ' ')"
+    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;@(_CompilerProfileHost)&quot; --errorstdout --compile asm --include &quot;$(_CompilerProfileDirectory)prelude.ahk&quot; @(_CompilerProfileScript->'&quot;$(_CompilerProfileDirectory)corpus/%(Filename)%(Extension)&quot;', ' ')"
           WorkingDirectory="$(_CompilerProfileDirectory)corpus" Timeout="180000"
           EnvironmentVariables="KEYSHARP_DAEMON=0;KEYSHARP_FORCE_HEADLESS=1;DOTNET_ReadyToRun=1;COMPlus_ReadyToRun=1;DOTNET_EnableEventPipe=1;DOTNET_EventPipeOutputPath=$(_CompilerProfileDirectory)compile.nettrace;DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1C000080018:5" />
     <!-- Shared generics can first JIT during runtime startup and then be reused by the compiler. -->

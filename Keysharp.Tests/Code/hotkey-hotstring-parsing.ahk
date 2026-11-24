@@ -164,13 +164,14 @@ AssertEq(a, "::", A_LineNumber)
 +w::`
 t::`
 
-; Each module resumes its own declaration settings when reopened.
+; Switching modules clears #HotIf; repeating the current module preserves it. Other directives apply in load order
+; across modules, so the case-sensitive default reaches the hotstring of the module declared after it.
 try
 {
 	Hotkey("*F15", , "Off")
-	Throws(() => Hotkey("*F19", , "Off"), A_LineNumber, TargetError)
+	Hotkey("*F19", , "Off")
 	Throws(() => Hotkey("*F17", , "Off"), A_LineNumber, TargetError)
-	Hotstring(":C0:ksloadorder", , "Off")
+	Hotstring(":C:ksloadorder", , "Off")
 }
 catch Any as Failure
 	FileAppend "fail " . Failure.Message . "`n", "*"

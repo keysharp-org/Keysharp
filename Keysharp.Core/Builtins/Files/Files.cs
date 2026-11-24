@@ -40,7 +40,7 @@ namespace Keysharp.Builtins
 				// Encoded bytes reach the process's own streams only when the process is Keysharp's: the launcher or a
 				// compiled script. A test host or an embedding application may have replaced Console.Out with a capture.
 				if (Assembly.GetEntryAssembly() is not { } entry
-						|| entry != Script.TheScript.Units.ArtifactOwner && entry.GetName().Name != "Keysharp")
+						|| entry != Script.TheScript.ProgramType?.Assembly && entry.GetName().Name != "Keysharp")
 				{
 					(error ? Console.Error : Console.Out).Write(value);
 					return;
@@ -921,23 +921,19 @@ namespace Keysharp.Builtins
 			if (!source.CoerceString(out var src) || !dest.CoerceString(out var destText))
 				return DefaultObject;
 
-			// The files embedded by the compilation the calling code belongs to: the application's, or those of the compiled
-			// artifact an import selected, which its code keeps whoever calls it.
-			var script = Script.TheScript;
-			var units = script.Units;
-			var caller = script.CurrentModuleType;
+			var asm = Accessors.GetAssembly();
 			var resourceKey = AppResourcePath.Normalize(src);
 			var wanted = resourceKey != null ? AppManifest.FileResourceName(resourceKey) : null;
-			var stream = wanted != null ? units.OpenAsset(caller, wanted) : null;
+			var stream = wanted != null ? asm?.GetManifestResourceStream(wanted) : null;
 
-			if (stream == null && wanted != null)
+			if (stream == null && asm != null && wanted != null)
 			{
-				var match = units.AssetNames(caller).FirstOrDefault(n =>
+				var match = asm.GetManifestResourceNames().FirstOrDefault(n =>
 								n.StartsWith(AppManifest.FileResourcePrefix, StringComparison.Ordinal)
 								&& n.Equals(wanted, StringComparison.OrdinalIgnoreCase));
 
 				if (match != null)
-					stream = units.OpenAsset(caller, match);
+					stream = asm.GetManifestResourceStream(match);
 			}
 
 			if (stream == null)

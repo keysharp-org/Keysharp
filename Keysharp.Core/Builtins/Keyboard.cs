@@ -341,9 +341,9 @@ break_twice:;
 
 			var replacementVal = replacement;
 			var script = Script.TheScript;
-			var defaults = script.DeclarationDefaults;
 			var ht = script.HookThread;
 			var kbdMouseSender = ht.kbdMsSender;
+			var xOption = false;
 			// Any object is the callback, which AHK's Hotstring takes unchecked; anything else, a number too, is text.
 			string action = null;
 
@@ -386,8 +386,9 @@ break_twice:;
 			}
 			else if (replacementVal == null && onOffToggle == null && name.Length > 0 && name[0] != ':') //Check if only one param was passed. Equivalent to #Hotstring <name>.
 			{
-				if (defaults.SetHotstringOptions(name))
-					_ = script.StartupDefaults?.SetHotstringOptions(name);
+				HotstringDefinition.ParseOptions(name, ref hm.hsPriority, ref hm.hsKeyDelay, ref hm.hsSendMode, ref hm.hsCaseSensitive
+												 , ref hm.hsConformToCase, ref hm.hsDoBackspace, ref hm.hsOmitEndChar, ref hm.hsSendRaw, ref hm.hsEndCharRequired
+												 , ref hm.hsDetectWhenInsideWord, ref hm.hsDoReset, ref xOption, ref hm.hsSuspendExempt, ref hm.hsInputLevel);
 				return DefaultObject;
 			}
 
@@ -417,8 +418,8 @@ break_twice:;
 				return Errors.ValueErrorOccurred("Hotstring definition did not contain a hotstring.");
 
 			// Determine options which affect hotstring identity/uniqueness.
-			var caseSensitive = defaults.CaseSensitive;
-			var detectInsideWord = defaults.DetectWhenInsideWord;
+			var caseSensitive = hm.hsCaseSensitive;
+			var detectInsideWord = hm.hsDetectWhenInsideWord;
 			var un = false; var lun = 0L; var sm = SendModes.Event; var sr = SendRawModes.NotRaw; // Unused.
 			var executeAction = false;
 			long inputLevel = -1;

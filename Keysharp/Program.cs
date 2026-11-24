@@ -1,5 +1,3 @@
-using Keysharp.Internals.Os;
-
 [assembly: InternalsVisibleTo("Keysharp.Tests")]
 
 namespace Keysharp.Main;
@@ -8,7 +6,8 @@ namespace Keysharp.Main;
 /// The Keysharp launcher. Command-line parsing lives in <see cref="Runner.Parse"/> (in Keysharp.Core, so
 /// it is shared with a compiled script's "/script" path). This launcher only adds the
 /// two things that must stay out of Keysharp.Core: hosting the compile daemon, and building an executable
-/// (which needs the .NET SDK's host tools). Runner returns those as deferred results for us to carry out here.
+/// (which needs the Microsoft.NET.HostModel package). Runner returns those as deferred results for us to
+/// carry out here.
 /// </summary>
 public static class Program
 {
@@ -17,24 +16,62 @@ public static class Program
 	[STAThread]
 	public static int Main(string[] args)
 	{
-		var initialization = LaunchDiagnostics.Start();
 		// Run Script's static constructor eagerly so any error messageboxes render correctly even before a
-		// Script instance exists (e.g. a daemon compile failure).
+		// Script instance exists (e.g. a daemon compile failure reported below).
 		System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Script).TypeHandle);
-		LaunchDiagnostics.End("runtime-initialization", initialization);
 
 #if OSX
 		args = MacHelper.HandleArgs(args);
 #endif
 		ScriptExecutionState.LaunchArgs = args;
+		var start = DateTime.UtcNow;
 		var command = Runner.Parse(args);
-		// Compiles that may start a daemon go through the launcher, which alone can start one. A source run, --validate and
-		// --compile can then offload compilation to the shared daemon, so this lean launcher never loads the parser or Roslyn.
-		CompileService.StartingDaemon = CompileClient.CompileViaServer;
 
 #if OSX
 		MacHelper.HandleCommand(command);
 #endif
+
+		// Daemon fast path: a source run - or --validate, the same compile without the run - can offload
+		// compilation to the shared daemon, so this lean launcher never loads the parser/Roslyn.
+		// KEYSHARP_DAEMON forces it on/off; if unset, release builds use it and debug builds do not.
+		if (command.Kind == CliCommandKind.RunSource
+				&& !command.Transpile
+				&& !command.SyntaxOnly
+				&& CompileDaemonClient.Enabled)
+		{
+			var reply = CompileClient.CompileViaServer(command);
+
+			switch (reply.Status)
+			{
+				case CompileDaemonStatus.Compiled:
+					// The daemon compiled in a process whose stderr goes nowhere, so its #Warning text rides back
+					// with the bytes and is reported here instead.
+					if (!string.IsNullOrEmpty(reply.WarningText))
+						Console.Error.WriteLine(reply.WarningText);
+
+					// The daemon compiled the source but this process runs it: point A_ScriptFullPath/A_ScriptDir at
+					// the source the user launched, not at a path baked in by the daemon, or leave them to the
+					// compiled "*" marker for stdin.
+					ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
+					ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
+
+					if (command.Validate)
+					{
+						Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
+						return LoadCompiledBytes(reply.AssemblyBytes, command);
+					}
+					else
+						return RunCompiledBytes(reply.AssemblyBytes, command.ScriptArgs);
+
+				// Elevated Windows callers retry locally because source and package lookup can hide access denial.
+				// Ordinary runs with unrestored packages also retry, allowing restoration.
+				case CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded
+					when !CompileDaemonClient.ShouldRetryLocally(reply, !command.Validate):
+					return Runner.ReportCompileFailure(command, reply.ErrorText, reply.ErrorStdOut);
+
+					// Anything else, a run with unrestored packages or no daemon to answer, compiles in-process below.
+			}
+		}
 
 		return command.Kind switch
 		{
@@ -50,193 +87,119 @@ public static class Program
 		};
 	}
 
-	/// <summary>
-	/// Builds one framework-dependent executable from a script, or on macOS an application bundle around one for a GUI
-	/// script. Deferred to us by Runner because building it needs the .NET SDK, which Keysharp.Core does not look for.
-	/// </summary>
+	// Builds an executable from a script. Deferred to us by Runner because HostWriter.CreateAppHost
+	// requires the Microsoft.NET.HostModel package, which Keysharp.Core deliberately does not reference.
 	private static int CompileToExe(CliCommand r)
 	{
-		var scriptPath = r.FromStdin ? null : r.ScriptName;
-		var launcher = typeof(Program).Assembly.GetName().Name;
-		var runtimeConfig = Path.Combine(AppContext.BaseDirectory, launcher + ".runtimeconfig.json");
+		var asm = Assembly.GetExecutingAssembly();
+		var exePath = Path.GetFullPath(asm.Location);
 
-		// The executable takes the launcher's runtime configuration. A self-contained Keysharp, such as the MSIX package,
-		// carries its own runtime, which a framework-dependent executable built from that configuration would not find.
-		try
+		if (exePath.IsNullOrEmpty())
+			exePath = Environment.ProcessPath;
+
+		var exeDir = Path.GetFullPath(Path.GetDirectoryName(exePath));
+		var namenoext = r.NameNoExt;
+		var scriptdir = r.ScriptDir;
+		var path = r.OutPath;
+
+		if (r.DestPath.Length != 0)
 		{
-			if (IsSelfContained(File.ReadAllText(runtimeConfig)))
-				return Runner.ReportArtifactFailure(r, scriptPath, "This Keysharp installation is self-contained, so it cannot build an executable that runs on an installed .NET runtime. Use a framework-dependent installation, such as the MSI or an archive, to build one.");
+			if (r.DestPath == "*")
+				return Runner.Message("--dest * is only valid with --compile asm.", true);
+
+			(path, scriptdir, namenoext) = ResolveCompileExeOutput(r.DestPath, namenoext);
 		}
-		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+
+		// The parser resolves built-ins through Script.TheScript, so a parse-context Script is needed for
+		// the compile; dispose it once the assembly bytes are produced.
+		byte[] arr;
+		Keysharp.Components.Scripting.IScriptCompiler compiler;
+		Keysharp.Components.Scripting.IScriptCompilationResult exeCompilation;
+
+		using (Runner.NewCompileScript(r))
 		{
-			return Runner.ReportArtifactFailure(r, scriptPath, $"Reading {runtimeConfig} failed: {ex.Message}");
+			if (!ScriptingComponentRegistry.TryGetCompiler(out compiler, out var componentFailure))
+				return Runner.Message(componentFailure, true);
+
+			exeCompilation = compiler.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest
+			{
+				SourceText = r.FromStdin ? r.ScriptName : null,
+				ScriptPath = r.FromStdin ? null : r.ScriptName,
+				CompilationName = namenoext,
+				RuntimeDirectory = exeDir,
+				Defines = r.Defines,
+				AdditionalComponents = r.IncludeComponents,
+				ExcludedComponents = r.ExcludeComponents,
+				CodePage = r.CodePage,
+				IncludeFile = r.IncludeFile,
+				Output = r.MinimalExe
+					? Keysharp.Components.Scripting.ScriptCompilationOutput.MinimalExecutable
+					: Keysharp.Components.Scripting.ScriptCompilationOutput.Executable,
+			});
+			arr = exeCompilation.AssemblyBytes;
 		}
 
-		var sdk = SdkHost.Find();
+		if (arr == null)
+			return Runner.Message(exeCompilation.ErrorText, true, exeCompilation.ErrorStdOut);
 
-		if (sdk == null)
-			return Runner.ReportArtifactFailure(r, scriptPath, $"Could not find a .NET {Script.dotNetMajorVersion} SDK for {RuntimeInformation.RuntimeIdentifier}, which building an executable needs. Install it, or set DOTNET_ROOT to its installation directory.");
-
-		var (outputDir, name) = r.DestPath.Length != 0 ? ResolveCompileExeOutput(r.DestPath, r.NameNoExt) : (r.ScriptDir, r.NameNoExt);
-#if WINDOWS
-		var hostName = name + ".exe";
-#else
-		var hostName = name;
-#endif
-		var finalPath = Path.Combine(outputDir, hostName);
-#if !OSX
-		if (ReplacesScript(scriptPath, finalPath) is { } replacesScript)
-			return Runner.ReportArtifactFailure(r, scriptPath, replacesScript);
-#endif
-
-		var compilation = Runner.CompileArtifact(r, new ScriptCompileRequest
-		{
-			SourceText = r.FromStdin ? r.ScriptName : null,
-			ScriptPath = scriptPath,
-			CompilationName = name,
-			RuntimeDirectory = AppContext.BaseDirectory,
-			Defines = r.Defines,
-			AdditionalComponents = r.IncludeComponents,
-			ExcludedComponents = r.ExcludeComponents,
-			CodePage = r.CodePage,
-			IncludeFile = r.IncludeFile,
-			Output = ScriptCompilationOutput.Executable,
-			ReportUnitReuse = r.ReportUnitReuse,
-		});
-
-		if (compilation.Bytes is not { } bytes)
-			return Runner.ReportArtifactFailure(r, scriptPath, compilation.ErrorText, compilation.ErrorStdOut);
-
-#if OSX
-		if (compilation.ConsoleApp && Path.TrimEndingDirectorySeparator(r.DestPath).EndsWith(".app", StringComparison.OrdinalIgnoreCase))
-			return Runner.ReportArtifactFailure(r, scriptPath, "--dest names an application bundle, but #App { ConsoleApp: true } builds a bare executable.");
-
-#endif
 		// #Warning from the compiled script; on the failure path above it is already inside the error text.
-		if (!string.IsNullOrEmpty(compilation.WarningText))
-			Console.Error.WriteLine(compilation.WarningText);
-		Runner.WriteUnitReuse(compilation.UnitReuseJson);
-#if OSX
+		if (!string.IsNullOrEmpty(exeCompilation?.WarningText))
+			Console.Error.WriteLine(exeCompilation.WarningText);
 
-		// The apphost does not search a per-user installation, and Finder passes no DOTNET_ROOT.
-		if (!sdk.Root.StartsWith("/usr/local/share/dotnet/", StringComparison.Ordinal))
-			Console.Error.WriteLine($"Warning: built with the .NET SDK in {sdk.Root}. The output does not search there: it needs .NET installed in /usr/local/share/dotnet or at a registered location, or DOTNET_ROOT set when it starts.");
-#endif
-
-#if WINDOWS
-		// `#App { ConsoleApp: true }` selects the console subsystem: it is the PE subsystem field, and it is what makes a
-		// shell wait for the process and hand it the terminal's stdin/stdout. Windows reads it before the process starts, so
-		// it can only be chosen here, at build time. GUI stays the default so a double-clicked script never flashes a console.
-		var graphical = !compilation.ConsoleApp;
-#else
-		const bool graphical = false;
-#endif
-#if OSX
-		// A GUI script becomes an application bundle, which is what gives it a Dock icon, a menu bar and an identity
-		// of its own for permissions. A console script stays a bare executable, which a terminal can run.
-		if (!compilation.ConsoleApp)
-			finalPath = Path.Combine(outputDir, name + ".app");
-		else if (ReplacesScript(scriptPath, finalPath) is { } replacesScript)
-			return Runner.ReportArtifactFailure(r, scriptPath, replacesScript);
-#endif
-
-		var newOutputDir = !Directory.Exists(outputDir);
-		string staging = null;
+		var finalPath = "";
 
 		try
 		{
-			// Staged on the destination's volume, so the finished output replaces the previous one by a rename, and a failed
-			// build leaves that one as it was.
-			staging = Directory.CreateDirectory(Path.Combine(outputDir, ".keysharp-exe-" + Guid.NewGuid().ToString("N"))).FullName;
-			var dll = Path.Combine(staging, name + ".dll");
-			File.WriteAllBytes(dll, bytes);
+			var appHostPath = AppHostLocator.Find();
 
-			if (CompiledScriptDeployment.Verify(() => compilation.SupportFiles, out var support) is { } supportError)
-				return Runner.ReportArtifactFailure(r, scriptPath, supportError);
+			if (appHostPath == null)
+				return Runner.Message($"Could not find a .NET {Script.dotNetMajorVersion} apphost template for {RuntimeInformation.RuntimeIdentifier}. Install the matching .NET SDK, or set DOTNET_ROOT to its installation directory.", true);
 
-			// Keysharp's components and providers, the package assemblies and every native library are carried in the payload,
-			// with a copy of the program that a run-time import compiles against. Nothing is left for the host to extract.
-			var carried = support.Where(file => DeploymentPaths.IsPayloadFile(file.RelativePath, file.Source)).ToHashSet();
-			var payload = Path.Combine(staging, DeploymentPaths.PayloadName + ".dll");
-			DeploymentPaths.WritePayload(payload, carried.Append(new(dll, DeploymentPaths.ProgramCopy)));
-			var dependencies = Path.Combine(staging, name + ".deps.json");
-			File.WriteAllText(dependencies, ApplicationDependencies(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, launcher + ".deps.json")),
-				launcher, name));
-
-			// Checked with the support files, so a script named after a file Keysharp needs, such as Semver, is reported as
-			// that clash.
-			ScriptSupportFile[] application = [new(dll, name + ".dll"), new(runtimeConfig, name + ".runtimeconfig.json"),
-				new(dependencies, name + ".deps.json"), new(payload, DeploymentPaths.PayloadName + ".dll")];
-
-			if (CompiledScriptDeployment.Verify(() => application.Concat(support.Where(file => !carried.Contains(file))), out var files) is { } deploymentError)
-				return Runner.ReportArtifactFailure(r, scriptPath, deploymentError);
-
-			var host = Path.Combine(staging, "apphost");
-			sdk.CreateAppHost(host, name + ".dll", graphical, dll);
+			var outputRuntimeConfigPath = Path.ChangeExtension(path, "runtimeconfig.json");
+			var currentRuntimeConfigPath = Path.ChangeExtension(exePath, "runtimeconfig.json");
+			var outputDllPath = path + ".dll";
+			File.WriteAllBytes(outputDllPath, arr);
+			File.Copy(currentRuntimeConfigPath, outputRuntimeConfigPath, true);
+			var outputDepsConfigPath = Path.ChangeExtension(path, "deps.json");
+			var currentDepsConfigPath = Path.ChangeExtension(exePath, "deps.json");
+			File.Copy(currentDepsConfigPath, outputDepsConfigPath, true);
+#if LINUX || OSX
+			finalPath = path;
+			HostWriter.CreateAppHost(
+				appHostSourceFilePath: appHostPath,
+				appHostDestinationFilePath: finalPath,
+				appBinaryFilePath: $"{namenoext}.dll",
+				windowsGraphicalUserInterface: false,
+				assemblyToCopyResorcesFrom: outputDllPath);
 #if OSX
+			if (MacHelper.AdHocSign(finalPath) is { } signError)
+				return Runner.Message(signError, true);
 
-			if (!compilation.ConsoleApp)
-				return MacAppBundle.Build(sdk, host, name, finalPath, bytes, files) is { } bundleError
-					? Runner.ReportArtifactFailure(r, scriptPath, bundleError) : 0;
+#endif
+#elif WINDOWS
+			finalPath = $"{path}.exe";
+			// `#App { ConsoleApp: true }` inverts this: it is the PE subsystem field, and it is what makes a shell
+			// wait for the process and hand it the terminal's stdin/stdout. Windows reads it before the process
+			// starts, so it can only be chosen here, at build time - nothing the script does at runtime can change
+			// either behaviour. GUI stays the default so a double-clicked script never flashes a console window.
+			HostWriter.CreateAppHost(
+				appHostSourceFilePath: appHostPath,
+				appHostDestinationFilePath: finalPath,
+				appBinaryFilePath: $"{namenoext}.dll",
+				windowsGraphicalUserInterface: !exeCompilation.ConsoleApp,
+				assemblyToCopyResorcesFrom: outputDllPath);
 #endif
 
-			var finished = Directory.CreateDirectory(Path.Combine(staging, "output")).FullName;
-			sdk.Bundle(host, hostName, name, finished, files);
-			File.Move(Path.Combine(finished, hostName), finalPath, overwrite: true);
+			if (compiler.DeploySupportFiles(exeCompilation, scriptdir) is { } deploymentError)
+				return Runner.Message(deploymentError, true);
 		}
-		catch (Exception ex)
+		catch (Exception writeex)
 		{
-			return Runner.ReportArtifactFailure(r, scriptPath, $"Writing executable to {finalPath} failed: {ex.Message}");
-		}
-		finally
-		{
-			try { if (staging != null) Directory.Delete(staging, true); }
-			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-			{
-				Console.Error.WriteLine($"The build folder {staging} could not be removed: {ex.Message}");
-			}
-
-			// A --dest folder this build created is kept only if it received the output. Only its last level is removed:
-			// any parents created with it are not tracked.
-			try
-			{
-				if (newOutputDir && Directory.Exists(outputDir) && !Directory.EnumerateFileSystemEntries(outputDir).Any())
-					Directory.Delete(outputDir);
-			}
-			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-			{
-				Console.Error.WriteLine($"The empty output folder {outputDir} could not be removed: {ex.Message}");
-			}
+			return Runner.Message($"Writing executable to {finalPath} failed: {writeex.Message}", true);
 		}
 
 		return 0;
 	}
-
-	// The launcher's dependencies with the script's assembly in the launcher's place. The host refuses to start when a
-	// listed file is missing and it checks for them, as it does with a shared store. The native libraries are left out: the
-	// payload carries them, and Keysharp writes them to the store itself.
-	private static string ApplicationDependencies(string dependencies, string launcher, string name)
-	{
-		var manifest = System.Text.Json.Nodes.JsonNode.Parse(dependencies);
-
-		foreach (var target in manifest["targets"].AsObject())
-			foreach (var library in target.Value.AsObject())
-			{
-				if (library.Key.StartsWith(launcher + "/", StringComparison.Ordinal))
-					library.Value["runtime"] = new System.Text.Json.Nodes.JsonObject { [name + ".dll"] = new System.Text.Json.Nodes.JsonObject() };
-				_ = library.Value.AsObject().Remove("native");
-				if (library.Value["runtimeTargets"] is System.Text.Json.Nodes.JsonObject targets)
-					foreach (var asset in targets.Where(asset => asset.Value?["assetType"]?.GetValue<string>() == "native").Select(asset => asset.Key).ToArray())
-						_ = targets.Remove(asset);
-			}
-
-		return manifest.ToJsonString();
-	}
-
-	// An extensionless script, as on Linux and macOS, would otherwise be replaced by its own executable.
-	private static string ReplacesScript(string scriptPath, string output) => scriptPath != null
-		&& string.Equals(Path.GetFullPath(scriptPath), Path.GetFullPath(output), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
-		? $"The executable would replace the script {scriptPath}. Name another output with --dest." : null;
 
 	private static int DaemonUsageError(string problem)
 	{
@@ -271,16 +234,15 @@ public static class Program
 			if (daemonArgs.Length < 3 || string.IsNullOrWhiteSpace(daemonArgs[2]))
 				return DaemonUsageError("--daemon ping requires a script path.");
 
-			var reply = CompileClient.TryCompile(new CliCommand { ScriptName = daemonArgs[2] }.CreateCompileRequest(), 1000) ?? DaemonReply.Unavailable;
+			var reply = CompileClient.TryCompile(new CliCommand { ScriptName = daemonArgs[2] }) ?? DaemonReply.Unavailable;
 			Console.WriteLine(reply.Status switch
 			{
-				CompileDaemonStatus.Compiled => $"daemon ping: OK, {reply.CompiledGraph.CodeBytes} code bytes"
+				CompileDaemonStatus.Compiled => $"daemon ping: OK, {reply.AssemblyBytes.Length} bytes"
 					+ (string.IsNullOrEmpty(reply.WarningText) ? "" : $"\n{reply.WarningText}"),
 				CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded => $"daemon ping: COMPILE ERROR\n{reply.ErrorText}",
 				_ when reply.ErrorText != null => $"daemon ping: FAIL, the daemon could not compile\n{reply.ErrorText}",
 				_ => "daemon ping: FAIL, no daemon reachable",
 			});
-			Runner.WriteUnitReuse(reply.UnitReuseJson);
 			return reply.Status == CompileDaemonStatus.Compiled ? 0 : 1;
 		}
 
@@ -343,37 +305,87 @@ public static class Program
 		}
 	}
 
-	/// <summary>Whether a runtime configuration describes a self-contained application, which carries its own runtime.</summary>
-	internal static bool IsSelfContained(string runtimeConfig) =>
-		System.Text.Json.Nodes.JsonNode.Parse(runtimeConfig)?["runtimeOptions"]?["includedFrameworks"] != null;
+	/// <summary>
+	/// Validate stops here. The load stays part of the check - bytes the runtime refuses are still a failed
+	/// compile - as it is in Runner.CompileAndMaybeRun.
+	/// </summary>
+	/// <param name="arr"></param>
+	/// <param name="command"></param>
+	/// <returns></returns>
+	private static int LoadCompiledBytes(byte[] arr, CliCommand command)
+	{
+		try
+		{
+			ScriptExecutionState.Assembly = Assembly.Load(arr);
+			return 0;
+		}
+		catch (Exception ex)
+		{
+			return Runner.ReportCompileFailure(command, $"Loading the compiled script failed.\n\n{ex.GetType().Name}: {ex.Message}", false);
+		}
+	}
+
+	private static (string PathNoExtension, string OutputDir, string NameNoExt) ResolveCompileExeOutput(string outputPath, string scriptNameNoExt)
+	{
+		var fullPath = Path.GetFullPath(outputPath);
+		var isDirectory = Directory.Exists(fullPath) || outputPath.EndsWith(Path.DirectorySeparatorChar) || outputPath.EndsWith(Path.AltDirectorySeparatorChar);
+
+		if (isDirectory)
+		{
+			var outputDir = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+			_ = Directory.CreateDirectory(outputDir);
+			return (Path.Combine(outputDir, scriptNameNoExt), outputDir, scriptNameNoExt);
+		}
+
+		var outputDirForFile = Path.GetDirectoryName(fullPath);
+
+		if (outputDirForFile.IsNullOrEmpty())
+			outputDirForFile = Environment.CurrentDirectory;
+		else
+			_ = Directory.CreateDirectory(outputDirForFile);
+
+		var nameNoExt = Path.GetFileNameWithoutExtension(fullPath);
+
+		if (nameNoExt.IsNullOrEmpty())
+			nameNoExt = scriptNameNoExt;
+
+		return (Path.Combine(outputDirForFile, nameNoExt), outputDirForFile, nameNoExt);
+	}
 
 	/// <summary>
-	/// The folder and name --dest gives an executable: a folder to write it in, under the script's name, or the file
-	/// itself, named without the extension the platform adds: .exe on Windows, and on macOS .app, which names the bundle
-	/// itself even when it exists. Other names are kept whole, so tool-1.2 has no extension.
+	/// Loads a precompiled script assembly (bytes returned by the compile server) and invokes its entry
+	/// point in this process. No compile-context Script is created here: the compiled assembly's own Main
+	/// creates its runtime Script.
 	/// </summary>
-	internal static (string OutputDir, string Name) ResolveCompileExeOutput(string dest, string scriptNameNoExt)
+	/// <param name="arr"></param>
+	/// <param name="scriptArgs"></param>
+	/// <returns></returns>
+	private static int RunCompiledBytes(byte[] arr, string[] scriptArgs)
 	{
-#if WINDOWS
-		const string extension = ".exe";
-		const bool namesBundle = false;
-#elif OSX
-		const string extension = ".app";
-		var namesBundle = Path.TrimEndingDirectorySeparator(dest).EndsWith(extension, StringComparison.OrdinalIgnoreCase);
-#else
-		const string extension = null;
-		const bool namesBundle = false;
+		try
+		{
+			ScriptExecutionState.Assembly = Assembly.Load(arr);
+			var program = ScriptExecutionState.Assembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}");
+			var main = program.GetMethod("Main");
+#if DEBUG
+			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine("Running compiled code (daemon).");
 #endif
+			_ = main.Invoke(null, [scriptArgs]).TryCoerceInt(out var exitCode);
+			Environment.ExitCode = exitCode;
+		}
+		catch (Exception ex)
+		{
+			if (ex is TargetInvocationException)
+				ex = ex.InnerException;
 
-		if (!namesBundle && Runner.DestinationFolder(dest) is { } folder)
-			return (folder, scriptNameNoExt);
+			var error = new StringBuilder();
+			_ = error.AppendLine("Execution error:\n");
+			_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
+			_ = error.AppendLine();
+			_ = error.AppendLine(ex.StackTrace);
+			Environment.ExitCode = Runner.Message(error.ToString(), true);
+		}
 
-		var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dest));
-		var name = Path.GetFileName(fullPath);
-
-		if (extension != null && name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
-			name = name[..^extension.Length];
-
-		return (Path.GetDirectoryName(fullPath), name.Length == 0 ? scriptNameNoExt : name);
+		return Environment.ExitCode;
 	}
 }

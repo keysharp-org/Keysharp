@@ -3,7 +3,6 @@
 #NoTrayIcon
 
 #import KS { RealThread, Await }
-#Requires AutoHotkey v2.0
 #Include <assert>
 val := ""
 #if WINDOWS
@@ -294,12 +293,11 @@ Assert(voidSideEffect == 30 && voidResult == "", A_LineNumber)
 CallbackFree(voidCb)
 
 ; In v2.1 mode the same call yields unset rather than blank.
-#Requires AutoHotkey v2.1-alpha
 VoidReturns21(callback) {
+	#Requires AutoHotkey v2.1-alpha
 	result := (DllCall(callback, "int", 7, "void")?)
 	return IsSet(result) ? "set" : "unset"
 }
-#Requires AutoHotkey v2.0
 
 voidSideEffect := 0
 voidCb := CallbackCreate(VoidCallback, "Fast", [Int32, "void"])

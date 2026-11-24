@@ -1,10 +1,8 @@
 #ErrorStdOut
 #Warn All, StdOut
-#Warn StdOut
 #NoTrayIcon
 #import __Main
 #import KS { Collect }
-#Requires AutoHotkey v2.0
 #Include <assert>
 
 trail := ""
@@ -294,15 +292,14 @@ AssertEq(using .5, "five", A_LineNumber)
 using := "u"
 AssertEq(true ? using "x" : "no", "ux", A_LineNumber)
 
-#Requires AutoHotkey v2.1-alpha
 Named()
 {
+	#Requires AutoHotkey v2.1-alpha
 	local using := "o"
 
 	using Res(using)
 		__Main.trail .= "."
 }
-#Requires AutoHotkey v2.0
 
 Named()
 AssertEq(Take(), "+o.-o", A_LineNumber)

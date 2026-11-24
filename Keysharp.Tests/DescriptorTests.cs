@@ -10,7 +10,7 @@ public class DescriptorTests
 	public void ReadContract(bool component)
 	{
 		var json = component
-			? """{"schemaVersion":1,"build":"1.2.3.4+00000000-0000-0000-0000-000000000000","id":"compiler","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","capabilities":["Compilation"],"files":["unit.dll","data.txt"]}"""
+			? """{"schemaVersion":1,"contractVersion":1,"id":"compiler","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","capabilities":["Compilation"],"files":["unit.dll","data.txt"]}"""
 			: """{"name":"nuget","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","files":["unit.dll","data.txt"]}""";
 		var path = Path.GetTempFileName();
 		object Read() => component

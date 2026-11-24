@@ -1,6 +1,3 @@
-#ErrorStdOut
-#Warn StdOut
-#Warn All, StdOut
 #NoTrayIcon
 
 #import "module_import_file_target" { * }

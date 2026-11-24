@@ -439,12 +439,24 @@ namespace Keysharp.Internals
 #elif LINUX
 	internal static class LinuxDesktopIdentity
 	{
-		internal const string EnvironmentVariable = "KEYSHARP_APPLICATION_ID";
+		private const string DesktopSuffix = ".desktop";
 
-		internal static string DesktopEntryId => ApplicationId + ".desktop";
+		internal static string DesktopEntryId => ResolveDesktopEntryId(
+			Environment.GetEnvironmentVariable("DESKTOP_ENTRY"), Script.TheScript?.Manifest?.DesktopEntry);
 
-		internal static string ApplicationId => AppManifest.ResolveApplicationId(
-			Environment.GetEnvironmentVariable(EnvironmentVariable), Script.TheScript?.Manifest?.ApplicationId);
+		internal static string ResolveDesktopEntryId(string environmentValue, string declaredValue)
+		{
+			var desktopEntry = string.IsNullOrWhiteSpace(environmentValue) ? declaredValue : environmentValue;
+			desktopEntry = desktopEntry?.Trim();
+
+			if (string.IsNullOrEmpty(desktopEntry))
+				return "keysharp.desktop";
+
+			return desktopEntry.EndsWith(DesktopSuffix, StringComparison.OrdinalIgnoreCase)
+				? desktopEntry : desktopEntry + DesktopSuffix;
+		}
+
+		internal static string ApplicationId => DesktopEntryId[..^DesktopSuffix.Length];
 	}
 
 	/// <summary>
@@ -477,9 +489,9 @@ namespace Keysharp.Internals
 
 		/// <summary>
 		/// The .desktop file the launcher entry decorates. A dock can only badge an icon it already knows, so this
-		/// has to name an installed entry: that of #App ApplicationId, else of KEYSHARP_APPLICATION_ID, else Keysharp's
-		/// own, which is right for an ordinary script. Read per signal so a script can set the environment value before
-		/// its first call.
+		/// has to name an installed entry. DESKTOP_ENTRY, the variable libunity consumers and Eto's own handler use,
+		/// overrides #App DesktopEntry; otherwise Keysharp's own entry is right for an ordinary script. Read per
+		/// signal so a script can set the environment value before its first call.
 		/// </summary>
 		private static string AppId => LinuxDesktopIdentity.DesktopEntryId;
 

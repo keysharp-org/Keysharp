@@ -22,7 +22,7 @@ namespace Keysharp.Internals.Os
 			// Avoid serializer contract initialization for these fixed descriptor keys.
 			internal static Descriptor Read(string path)
 			{
-				using var document = JsonDocument.Parse(DeploymentPaths.ReadAllText(path));
+				using var document = JsonDocument.Parse(File.ReadAllText(path));
 				var root = document.RootElement;
 
 				if (root.ValueKind != JsonValueKind.Object)
@@ -97,7 +97,7 @@ namespace Keysharp.Internals.Os
 
 			var root = Path.GetDirectoryName(descriptorPath);
 			var descriptor = ReadDescriptor(descriptorPath, name);
-			var files = descriptor.Files.Select(file => DeploymentPaths.ExistingPath(root, file)).Prepend(descriptorPath)
+			var files = descriptor.Files.Select(file => SafePath(root, file)).Prepend(descriptorPath)
 				.Distinct(PathComparer).OrderBy(p => p, PathComparer).ToArray();
 			payload = new Payload(root, descriptorPath, files);
 			return true;
@@ -143,11 +143,11 @@ namespace Keysharp.Internals.Os
 			var root = Path.GetDirectoryName(descriptorPath);
 
 			foreach (var file in descriptor.Files)
-				_ = DeploymentPaths.ExistingPath(root, file);
+				_ = SafePath(root, file);
 
-			var assemblyPath = DeploymentPaths.ExistingPath(root, descriptor.Assembly);
+			var assemblyPath = SafePath(root, descriptor.Assembly);
 			var loadContext = new ProviderLoadContext(assemblyPath);
-			var assembly = DeploymentPaths.LoadAssembly(loadContext, assemblyPath);
+			var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
 			var type = assembly.GetType(descriptor.Type, throwOnError: true);
 			var provider = Activator.CreateInstance(type) as Keysharp.Components.Packages.IPackageProvider
 				?? throw new InvalidCastException($"{descriptor.Type} does not implement {nameof(Keysharp.Components.Packages.IPackageProvider)}");
@@ -170,7 +170,7 @@ namespace Keysharp.Internals.Os
 			{
 				var path = Path.Combine(root, DescriptorRelativePath(name).Replace('/', Path.DirectorySeparatorChar));
 
-				if (DeploymentPaths.Exists(path))
+				if (File.Exists(path))
 					return Path.GetFullPath(path);
 			}
 
@@ -204,6 +204,17 @@ namespace Keysharp.Internals.Os
 			}).Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).Distinct(PathComparer);
 		}
 
+		private static string SafePath(string root, string relative)
+		{
+			var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
+			var full = Path.GetFullPath(Path.Combine(root, relative));
+
+			if (!full.StartsWith(fullRoot, PathComparison) || !File.Exists(full))
+				throw new InvalidDataException($"provider payload path '{relative}' is missing or escapes its directory");
+
+			return full;
+		}
+
 		private static Exception Unwrap(Exception e) =>
 			e is TypeInitializationException or TargetInvocationException && e.InnerException != null ? Unwrap(e.InnerException) : e;
 
@@ -211,8 +222,7 @@ namespace Keysharp.Internals.Os
 
 		private sealed class ProviderLoadContext(string mainAssemblyPath) : AssemblyLoadContext(isCollectible: false)
 		{
-			// A carried assembly has no file, so no dependency manifest beside it: what it needs is carried beside it.
-			private readonly AssemblyDependencyResolver resolver = DeploymentPaths.IsCarried(mainAssemblyPath) ? null : new(mainAssemblyPath);
+			private readonly AssemblyDependencyResolver resolver = new(mainAssemblyPath);
 
 			protected override Assembly Load(AssemblyName assemblyName)
 			{
@@ -221,22 +231,22 @@ namespace Keysharp.Internals.Os
 				if (AssemblyName.ReferenceMatchesDefinition(core.GetName(), assemblyName))
 					return core;
 
-				if (resolver?.ResolveAssemblyToPath(assemblyName) is { } path)
+				if (resolver.ResolveAssemblyToPath(assemblyName) is { } path)
 					return LoadFromAssemblyPath(path);
 
 				var beside = Path.Combine(Path.GetDirectoryName(mainAssemblyPath), assemblyName.Name + ".dll");
-				return DeploymentPaths.Exists(beside) ? DeploymentPaths.LoadAssembly(this, beside) : null;
+				return File.Exists(beside) ? LoadFromAssemblyPath(beside) : null;
 			}
 
 			protected override nint LoadUnmanagedDll(string unmanagedDllName) =>
-				// A carried assembly takes a carried native library from the store, never from a search.
-				resolver == null ? DeploymentPaths.ResolveCarriedNative(unmanagedDllName)
-				: resolver.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
+				resolver.ResolveUnmanagedDllToPath(unmanagedDllName) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
 		}
 
 #if WINDOWS
+		private const StringComparison PathComparison = StringComparison.OrdinalIgnoreCase;
 		private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
 #else
+		private const StringComparison PathComparison = StringComparison.Ordinal;
 		private static readonly StringComparer PathComparer = StringComparer.Ordinal;
 #endif
 	}

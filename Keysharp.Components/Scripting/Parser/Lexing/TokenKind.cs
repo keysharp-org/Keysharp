@@ -106,7 +106,6 @@ namespace Keysharp.Parsing.Lexing
 		RemapTargetKey,         // `b` in a remap `a::b` — the target key
 		HotstringTrigger,       // `:opts:trigger` in `:opts:trigger::`
 		HotstringExpansion,     // raw replacement text following a HotstringTrigger (no quotes)
-		HotstringBody,          // same-line body ending a run, awaiting the module options that make it code or text
 
 		// Verbatim body of a `#CSharp` block; Line is its first content line.
 		CSharpBlock,

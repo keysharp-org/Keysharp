@@ -162,14 +162,15 @@ namespace Keysharp.Runtime
 	}
 
 	/// <summary>
-	/// The names of inline C# functions or classes that a module declares itself, bound to members of one owner and kind
-	/// without introducing storage, as name/member pairs. What it imports is in its unit's import tables.
+	/// Module names bound to members of one owner and kind, without introducing storage, as name/member pairs. Declared
+	/// bindings name inline C# functions or classes the module declares itself, and the others are imports.
 	/// </summary>
 	[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-	public sealed class ModuleBindingsAttribute(Type owner, ModuleBindingKind kind, params string[] nameMemberPairs) : Attribute
+	public sealed class ModuleBindingsAttribute(Type owner, ModuleBindingKind kind, bool declared, params string[] nameMemberPairs) : Attribute
 	{
 		public Type Owner { get; } = owner;
 		public ModuleBindingKind Kind { get; } = kind;
+		public bool Declared { get; } = declared;
 		public string[] NameMemberPairs { get; } = nameMemberPairs;
 	}
 
@@ -244,6 +245,17 @@ namespace Keysharp.Runtime
 	public sealed class LabelsAttribute(params string[] names) : Attribute
 	{
 		public string[] Names { get; } = names;
+	}
+
+	/// <summary>
+	/// The source files a script was compiled from, the main script first, as the file index of a call stack location
+	/// numbers them. A script run from source names them by full path, and compiled output never does.
+	/// </summary>
+	[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+	public sealed class SourceFilesAttribute : Attribute
+	{
+		public string[] Files { get; }
+		public SourceFilesAttribute(params string[] files) => Files = files;
 	}
 
 	public enum eScriptInstance

@@ -36,7 +36,6 @@
 			openToolStripMenuItem = new ToolStripMenuItem();
 			saveToolStripMenuItem = new ToolStripMenuItem();
 			compileToolStripMenuItem = new ToolStripMenuItem();
-			exportToolStripMenuItem = new ToolStripMenuItem();
 			editToolStripMenuItem = new ToolStripMenuItem();
 			cutToolStripMenuItem = new ToolStripMenuItem();
 			copyToolStripMenuItem = new ToolStripMenuItem();
@@ -112,7 +111,7 @@
 			//
 			// fileToolStripMenuItem
 			//
-			fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { openToolStripMenuItem, saveToolStripMenuItem, compileToolStripMenuItem, exportToolStripMenuItem });
+			fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { openToolStripMenuItem, saveToolStripMenuItem, compileToolStripMenuItem });
 			fileToolStripMenuItem.Name = "fileToolStripMenuItem";
 			fileToolStripMenuItem.Size = new Size(37, 22);
 			fileToolStripMenuItem.Text = "&File";
@@ -140,14 +139,6 @@
 			compileToolStripMenuItem.Size = new Size(180, 22);
 			compileToolStripMenuItem.Text = "&Compile .cks";
 			compileToolStripMenuItem.Click += compileToolStripMenuItem_Click;
-			//
-			// exportToolStripMenuItem
-			//
-			exportToolStripMenuItem.Enabled = false;
-			exportToolStripMenuItem.Name = "exportToolStripMenuItem";
-			exportToolStripMenuItem.Size = new Size(180, 22);
-			exportToolStripMenuItem.Text = "&Transpile to a C# project";
-			exportToolStripMenuItem.Click += exportToolStripMenuItem_Click;
 			//
 			// editToolStripMenuItem
 			//
@@ -565,7 +556,6 @@
 		private System.Windows.Forms.ToolStripMenuItem openToolStripMenuItem;
 		private System.Windows.Forms.ToolStripMenuItem saveToolStripMenuItem;
 		private System.Windows.Forms.ToolStripMenuItem compileToolStripMenuItem;
-		private System.Windows.Forms.ToolStripMenuItem exportToolStripMenuItem;
 		private System.Windows.Forms.ToolStripMenuItem viewToolStripMenuItem;
 		private System.Windows.Forms.ToolStripMenuItem wordWrapItem;
 		private System.Windows.Forms.ToolStripMenuItem hiddenCharactersItem;
