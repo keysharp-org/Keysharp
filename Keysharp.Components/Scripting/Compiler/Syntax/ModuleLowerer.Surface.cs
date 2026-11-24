@@ -95,16 +95,16 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private bool WildcardSupplies(ModuleSource source, string name) => source.Script is { } module
-			? _view.Find(module.Number, name)?.WildcardSupplies == true : BuiltinWildcardSupplies(source.BuiltinType, name);
+			? _view.Supplies(module.Number, name) : BuiltinWildcardSupplies(source.BuiltinType, name);
 
 		// What a `{ * }` import of the module can supply, which only code that lists names asks (see EnumeratesNames).
 		private IEnumerable<string> ExportNames(ModuleSource source) => source.Script is { } module ? _view.Exports(module.Number)
 			: (source.BuiltinType == typeof(Ahk) ? AhkMemberNames() : BuiltinMemberNames(source.BuiltinType))
 				.Where(name => BuiltinWildcardSupplies(source.BuiltinType, name));
 
-		// Those of the unit's names that a `{ * }` import of the module supplies.
+		// Those of the unit's names that a `{ * }` import of the module supplies to this module.
 		private IEnumerable<string> MentionedExports(ModuleSource source) =>
-			_view.Vocabulary.Where(name => WildcardSupplies(source, name));
+			_view.Vocabulary.Where(name => CanWildcardImport(name) && WildcardSupplies(source, name));
 
 		private static MemberBinding BuiltinBindingTarget(System.Reflection.MemberInfo member)
 		{

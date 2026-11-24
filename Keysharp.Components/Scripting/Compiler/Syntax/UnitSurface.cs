@@ -43,9 +43,12 @@ namespace Keysharp.Compilation.Syntax
 
 	/// <summary>
 	/// What the unit can bind of one source: an entry for each name in the unit's vocabulary that the source has and, only
-	/// where the unit lists names, each name a <c>{ * }</c> import of it supplies.
+	/// where the unit lists names, each name a <c>{ * }</c> import of it supplies. A source the unit reaches only by
+	/// <c>{ * }</c> imports has <paramref name="Importers"/>, the own modules importing it so, and entries only for the names
+	/// it supplies that one of them doesn't decide first (<see cref="SurfaceOwnModule.DecidesFirst"/>): no other name of it
+	/// can reach the unit, so no other may be asked.
 	/// </summary>
-	internal sealed record SurfaceTable(int Module, ImmutableArray<SurfaceName> Names, ImmutableArray<string> Exports);
+	internal sealed record SurfaceTable(int Module, ImmutableArray<SurfaceName> Names, ImmutableArray<string> Exports, ImmutableArray<int> Importers);
 
 	/// <summary>An import that binds a name, in the order the module's fields initialize.</summary>
 	internal sealed record SurfaceImport(string Name, SurfaceSource Source, string Member, bool ReExports);
@@ -88,6 +91,20 @@ namespace Keysharp.Compilation.Syntax
 		public ImmutableArray<string> Symbols { get; init; } = [];
 		/// <summary>The module's file name where it has inline C#, which [CallerFilePath] gives, or null.</summary>
 		public string FileName { get; init; }
+
+		/// <summary>The names the module binds before a <c>{ * }</c> import could: its own and those it imports by name.</summary>
+		public HashSet<string> DecidedNames()
+		{
+			var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var binding in Bindings)
+				if (binding.IsOwn) names.Add(binding.Name);
+			foreach (var import in NamedImports) names.Add(import.Name);
+			foreach (var import in ReopenedNames) names.Add(import.Name);
+			return names;
+		}
+
+		/// <summary>Whether no <c>{ * }</c> import can supply the name to the module, as lowering's CanWildcardImport has it.</summary>
+		public static bool DecidesFirst(HashSet<string> decided, string name) => name.StartsWith('_') || decided.Contains(name);
 	}
 
 	/// <summary>
@@ -260,6 +277,7 @@ namespace Keysharp.Compilation.Syntax
 					Target(name.Target);
 				});
 				List(table.Exports, Text);
+				List(table.Importers, writer.Write);
 			}
 
 			private void Import(SurfaceImport import)
@@ -347,7 +365,7 @@ namespace Keysharp.Compilation.Syntax
 					Member(), reader.ReadBoolean(), Source(), Function(), Class());
 
 			public SurfaceTable Table() => new(reader.ReadInt32(),
-				List(() => new SurfaceName(reader.ReadString(), reader.ReadBoolean(), Target())), List(Text));
+				List(() => new SurfaceName(reader.ReadString(), reader.ReadBoolean(), Target())), List(Text), List(reader.ReadInt32));
 
 			private SurfaceImport Import() => new(reader.ReadString(), Source(), Text(), reader.ReadBoolean());
 

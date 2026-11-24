@@ -145,8 +145,8 @@ public class LoweringSurfaceTests : TestRunner
 		yield return new TestCaseData(use + "class Mine extends K.Inner {\n}\n", "class K {\nclass Inner {\n}\n}\n", "class K {\nclass Inner extends Map {\n}\n}\n").SetArgDisplayNames("nested class");
 		yield return new TestCaseData(use + "n := \"x\"\nG() => %n%\n", "Shown := 1\n", "Shown := 1\nUnmentioned := 2\n").SetArgDisplayNames("dereference with a wildcard");
 		yield return new TestCaseData(use + "#CSharp\npublic static object Here() => 1L;\n#EndCSharp\n", "Shown := 1\n", "Shown := 1\nUnmentioned := 2\n").SetArgDisplayNames("inline C# bridges");
-		yield return new TestCaseData(use + "G() => F(1)\n", "#CSharp\npublic static object F(object a) => a;\n#EndCSharp\n",
-			"#CSharp\npublic static object F(object b) => b;\n#EndCSharp\n").SetArgDisplayNames("inline C# parameter");
+		yield return new TestCaseData(use + "G() => F(1)\n", "#CSharp\n[Export] public static object F(object a) => a;\n#EndCSharp\n",
+			"#CSharp\n[Export] public static object F(object b) => b;\n#EndCSharp\n").SetArgDisplayNames("inline C# parameter");
 		yield return new TestCaseData("#Import \"dep.ahk\" { K }\nclass Mine extends K {\n}\n", "#CSharp\npublic class K : Keysharp.Builtins.Array { }\n#EndCSharp\n",
 			"#CSharp\npublic class K : Keysharp.Builtins.Map { }\n#EndCSharp\n").SetArgDisplayNames("inline C# class's root");
 	}

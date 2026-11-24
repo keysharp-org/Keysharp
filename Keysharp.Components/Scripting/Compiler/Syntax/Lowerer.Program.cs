@@ -120,6 +120,10 @@ namespace Keysharp.Compilation.Syntax
 			public string CodeName => Enclosing == null ? ClassName : Enclosing.CodeName + "." + ClassName;   // the class's path from Program
 			public string DeclaredName => Enclosing == null ? Name : Name[(Name.LastIndexOf(':') + 1)..];
 			public ModuleGroup Group;
+			// The file whose unit holds the module where that is not Group: a custom AHK module is the main script's, and its
+			// code is the first file's to declare it, so editing that file compiles no other unit (D16).
+			public ModuleGroup Home;
+			public ModuleGroup UnitGroup => Home ?? Group;
 			public Dictionary<string, ModuleInfo> Nested = new(StringComparer.OrdinalIgnoreCase);   // keyed by leaf name
 			public bool IsAhk;
 			public string Dir;   // directory of the source file this module came from (for "importing file dir first")

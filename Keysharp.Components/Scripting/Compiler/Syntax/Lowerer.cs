@@ -815,7 +815,7 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var (name, importAlias) in NamedImports(im.Named))
 				{
 					if (name != "*") into.Add(importAlias);
-					else if (source?.Script != null) { foreach (var k in MentionedExports(source)) if (!k.StartsWith('_')) into.Add(k); }
+					else if (source?.Script != null) into.UnionWith(MentionedExports(source));
 					// An AHK `{ * }` provides every global, which never warn already.
 					else if (source?.IsAhk == false && source.BuiltinType != null) foreach (var nm in BuiltinMemberNames(source.BuiltinType)) into.Add(nm);
 				}

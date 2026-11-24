@@ -39,10 +39,10 @@ namespace Keysharp.Compilation.Syntax
 
 		/// <summary>
 		/// The files' units, each with its modules: a file with its #Includes. Sections of a module in other files are in that
-		/// module's, and AHK and __Main's modules in the main script's.
+		/// module's, __Main's modules in the main script's, and a custom AHK in the first file to declare it.
 		/// </summary>
 		private static List<ModuleInfo[]> SourceUnits(IEnumerable<ModuleInfo> modules) =>
-			[.. modules.Where(module => module.Group.Sealed == null).GroupBy(module => module.Group)
+			[.. modules.Where(module => module.Group.Sealed == null).GroupBy(module => module.UnitGroup)
 				.Select(unit => unit.OrderBy(module => module == unit.Key.Root ? 0 : 1).ToArray())];
 
 		private static byte[] WriteTokenStream(ModuleInfo module)
@@ -76,6 +76,10 @@ namespace Keysharp.Compilation.Syntax
 			private readonly Dictionary<ModuleInfo, int> topNumbers = new(ReferenceEqualityComparer.Instance);
 			private readonly List<int> sources = [];
 			private readonly HashSet<int> isSource = [];
+			// The sources lowering can ask any name of. Of each other one, the own modules importing it by `{ * }`, which can
+			// ask only what that supplies.
+			private readonly HashSet<int> answersAll = [];
+			private readonly Dictionary<int, SortedSet<int>> wildcardImporters = [];
 			// The unit's spelling of each name it mentions, and those of them whose declaration's spelling its code holds.
 			private readonly Dictionary<string, string> vocabulary = new(StringComparer.OrdinalIgnoreCase);
 			private readonly HashSet<string> spelled = new(StringComparer.OrdinalIgnoreCase);
@@ -146,10 +150,17 @@ namespace Keysharp.Compilation.Syntax
 				GatherVocabulary();
 				var owned = own.Select(Own).ToArray();
 				ReachAhk();
+				var decided = owned.Select(module => module.DecidedNames()).ToArray();
 				var tables = new List<SurfaceTable>();
-				// A table can reach further sources, which then get theirs.
-				for (var i = 0; i < sources.Count; i++)
-					tables.Add(Table(modules[sources[i]]));
+				// A table can reach further sources, which then get theirs, and a source that only { * } imports reached before
+				// then answers all names.
+				do
+					for (var i = 0; i < sources.Count; i++)
+						if (i == tables.Count)
+							tables.Add(Table(modules[sources[i]], decided));
+						else if (!tables[i].Importers.IsDefault && answersAll.Contains(sources[i]))
+							tables[i] = Table(modules[sources[i]], decided);
+				while (tables.Where((table, i) => !table.Importers.IsDefault && answersAll.Contains(sources[i])).Any());
 				return new UnitSurface
 				{
 					Modules = [.. modules.Select((module, index) => new SurfaceModule(paths[index], module.IsAhk, module.Sealed != null))],
@@ -186,18 +197,38 @@ namespace Keysharp.Compilation.Syntax
 				return number;
 			}
 
-			private SurfaceSource Source(ModuleSource source)
+			// The importer is an own module that only imports the source by `{ * }`, NoLookup for a nameless import, or
+			// AnyName for every other way to reach a source.
+			private const int AnyName = -1, NoLookup = -2;
+
+			private SurfaceSource Source(ModuleSource source, int importer = AnyName)
 			{
 				if (source == null) return SurfaceSource.None;
 				if (source.IsAhk && program._ahkModule != null) ahk = AsSource(program._ahkModule);
-				return source.Script is { } module ? new(AsSource(module), null) : new(-1, source.BuiltinType);
+				return source.Script is { } module ? new(AsSource(module, importer), null) : new(-1, source.BuiltinType);
 			}
 
-			private int AsSource(ModuleInfo module)
+			private int AsSource(ModuleInfo module, int importer = AnyName)
 			{
 				var number = Number(module);
 				if (isSource.Add(number)) sources.Add(number);
+				if (importer == AnyName)
+					answersAll.Add(number);
+				else if (importer != NoLookup)
+				{
+					if (!wildcardImporters.TryGetValue(number, out var importers)) wildcardImporters.Add(number, importers = []);
+					importers.Add(importer);
+				}
 				return number;
+			}
+
+			// What lowering can ask of an import's source: what its `{ * }` supplies to the importing module, nothing for a
+			// nameless import, or any name.
+			private static int ImportReach(ImportDirective import, int module)
+			{
+				if (import.ReExport || import.BindingName != null) return AnyName;
+				var items = NamedImports(import.Named).ToList();
+				return items.Count == 0 ? NoLookup : items.All(item => item.Name == "*") ? module : AnyName;
 			}
 
 			private void Mention(string name)
@@ -208,6 +239,7 @@ namespace Keysharp.Compilation.Syntax
 			private void GatherVocabulary()
 			{
 				foreach (var name in FixedNames) Mention(name);
+				var parameters = ParameterNames();
 				foreach (var module in own)
 				{
 					foreach (var entry in module.Stream)
@@ -215,8 +247,12 @@ namespace Keysharp.Compilation.Syntax
 						if (entry.Program == null) continue;
 						var (start, end, _, _) = entry.Program.Statements[entry.Statement - 1];
 						for (var i = start; i < end; i++)
-							if (entry.Program.Tokens[i].Kind is Keysharp.Parsing.Lexing.TokenKind.Identifier or Keysharp.Parsing.Lexing.TokenKind.Number)
-								Mention(entry.Program.Tokens[i].Text);
+						{
+							var token = entry.Program.Tokens[i];
+							if (token.Kind == Keysharp.Parsing.Lexing.TokenKind.Number
+								|| token.Kind == Keysharp.Parsing.Lexing.TokenKind.Identifier && !parameters.Contains(token.Text))
+								Mention(token.Text);
+						}
 					}
 					foreach (var import in module.AllImports)
 					{
@@ -257,6 +293,64 @@ namespace Keysharp.Compilation.Syntax
 				}
 			}
 
+			/// <summary>
+			/// The names whose every token in the unit is a function's parameter or a reference in its body to one of its own
+			/// parameters: lowering finds them in the function's scope before any binding of the module, so no other module's
+			/// binding can reach them (D26). A token the walk doesn't account for keeps its name in the vocabulary.
+			/// </summary>
+			private HashSet<string> ParameterNames()
+			{
+				var tokens = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+				var bound = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+				var seen = new HashSet<Node>(ReferenceEqualityComparer.Instance);
+				foreach (var module in own)
+					foreach (var entry in module.Stream)
+					{
+						if (entry.Program == null) continue;
+						var (start, end, _, _) = entry.Program.Statements[entry.Statement - 1];
+						for (var i = start; i < end; i++)
+							if (entry.Program.Tokens[i].Kind == Keysharp.Parsing.Lexing.TokenKind.Identifier)
+								CollectionsMarshal.GetValueRefOrAddDefault(tokens, entry.Program.Tokens[i].Text, out _)++;
+						foreach (var element in entry.Elements) Walk(element, null);
+					}
+				return new(bound.Where(name => tokens.GetValueOrDefault(name.Key) == name.Value).Select(name => name.Key), StringComparer.OrdinalIgnoreCase);
+
+				// Only the innermost function's parameters count: in a nested function a name its encloser's parameter has
+				// can be its own variable or, in a static one, a global.
+				void Walk(Node node, List<Param> parameters)
+				{
+					if (node == null || !seen.Add(node)) return;
+					switch (node)
+					{
+						case FunctionDecl function:
+							Function(function.Params, function.Body, function.ArrowBody);
+							return;
+						case FatArrowExpr arrow:
+							Function(arrow.Params, arrow.Body, arrow.BlockBody);
+							return;
+						case NameExpr name when parameters != null && parameters.Any(parameter => StringComparer.OrdinalIgnoreCase.Equals(parameter.Name, name.Name)):
+							CollectionsMarshal.GetValueRefOrAddDefault(bound, name.Name, out _)++;
+							return;
+						case ClassDecl or DeclStmt { Keyword: "global" }:
+							parameters = null;
+							break;
+					}
+					foreach (var child in AstChildren.Of(node)) Walk(child, parameters);
+				}
+
+				void Function(List<Param> parameters, Node body, Node arrow)
+				{
+					foreach (var parameter in parameters)
+					{
+						if (parameter.Name != null && !parameter.Anonymous)
+							CollectionsMarshal.GetValueRefOrAddDefault(bound, parameter.Name, out _)++;
+						Walk(parameter.Default, null);
+					}
+					Walk(body, parameters);
+					Walk(arrow, parameters);
+				}
+			}
+
 			// A scope lists names for a dereference, ListVars, and a callout that can name a nested function (see ClassifyScope).
 			private static bool EnumeratesNames(ModuleInfo module)
 			{
@@ -291,7 +385,7 @@ namespace Keysharp.Compilation.Syntax
 				var blocks = nodes.OfType<CSharpDirective>().ToList();
 				var reopened = module.ModuleBindings.Where(program._reopenImports.Contains).SelectMany(import => NamedImports(import.Named)
 					.Select(item => new SurfaceImport(item.Alias, Source(program.ImportSource(import)), item.Name, false))).ToArray();
-				var imports = nodes.OfType<ImportDirective>().Select(import => Source(program.ImportSource(import))).ToArray();
+				var imports = nodes.OfType<ImportDirective>().Select(import => Source(program.ImportSource(import), ImportReach(import, number))).ToArray();
 
 				var bindings = new List<SurfaceBinding>();
 				var named = new List<SurfaceImport>();
@@ -353,18 +447,25 @@ namespace Keysharp.Compilation.Syntax
 				return [.. declared, .. created];
 			}
 
-			private SurfaceTable Table(ModuleInfo module)
+			private SurfaceTable Table(ModuleInfo module, HashSet<string>[] decided)
 			{
 				var source = new ModuleSource(module);
+				var number = numbers[module];
+				ImmutableArray<int> importers = answersAll.Contains(number) ? default
+					: wildcardImporters.TryGetValue(number, out var found) ? [.. found] : [];
 				var names = new List<SurfaceName>();
 				foreach (var name in sortedVocabulary)
 				{
+					// Of a source only { * } imports reach, a name reaches the unit where one of them supplies it to a module
+					// which doesn't decide it first.
+					if (!importers.IsDefault && importers.All(importer => SurfaceOwnModule.DecidesFirst(decided[importer], name))) continue;
 					var (target, supplies) = program.Settled(module, name);
-					if (target != null || supplies)
+					if (supplies || target != null && importers.IsDefault)
 						names.Add(new(name, supplies, Target(target, null)));
 				}
-				return new(numbers[module], [.. names], enumerated.Contains(module)
-					? [.. program.ExportNames(source).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)] : default);
+				return new(number, [.. names], enumerated.Contains(module)
+					? [.. program.ExportNames(source).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)] : default,
+					importers);
 			}
 
 			private SurfaceTarget Target(MemberBinding target, ModuleInfo within)

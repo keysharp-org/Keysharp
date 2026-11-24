@@ -75,7 +75,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 			AddGroup(_mainGroup);
 			foreach (var group in _moduleFiles.Values) AddGroup(group);
-			foreach (var module in _boundModules) AddGroup(module.Group);
+			foreach (var module in _boundModules) AddGroup(module.UnitGroup);
 			var dependencies = groups.Select(_ => new List<int>()).ToArray();
 			var dependencySets = groups.Select(_ => new HashSet<int>()).ToArray();
 			var sealedInstances = _sealedArtifacts.Values.SelectMany(artifact => artifact.Instances).ToArray();
@@ -106,13 +106,13 @@ namespace Keysharp.Compilation.Syntax
 			foreach (var module in _boundModules)
 			{
 				// Reopening depends on its owner even when the owner has no names to import.
-				Edge(module.Group, module.Extends?.Group);
+				Edge(module.UnitGroup, module.Extends?.UnitGroup);
 				foreach (var import in module.AllImports.OrderBy(import => import.SourceOrder))
-					Edge(module.Group, ImportSource(import)?.Script?.Group);
+					Edge(module.UnitGroup, ImportSource(import)?.Script?.UnitGroup);
 				foreach (var binding in module.Bindings.Values)
 				{
-					Edge(module.Group, binding.Module?.Group ?? OwnerModule(binding.Owner)?.Group);
-					Edge(module.Group, binding.ImportedModule?.Script?.Group);
+					Edge(module.UnitGroup, binding.Module?.UnitGroup ?? OwnerModule(binding.Owner)?.UnitGroup);
+					Edge(module.UnitGroup, binding.ImportedModule?.Script?.UnitGroup);
 				}
 			}
 			foreach (var (source, owner) in _foreignReopens)
@@ -123,7 +123,7 @@ namespace Keysharp.Compilation.Syntax
 			{
 				var compiledAhk = _ahkModule.Extends ?? _ahkModule;
 				var ahkGroups = _sealedModules.Concat(_boundModules).Where(module => module == compiledAhk || module == _ahkModule || module.Extends == compiledAhk)
-					.Select(module => module.Group).Distinct().ToArray();
+					.Select(module => module.UnitGroup).Distinct().ToArray();
 				foreach (var group in groups.ToArray())
 					foreach (var ahkGroup in ahkGroups)
 						Edge(group, ahkGroup);
@@ -131,18 +131,18 @@ namespace Keysharp.Compilation.Syntax
 			// A custom AHK module of the program's source is every module's fallback, so its file is too.
 			else if (_ahkModule is { Group.Sealed: null } custom)
 				foreach (var group in groups.ToArray())
-					Edge(group, custom.Group);
+					Edge(group, custom.UnitGroup);
 
 			var inlineGroups = new HashSet<ModuleGroup>(ReferenceEqualityComparer.Instance);
 			foreach (var block in _inlineBlocks ?? [])
-				if (_boundModules.FirstOrDefault(module => module.CodeName == block.Module)?.Group is { } group)
+				if (_boundModules.FirstOrDefault(module => module.CodeName == block.Module)?.UnitGroup is { } group)
 					inlineGroups.Add(group);
 			var joined = JoinInheritance(groups, indexes);
-			var compiledBases = groups.Select(group => CompiledBases(_boundModules.Where(module => module.Group == group))
+			var compiledBases = groups.Select(group => CompiledBases(_boundModules.Where(module => module.UnitGroup == group))
 				.Select(instance => sealedIndexes[instance]).ToArray()).ToArray();
 
 			var sourceGroups = groups.Select((group, index) => new SourceUnitGroup(index, group.Path, group.Root.CodeName,
-				_boundModules.Where(module => module.Group == group).Select(module => module.CodeName).ToArray(),
+				_boundModules.Where(module => module.UnitGroup == group).Select(module => module.CodeName).ToArray(),
 				dependencies[index].ToArray(), inlineGroups.Contains(group)) { SealedDependencies = [.. sealedDependencies[index]] }).ToArray();
 			var (units, programUnit) = PlanUnits(sourceGroups, joined);
 			var execOrder = ComputeExecOrder(_boundModules).ToArray();
@@ -151,7 +151,7 @@ namespace Keysharp.Compilation.Syntax
 			var mainGroup = _mainGroup == null || !indexes.TryGetValue(_mainGroup, out var main) ? -1 : main;
 			_ownerModule = OwnerModule;
 			return UnitPlan = new SourceUnitPlan(mainGroup, sourceGroups,
-				_boundModules.ToDictionary(module => module.CodeName, module => indexes[module.Group], StringComparer.Ordinal),
+				_boundModules.ToDictionary(module => module.CodeName, module => indexes[module.UnitGroup], StringComparer.Ordinal),
 				execOrder, units, programUnit, groupFiles)
 			{
 				Sealed = sealedInstances,
@@ -267,7 +267,7 @@ namespace Keysharp.Compilation.Syntax
 			int Find(int group) => parent[group] == group ? group : parent[group] = Find(parent[group]);
 			void Join(ModuleInfo a, ModuleInfo b)
 			{
-				if (a?.Group is not { Sealed: null } left || b?.Group is not { Sealed: null } right) return;
+				if (a?.UnitGroup is not { Sealed: null } left || b?.UnitGroup is not { Sealed: null } right) return;
 				var (x, y) = (Find(indexes[left]), Find(indexes[right]));
 				if (x != y) parent[Math.Max(x, y)] = Math.Min(x, y);
 			}

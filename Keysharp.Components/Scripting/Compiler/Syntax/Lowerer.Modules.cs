@@ -140,13 +140,15 @@ namespace Keysharp.Compilation.Syntax
 
 			ModuleInfo Create(string segment, ModuleInfo parent)
 			{
-				// AHK is the main script's, whichever file declares it, and so its imports are searched for from there. An
-				// import's is its declarer's, as the importing program's files are closed.
-				var owner = parent?.Group ?? (ModuleNames.IsAhk(segment) && !IsImport ? _mainGroup : group);
+				// AHK is the main script's, whichever file declares it, and so its imports are searched for from there, while
+				// its code is in the declaring file's unit. An import's is its declarer's, as the importing program's files are
+				// closed.
+				var ahk = ModuleNames.IsAhk(segment) && !IsImport;
+				var owner = parent?.Group ?? (ahk ? _mainGroup : group);
 				// The class is named once every module's members are known. A file's initial module declares its file's
 				// modules, the application's file as any other, so the file's code is the same whichever role it has.
 				var created = new ModuleInfo { Name = parent == null ? segment : parent.Name + ":" + segment,
-					Enclosing = parent ?? owner.Root, Group = owner,
+					Enclosing = parent ?? owner.Root, Group = owner, Home = ahk && owner != fileGroup ? fileGroup : null,
 					Dir = System.IO.Path.GetDirectoryName(owner.Path) ?? _includeDir };
 				mods.Add(created);
 				return created;
@@ -241,7 +243,7 @@ namespace Keysharp.Compilation.Syntax
 					// A new module starts from the settings of the module open before it.
 					next.Warn ??= WarningsOf(current);
 					current = next;
-					if (current.Group != group) _foreignReopens.Add((group, current.Group));
+					if (current.UnitGroup != group) _foreignReopens.Add((group, current.UnitGroup));
 					if (OwningFile(current) != group && current.OtherFiles.TryAdd(group, directive))
 						current.Stream.Add(new(null, 0, [], [], []));
 					modules[directive.Inclusion] = current;

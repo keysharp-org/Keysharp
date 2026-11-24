@@ -50,28 +50,9 @@ public class UnitStoreTests : TestRunner
 	{
 		foreach (var (file, text) in Program) File.WriteAllText(Path.Combine(root, file), text);
 		var main = Path.Combine(root, "main.ahk");
-		var store = CompiledStore.Folder;
 		string[] defines = null;
 
-		(string[] Lowered, string Output) Step(string name, params string[] allowed)
-		{
-			CompiledStore.ClearMemory();
-			var (bytes, text, reused) = new CompilerHelper().CompileCodeToByteArray(main, "main", emitArtifact: false, reportUnitReuse: true, defines: defines);
-			Assert.That(bytes, Is.Not.Null, name + ": " + text);
-			var lowered = reused.UnitReuseReport.Instances.Where(instance => instance.Lowered).Select(instance => Path.GetFileName(instance.Files.Single())).Order().ToArray();
-			Assert.That(lowered, Is.EqualTo(allowed.Order().ToArray()), name);
-			Assert.That(reused.UnitReuseReport.Instances.All(instance => instance.Lowered == instance.Emitted && instance.Lowered != instance.Reused), Is.True, name);
-
-			CompiledStore.Folder = Path.Combine(root, "clean-" + Guid.NewGuid().ToString("N"));
-			CompiledStore.ClearMemory();
-			var (_, cleanText, clean) = new CompilerHelper().CompileCodeToByteArray(main, "main", emitArtifact: false, reportUnitReuse: true, defines: defines);
-			CompiledStore.Folder = store;
-			CompiledStore.ClearMemory();
-			Assert.That(clean.UnitReuseReport.Instances.Any(instance => instance.Reused), Is.False, name + ": a clean compile reuses nothing");
-			Assert.That(CompiledUnitFormat.Pack(reused.CompiledGraph), Is.EqualTo(CompiledUnitFormat.Pack(clean.CompiledGraph)), name + ": the graph a clean compile gives");
-			Assert.That(reused.Warnings ?? "", Is.EqualTo(clean.Warnings ?? ""), name + ": warnings");
-			return (lowered, RunGraph(reused.CompiledGraph));
-		}
+		(string[] Lowered, string Output) Step(string name, params string[] allowed) => CompileStep(main, defines, name, allowed);
 		void Edit(string file, string text) => File.WriteAllText(Path.Combine(root, file), text);
 		string Read(string file) => File.ReadAllText(Path.Combine(root, file));
 
@@ -115,6 +96,62 @@ public class UnitStoreTests : TestRunner
 		_ = Step("a changed build runs no entry of another", "main.ahk", "Lib.ahk", "CycA.ahk", "CycB.ahk", "Inl.ahk", "Other.ahk");
 		CompilerHelper.Build = null;
 		_ = Step("the build's own entries are still kept");
+	}
+
+	// D26: a surface holds only the bindings that can reach its file, and a custom AHK module is the unit of the file that
+	// declares it, so neither a name its importers can't see nor that module's code compiles another file.
+	[Test]
+	public void SurfacesHoldOnlyWhatReachesTheirFile()
+	{
+		(string File, string Text)[] files =
+		[
+			("main.ahk", Directives + "#Import \"Param\" as P\n#Import \"Own\" as O\n#Import \"Named\" as N\n#Import \"Hidden\" as H\n"
+				+ "#Import \"Uses\" as U\n#Import \"Reads\" as R\n#Import \"Custom\"\nFileAppend(P.Get(1) O.Get() N.Get() H.Get() U.Get() R.Get(), \"*\")\n"),
+			("M.ahk", "Other := 0\n"),
+			("Elsewhere.ahk", "Pick := 3\n"),
+			("Param.ahk", "#Import \"M\" { * }\nGet(Pick) => Pick\n"),
+			("Own.ahk", "#Import \"M\" { * }\nPick := 2\nGet() => Pick\n"),
+			("Named.ahk", "#Import \"M\" { * }\n#Import \"Elsewhere\" { Pick }\nGet() => Pick\n"),
+			("Hidden.ahk", "#Import \"M\" { * }\nGet() => IsSet(_Hidden) ? \"set\" : \"none\"\n"),
+			("Custom.ahk", "#Module AHK\nExtra() => \"one\"\n"),
+			("Uses.ahk", "Get() => Extra()\n"),
+			("Reads.ahk", "Get() => IsSet(Everywhere) ? Everywhere : \"-\"\n"),
+		];
+		foreach (var (file, text) in files) File.WriteAllText(Path.Combine(root, file), text);
+		var main = Path.Combine(root, "main.ahk");
+		(string[] Lowered, string Output) Step(string name, params string[] allowed) => CompileStep(main, null, name, allowed);
+		void Append(string file, string text) => File.AppendAllText(Path.Combine(root, file), text);
+
+		Assert.That(Step("first", [.. files.Select(file => file.File)]).Output, Is.EqualTo("123noneone-"));
+		Append("M.ahk", "Pick := 9\n_Hidden := 1\n");
+		Assert.That(Step("R5 a name each importer decides first, and one no { * } exports", "M.ahk").Output, Is.EqualTo("123noneone-"));
+		File.WriteAllText(Path.Combine(root, "Custom.ahk"), "#Module AHK\nExtra() => \"two\"\n");
+		Assert.That(Step("R12 a custom AHK body", "Custom.ahk").Output, Is.EqualTo("123nonetwo-"));
+		Append("Custom.ahk", "Everywhere := \"ahk\"\n");
+		Assert.That(Step("R12 a custom AHK name", "Custom.ahk", "Reads.ahk").Output, Is.EqualTo("123nonetwoahk"));
+	}
+
+	// Compiles main, checks that it lowered exactly the files allowed and gives what a clean compile gives: code, bindings,
+	// schedule, source map and warnings, as the whole graph's bytes and the warning text. Returns its output.
+	private (string[] Lowered, string Output) CompileStep(string main, string[] defines, string name, params string[] allowed)
+	{
+		var store = CompiledStore.Folder;
+		CompiledStore.ClearMemory();
+		var (bytes, text, reused) = new CompilerHelper().CompileCodeToByteArray(main, "main", emitArtifact: false, reportUnitReuse: true, defines: defines);
+		Assert.That(bytes, Is.Not.Null, name + ": " + text);
+		var lowered = reused.UnitReuseReport.Instances.Where(instance => instance.Lowered).Select(instance => Path.GetFileName(instance.Files.Single())).Order().ToArray();
+		Assert.That(lowered, Is.EqualTo(allowed.Order().ToArray()), name);
+		Assert.That(reused.UnitReuseReport.Instances.All(instance => instance.Lowered == instance.Emitted && instance.Lowered != instance.Reused), Is.True, name);
+
+		CompiledStore.Folder = Path.Combine(root, "clean-" + Guid.NewGuid().ToString("N"));
+		CompiledStore.ClearMemory();
+		var (_, cleanText, clean) = new CompilerHelper().CompileCodeToByteArray(main, "main", emitArtifact: false, reportUnitReuse: true, defines: defines);
+		CompiledStore.Folder = store;
+		CompiledStore.ClearMemory();
+		Assert.That(clean.UnitReuseReport.Instances.Any(instance => instance.Reused), Is.False, name + ": a clean compile reuses nothing");
+		Assert.That(CompiledUnitFormat.Pack(reused.CompiledGraph), Is.EqualTo(CompiledUnitFormat.Pack(clean.CompiledGraph)), name + ": the graph a clean compile gives");
+		Assert.That(reused.Warnings ?? "", Is.EqualTo(clean.Warnings ?? ""), name + ": warnings");
+		return (lowered, RunGraph(reused.CompiledGraph));
 	}
 
 	// A surface is built once: resolving class bases reads its binding part, and the roots and operators of its classes are
