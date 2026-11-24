@@ -33,7 +33,6 @@
 	<ItemGroup>
 		<ProjectReference Include="..\Contracts\Keysharp.Components.Scripting.csproj" Private="false" />
 		<ProjectReference Include="..\..\..\Keysharp.Core\Keysharp.Core.csproj" Private="false" />
-		<None Update="component.json" CopyToOutputDirectory="Always" />
 		<_ComponentPayloadName Include="Keysharp.Components.Scripting.Parser.dll;Keysharp.Components.Scripting.Parser.deps.json;component.json" />
 	</ItemGroup>
 	<Target Name="ValidateComponentPayload" AfterTargets="Build">
@@ -47,4 +46,5 @@
 			</_ComponentPayload>
 		</ItemGroup>
 	</Target>
+	<Import Project="..\ComponentDescriptor.targets" />
 </Project>

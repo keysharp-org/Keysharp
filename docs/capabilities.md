@@ -738,7 +738,7 @@ Status legend:
 | is not | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Type check operator |
 | IsAlnum() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns true if a string is alphanumeric. |
 | IsAlpha() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns true if a string contains only letters. |
-| IsComponentAvailable() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Reports whether the fixed first-party parser or compiler deployment unit is installed or embedded, compatible, and loadable. The check loads the requested unit; checking compiler can load Roslyn. Parsing/compilation are accepted aliases. |
+| IsComponentAvailable() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Reports whether the fixed first-party parser or compiler deployment unit is installed or embedded, compatible, and loadable. The check loads the requested unit; checking compiler can load Roslyn. Parsing/compilation are accepted aliases. Parser and compiler components require the exact same Core build as the runtime. |
 | IsDigit() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns true if a string contains only digits. |
 | IsFloat() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns true if a value is a floating-point number. |
 | IsInteger() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Returns true if a value is an integer. |

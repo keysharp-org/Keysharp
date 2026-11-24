@@ -23,10 +23,13 @@ namespace Keysharp.Internals.Scripting
 		}.ToDictionary(assembly => assembly.GetName().Name, StringComparer.OrdinalIgnoreCase);
 		private static string[] testSearchRoots;
 
+		internal static string CoreBuild => $"{typeof(Script).Assembly.GetName().Version}+{typeof(Script).Module.ModuleVersionId}";
+
 		internal sealed class Descriptor
 		{
 			public int SchemaVersion { get; set; }
 			public int ContractVersion { get; set; }
+			public string Build { get; set; }
 			public string Id { get; set; }
 			public string Version { get; set; }
 			public string Assembly { get; set; }
@@ -53,6 +56,7 @@ namespace Keysharp.Internals.Scripting
 					{
 						case "schemaVersion": descriptor.SchemaVersion = value.GetInt32(); break;
 						case "contractVersion": descriptor.ContractVersion = value.GetInt32(); break;
+						case "build": descriptor.Build = value.GetString(); break;
 						case "id": descriptor.Id = value.GetString(); break;
 						case "version": descriptor.Version = value.GetString(); break;
 						case "assembly": descriptor.Assembly = value.GetString(); break;
@@ -224,6 +228,8 @@ namespace Keysharp.Internals.Scripting
 		private static ComponentHandle Load(string descriptorPath)
 		{
 			var descriptor = ReadDescriptor(descriptorPath);
+			if (descriptor.Build != CoreBuild)
+				throw new InvalidDataException($"the component was built with Keysharp {descriptor.Build ?? "(unknown build)"}, and this is Keysharp {CoreBuild}");
 			var root = Path.GetDirectoryName(descriptorPath);
 
 			foreach (var file in descriptor.Files)

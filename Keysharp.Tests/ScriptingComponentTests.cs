@@ -382,6 +382,28 @@ public class ScriptingComponentTests : TestRunner
 	}
 
 	[Test]
+	public void DescriptorCoreBuild()
+	{
+		var root = NewComponentRoot();
+		try
+		{
+			CopyComponentPayload(root, "parser");
+			var descriptorPath = Path.Combine(ComponentDirectory(root, "parser"), "component.json");
+			var different = "0.0.0.0+00000000-0000-0000-0000-000000000000";
+			File.WriteAllText(descriptorPath, File.ReadAllText(descriptorPath).Replace(ScriptingComponentRegistry.CoreBuild, different, StringComparison.Ordinal));
+			ScriptingComponentRegistry.SetSearchRootsForTests(root);
+			Assert.IsFalse(ScriptingComponentRegistry.TryGetSyntaxValidator(out _, out var failure));
+			Assert.That(failure, Does.Contain(different));
+			Assert.That(failure, Does.Contain(ScriptingComponentRegistry.CoreBuild));
+		}
+		finally
+		{
+			try { Directory.Delete(root, true); }
+			catch { }
+		}
+	}
+
+	[Test]
 	public void DescriptorVersion()
 	{
 		var root = NewComponentRoot();

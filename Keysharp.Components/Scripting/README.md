@@ -21,11 +21,12 @@ The IDs are fixed. This boundary supports optional first-party packaging and cap
 
 - `schemaVersion`: the descriptor format version;
 - `contractVersion`: the host/component API version;
+- `build`: the version and module identity of the exact Core build the component uses;
 - `id`: `parser` or `compiler`;
 - the implementation assembly and type;
 - the exact capability and payload files.
 
-The registry rejects unknown IDs, capabilities, schema versions, and contract versions. `ComponentAvailable` means the matching unit was found, validated, and loaded successfully. Search roots may contain another copy of the same unit, so a broken earlier copy falls through to a valid later one.
+The registry rejects unknown IDs, capabilities, schema versions, and contract versions. Since components use Core internals, loading also requires the exact Core build recorded by the build-generated descriptor. `ComponentAvailable` means the matching unit was found, validated, and loaded successfully. Search roots may contain another copy of the same unit, so a broken earlier copy falls through to a valid later one.
 
 ## Deployment
 
