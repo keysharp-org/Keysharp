@@ -255,7 +255,20 @@ namespace Keysharp.Runtime
 	public sealed class SourceFilesAttribute : Attribute
 	{
 		public string[] Files { get; }
+		public string[] Paths { get; set; }
 		public SourceFilesAttribute(params string[] files) => Files = files;
+	}
+
+	[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+	public sealed class ModuleFileAttribute(string path) : Attribute
+	{
+		public string Path { get; } = path;
+	}
+
+	[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+	public sealed class ModuleExtensionAttribute(Type module) : Attribute
+	{
+		public Type Module { get; } = module;
 	}
 
 	public enum eScriptInstance

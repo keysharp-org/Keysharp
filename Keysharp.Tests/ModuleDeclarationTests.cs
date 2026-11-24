@@ -19,11 +19,11 @@ public partial class ModuleTests
 			#Module Fresh
 			ReadFresh() => freshUnset
 			""";
-		var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(source, "module-warning-defaults", null, false, true);
+		var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(source, "module-warning-defaults", emitCode: true);
 		Assert.That(bytes, Is.Not.Null, code);
 		Assert.That(code, Does.Not.Contain("appears to never be assigned"));
 		var (enabled, warningCode, _) = new CompilerHelper().CompileCodeToByteArray(
-			"#ErrorStdOut\n#Warn StdOut\n#Module Other\nRead() => missingValue\n", "module-warning-mode", null, false, true);
+			"#ErrorStdOut\n#Warn StdOut\n#Module Other\nRead() => missingValue\n", "module-warning-mode", emitCode: true);
 		Assert.That(enabled, Is.Not.Null, warningCode);
 		Assert.That(warningCode, Does.Contain("Warning:"));
 		Assert.That(warningCode, Does.Not.Contain("Errors.ShowWarning"));

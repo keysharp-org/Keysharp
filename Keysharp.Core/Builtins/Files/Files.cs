@@ -921,7 +921,8 @@ namespace Keysharp.Builtins
 			if (!source.CoerceString(out var src) || !dest.CoerceString(out var destText))
 				return DefaultObject;
 
-			var asm = Accessors.GetAssembly();
+			var stack = CallStack.Current;
+			var asm = stack.ScriptFrame(stack.Depth - 1, inline: true)?.Function?.memberInfo?.DeclaringType?.Assembly ?? Accessors.GetAssembly();
 			var resourceKey = AppResourcePath.Normalize(src);
 			var wanted = resourceKey != null ? AppManifest.FileResourceName(resourceKey) : null;
 			var stream = wanted != null ? asm?.GetManifestResourceStream(wanted) : null;

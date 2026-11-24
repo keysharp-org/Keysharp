@@ -29,7 +29,7 @@ public sealed class CompilerComponent : IScriptCompiler
 		var (bytes, text, compilation) = helper.CompileCodeToByteArray(
 			hasPath ? request.ScriptPath : request.SourceText, request.CompilationName, runtimeDirectory,
 			request.EmitGeneratedCode, request.Output, request.Defines, request.AllowPackageRestore,
-			additionalComponents, request.IncludeDirectory, excludedComponents, hasPath, request.OutputDirectory, request.CodePage, request.IncludeFile);
+			additionalComponents, request.IncludeDirectory, excludedComponents, hasPath, request.OutputDirectory, request.CodePage, request.IncludeFile, request.Import);
 		return new CompilationResult(request, runtimeDirectory, bytes, text, compilation);
 	}
 

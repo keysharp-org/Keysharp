@@ -1415,76 +1415,14 @@ namespace Keysharp.Parsing.Syntax
 
 		// The Lib folders searched after the script's own: the user libraries, then the standard library beside the
 		// executable. Compiled output names a file in one by its marker rather than by its path.
-		internal static IEnumerable<(string Dir, string Marker)> SharedLibraryDirs()
-		{
-			string docs = null, exeDir = null;
-			// The accessor, not GetFolderPath: an unverified Documents path still counts (see A_MyDocuments).
-			try { docs = Keysharp.Builtins.Accessors.A_MyDocuments; } catch { }
-			try { exeDir = System.IO.Path.GetDirectoryName(Environment.ProcessPath); } catch { }
+		internal static IEnumerable<(string Dir, string Marker)> SharedLibraryDirs() =>
+			Keysharp.Internals.Scripting.ModulePaths.SharedLibraryDirectories();
 
-			if (!string.IsNullOrEmpty(docs))
-			{
-				yield return (System.IO.Path.Combine(docs, "Keysharp", "Lib"), "<UserLib>/");
-				yield return (System.IO.Path.Combine(docs, "AutoHotkey", "Lib"), "<UserLib>/");
-			}
+		internal static string ExpandPathVars(string text, string scriptDir, string lineFile, string mainScriptPath) =>
+			Keysharp.Internals.Scripting.ModulePaths.Expand(text, scriptDir, lineFile, mainScriptPath);
 
-			if (!string.IsNullOrEmpty(exeDir))
-				yield return (System.IO.Path.Combine(exeDir, "Lib"), "<StdLib>/");
-		}
-
-		// Built-in variables AutoHotkey permits inside an #include path (the compile-time set). Restricting to this
-		// list keeps parsing from invoking accessors with side effects or runtime-only state.
-		private static readonly HashSet<string> includePathVars = new(System.StringComparer.OrdinalIgnoreCase)
-		{
-			"A_AhkPath", "A_AppData", "A_AppDataCommon", "A_ComputerName", "A_ComSpec", "A_Desktop", "A_DesktopCommon",
-			"A_IsCompiled", "A_LineFile", "A_MyDocuments", "A_ProgramFiles", "A_Programs", "A_ProgramsCommon",
-			"A_ScriptDir", "A_ScriptFullPath", "A_ScriptName", "A_Space", "A_StartMenu", "A_StartMenuCommon",
-			"A_Startup", "A_StartupCommon", "A_Tab", "A_Temp", "A_UserName", "A_WinDir"
-		};
-
-		// Expands %BuiltInVar% references in a path string. The script's own variables come from the caller (the parse
-		// context), which is the script being compiled, whatever script is running; the rest come from the Accessors
-		// built-ins (restricted to includePathVars). An unrecognized %name% (or one that can't be resolved, such as the
-		// file name of a script compiled from text) is left verbatim, matching AutoHotkey's "interpreted literally" rule.
-		internal static string ExpandPathVars(string s, string scriptDir, string lineFile, string mainScriptPath)
-		{
-			if (string.IsNullOrEmpty(s) || s.IndexOf('%') < 0) return s;
-			return ExpandPathRegEx().Replace(s, m =>
-			{
-				var name = m.Groups[1].Value;
-				if (!includePathVars.Contains(name)) return m.Value;
-				if (name.Equals("A_ScriptDir", System.StringComparison.OrdinalIgnoreCase)) return scriptDir ?? m.Value;
-				if (name.Equals("A_LineFile", System.StringComparison.OrdinalIgnoreCase)) return lineFile ?? m.Value;
-				if (name.Equals("A_ScriptFullPath", System.StringComparison.OrdinalIgnoreCase)) return mainScriptPath ?? m.Value;
-				if (name.Equals("A_ScriptName", System.StringComparison.OrdinalIgnoreCase)) return System.IO.Path.GetFileName(mainScriptPath) ?? m.Value;
-				try
-				{
-					var prop = typeof(Keysharp.Builtins.Accessors).GetProperty(name,
-						System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.IgnoreCase);
-					return prop?.GetValue(null)?.ToString() ?? m.Value;
-				}
-				catch { return m.Value; }
-			});
-		}
-
-		/// <summary>
-		/// Maps the path separators of a compile-time directive path (<c>#Include</c>, <c>#Import</c>, <c>#CSharp</c>)
-		/// onto the host's. Such a path is a literal written by the script author and never carries user data, so the
-		/// separator set is fixed by the LANGUAGE — '\' and '/' both separate components on every platform — rather
-		/// than by the host filesystem. Without this, an AHK-ecosystem `#Include Lib\Thing.ahk` resolves on Unix to a
-		/// single file whose NAME contains a backslash and fails. Windows needs no mapping: Path.GetFullPath already
-		/// folds '/' to '\'. The cost is that a Unix file with a literal '\' in its name cannot be named by a
-		/// directive (rename it, or read it at run time), which is the better trade — a botched unzip of a
-		/// Windows-authored archive is the one realistic way such a file appears, and resolving to it is never meant.
-		/// <paramref name="sep"/> defaults to the host separator and exists so the Unix mapping stays testable from a
-		/// Windows host.
-		/// </summary>
-		internal static string NormalizeDirectiveSeparators(string path, char sep = '\0')
-		{
-			if (sep == '\0') sep = System.IO.Path.DirectorySeparatorChar;
-			return sep == '\\' || string.IsNullOrEmpty(path) || path.IndexOf('\\') < 0 ? path : path.Replace('\\', sep);
-		}
-
+		internal static string NormalizeDirectiveSeparators(string path, char sep = '\0') =>
+			Keysharp.Internals.Scripting.ModulePaths.NormalizeSeparators(path, sep);
 		private static bool IsCondDirective(string name) =>
 			name.Equals("if", System.StringComparison.OrdinalIgnoreCase) || name.Equals("elif", System.StringComparison.OrdinalIgnoreCase)
 			|| name.Equals("else", System.StringComparison.OrdinalIgnoreCase) || name.Equals("endif", System.StringComparison.OrdinalIgnoreCase)
@@ -2605,7 +2543,5 @@ namespace Keysharp.Parsing.Syntax
 			return new FatArrowExpr(ps, ParseCallable(() => ParseExpression(1))) { Name = faName, Line = start.Line, Column = start.Column, File = start.File };
 		}
 
-		[GeneratedRegex("%([A-Za-z_][A-Za-z0-9_]*)%")]
-		private static partial Regex ExpandPathRegEx();
 	}
 }

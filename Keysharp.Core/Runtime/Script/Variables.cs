@@ -14,6 +14,8 @@ namespace Keysharp.Runtime
 		// Physical members use (declaring type, CLR name); classes and nested built-in modules use (their type, null).
 		internal readonly ConcurrentDictionary<(Type, string), VarRef> VariableRefs = new();
 		private readonly Lazy<Type[]> programModules;
+		private Type[] importedModules = [];
+		private IEnumerable<Type> ProgramModules => programModules.Value.Concat(importedModules).Select(script.CanonicalModule).Distinct();
 		// Defensive fallback for a script with no modules at all (the generated program always has the main module,
 		// so this is effectively never used).
 		private Dictionary<string, ScriptVar> programVars;
@@ -22,9 +24,10 @@ namespace Keysharp.Runtime
 		internal Dictionary<string, ScriptVar> GlobalVars => GetModuleVars(script.CurrentModuleType);
 		// All modules and their global-variable stores, in declaration order, for ListVars.
 		internal IEnumerable<KeyValuePair<Type, KeyValuePair<string, ScriptVar>[]>> AllModuleVars =>
-			programModules.Value.Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
+			ProgramModules.Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
 		private readonly Type defaultModuleType;
 		private readonly Lazy<Type> ahkModuleType;
+		private Type AhkModuleType => ahkModuleType.Value ?? importedModules.FirstOrDefault(type => type.Name == "AHK");
 		internal Type DefaultModuleType => defaultModuleType;
 
 		internal Variables(Script script)
@@ -62,9 +65,10 @@ namespace Keysharp.Runtime
 		// to the program type, is public, as generated classes are and as built-in classes are found.
 		internal bool RegisterProgramClass(Type type)
 		{
+			if (!script.IsScriptAssembly(type)) return false;
 			// Nesting is tested first, as it alone settles a lookup of a built-in type which has no entry.
-			for (var nested = type; nested != script.ProgramType; nested = nested.DeclaringType)
-				if (!nested.IsNestedPublic)
+			for (var nested = type; !script.IsProgramType(nested); nested = nested.DeclaringType)
+				if (nested == null || !nested.IsNestedPublic)
 					return false;
 
 			if (!typeof(Any).IsAssignableFrom(type))
@@ -79,15 +83,29 @@ namespace Keysharp.Runtime
 			// Module identity is available without reflecting over its variables, functions and classes.
 			private readonly Lazy<ModuleNames> names = new(() => new ModuleNames(type));
 			internal Module Instance;
+			private ModuleNames extended;
+			internal Type[] DeclarationTypes = [type];
 
-			internal Dictionary<string, ScriptVar> Variables => names.Value.Variables;
-			internal KeyValuePair<string, ScriptVar>[] OriginalFields => names.Value.OriginalFields;
+			internal Dictionary<string, ScriptVar> Variables => (extended ?? names.Value).Variables;
+			internal KeyValuePair<string, ScriptVar>[] OriginalFields => (extended ?? names.Value).OriginalFields;
+			internal void Extend(ModuleScope addition)
+			{
+				var combined = new Dictionary<string, ScriptVar>(Variables, StringComparer.OrdinalIgnoreCase);
+				foreach (var pair in addition.Variables) combined.TryAdd(pair.Key, pair.Value);
+				extended = new(combined, [.. OriginalFields, .. addition.OriginalFields]);
+				DeclarationTypes = [.. DeclarationTypes, .. addition.DeclarationTypes];
+			}
 		}
 
 		private sealed class ModuleNames
 		{
 			internal readonly Dictionary<string, ScriptVar> Variables;
 			internal readonly KeyValuePair<string, ScriptVar>[] OriginalFields;
+			internal ModuleNames(Dictionary<string, ScriptVar> variables, KeyValuePair<string, ScriptVar>[] fields)
+			{
+				Variables = variables;
+				OriginalFields = fields;
+			}
 
 			internal ModuleNames(Type type)
 			{
@@ -233,12 +251,21 @@ namespace Keysharp.Runtime
 			return GetModule(moduleType).Variables;
 		}
 
-		private ModuleScope GetModule(Type type) => modules.GetOrAdd(type, static t => new(t));
+		private ModuleScope GetModule(Type type) => modules.GetOrAdd(script.CanonicalModule(type), static t => new(t));
+
+		internal void AddImportedModules(Type[] added)
+		{
+			foreach (var type in added)
+				if (script.CanonicalModule(type) is { } owner && owner != type)
+					GetModule(owner).Extend(new(type));
+			importedModules = [.. importedModules, .. added];
+		}
 
 		// The one object of a module. Creating it can start the module's initializer, which a circular import leads back
 		// here, so the object stored first is the module's.
 		internal Module ModuleObject(Type type)
 		{
+			type = script.CanonicalModule(type);
 			var scope = GetModule(type);
 			return scope.Instance ?? Interlocked.CompareExchange(ref scope.Instance, (Module)FastCtor.Instantiate(type), null) ?? scope.Instance;
 		}
@@ -249,8 +276,8 @@ namespace Keysharp.Runtime
 		/// </summary>
 		internal string[] DeclaredNames(Type type)
 		{
-			var names = type == typeof(Ahk) ? script.ReflectionsData.GlobalNames.Concat(ahkModuleType.Value != null ? DeclaredNames(ahkModuleType.Value) : [])
-				: GetModule(type).Variables.Keys.Except(type.GetCustomAttributes<ModuleBindingsAttribute>()
+			var names = type == typeof(Ahk) ? script.ReflectionsData.GlobalNames.Concat(AhkModuleType != null ? DeclaredNames(AhkModuleType) : [])
+				: GetModule(type).Variables.Keys.Except(GetModule(type).DeclarationTypes.SelectMany(owner => owner.GetCustomAttributes<ModuleBindingsAttribute>())
 					.Where(bindings => !bindings.Declared).SelectMany(bindings => bindings.NameMemberPairs.Where((_, i) => (i & 1) == 0)),
 					StringComparer.OrdinalIgnoreCase);
 			return [.. names.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
@@ -261,7 +288,7 @@ namespace Keysharp.Runtime
 		/// #Module AHK is the built-in AHK module, whose object answers for both.
 		/// </summary>
 		internal IEnumerable<(string Name, Module Object)> AllModules =>
-			programModules.Value.Where(type => type != ahkModuleType.Value).Concat(Reflections.BuiltinModules)
+			ProgramModules.Where(type => type != AhkModuleType).Concat(Reflections.BuiltinModules)
 				.Select(type => (Module.QualifiedName(type), ModuleObject(type)));
 
 		internal static ScriptVar ResolveMember(Type owner, string member, ModuleBindingKind kind)
@@ -476,7 +503,7 @@ namespace Keysharp.Runtime
 
 		// AHK holds script-created variables as well as built-in variables, functions and classes.
 		internal bool TryGetAhkMember(string key, out ScriptVar v) =>
-			ahkModuleType.Value != null && TryGetModuleVar(ahkModuleType.Value, key, out v)
+			AhkModuleType != null && TryGetModuleVar(AhkModuleType, key, out v)
 			|| TryGetBuiltinVar(key, out v) || TryGetBuiltinFunction(key, out v) || TryGetGlobalClass(key, out v);
 
 		// What a global name finds from a module: its effective binding, then an AHK name.

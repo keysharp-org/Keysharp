@@ -77,7 +77,7 @@ namespace Keysharp.Internals.Invoke
 		}
 
 		internal static bool IsInlineBoundary(MethodInfo method) =>
-			method.DeclaringType?.Namespace == Keywords.MainNamespaceName
+			Script.TheScript.IsScriptAssembly(method.DeclaringType)
 			&& (method.IsDefined(typeof(InlineCSharpAttribute), false)
 				|| method.IsSpecialName && method.Name.Length > 4
 				&& (method.Name.StartsWith("get_", StringComparison.Ordinal) || method.Name.StartsWith("set_", StringComparison.Ordinal))
@@ -177,7 +177,7 @@ namespace Keysharp.Internals.Invoke
 			var emittedName = mi.Name;
 			var declaringType = mi.DeclaringType;
 			var isCompiledProgramContainer = declaringType != null && (InScriptModule && declaringType == moduleType
-				|| declaringType.Name == Keywords.MainClassName && declaringType.Namespace == Keywords.MainNamespaceName);
+				|| declaringType.IsDefined(typeof(SourceFilesAttribute), false));
 			if (isCompiledProgramContainer && declaredName == null
 					&& !mi.Name.StartsWith(Keywords.TopLevelFunctionPrefix, StringComparison.Ordinal)
 					&& !mi.IsDefined(typeof(InlineCSharpAttribute), false))
@@ -240,7 +240,7 @@ namespace Keysharp.Internals.Invoke
 
 			for (var cur = declaringType; cur != null && cur != moduleType; cur = cur.DeclaringType)
 			{
-				if (cur.Name == Keywords.MainClassName && cur.Namespace == Keywords.MainNamespaceName
+				if (cur.IsDefined(typeof(SourceFilesAttribute), false)
 						|| cur.IsDefined(typeof(CompilerGeneratedAttribute), false))
 					continue;
 
@@ -469,7 +469,7 @@ namespace Keysharp.Internals.Invoke
 			// boundary additionally unwraps managed proxies for object and value-type targets.
 			var kind = ArgCoercer.KindOf(pi.PropertyType);
 			var normalize = ArgCoercer.IsNarrow(kind);
-			var inlineMarked = pi.DeclaringType?.Namespace == Keywords.MainNamespaceName
+			var inlineMarked = Script.TheScript.IsScriptAssembly(pi.DeclaringType)
 				&& pi.IsDefined(typeof(InlineCSharpAttribute), false);
 			var coerce = ArgCoercer.NeedsCoercion(pi.PropertyType, inlineMarked);
 			var canRead = HasScriptGetter(pi);

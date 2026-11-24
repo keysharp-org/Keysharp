@@ -17,7 +17,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private sealed record ModuleSource(ModInfo Script = null, Type BuiltinType = null)
 		{
-			public bool IsAhk => Script?.IsAhk ?? BuiltinType == typeof(Ahk);
+			public bool IsAhk => Script?.IsAhk ?? (BuiltinType == typeof(Ahk) || BuiltinType?.Name == "AHK");
 		}
 
 		private ModuleGroup _mainGroup;
@@ -68,12 +68,13 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private ModuleSource ImportSource(ImportDirective directive) => _importModules.GetValueOrDefault(directive);
-		private ModuleSource AhkSource => new(_ahkModule, _ahkModule == null ? typeof(Ahk) : null);
+		private ModuleSource AhkSource => new(_ahkModule, _ahkModule == null ? LoadedAhk ?? typeof(Ahk) : null);
 		private ModuleGroup OwningFile(ModInfo module) => module.IsAhk ? _mainGroup : module.Group;
 
 		private ModuleSource FindNamedModule(ModuleGroup group, string name)
 		{
-			if (StringComparer.OrdinalIgnoreCase.Equals(name, "__Main")) return new(_mainGroup.Root);
+			if (StringComparer.OrdinalIgnoreCase.Equals(name, "__Main")) return Import == null ? new(_mainGroup.Root)
+				: runtimeModules.TryGetValue("__Main", out var main) ? new(main) : new(BuiltinType: Import.MainModule);
 			if (StringComparer.OrdinalIgnoreCase.Equals(name, "__Init") || name.Length == 0) return new(group.Root);
 			if (StringComparer.OrdinalIgnoreCase.Equals(name, "AHK")) return AhkSource;
 			if (group.Names.TryGetValue(name, out var module)) return new(module);
@@ -83,10 +84,10 @@ namespace Keysharp.Compilation.Syntax
 
 		// The child a script declared with `#Module Parent:Name`, a file's module under the file's initial module, or a nested
 		// type of a built-in module.
-		private static ModuleSource NestedChild(ModuleSource parent, string name) => parent?.Script is { } script
+		private ModuleSource NestedChild(ModuleSource parent, string name) => parent?.Script is { } script
 			? script.Nested.TryGetValue(name, out var child) || script == script.Group.Root && script.Group.Names.TryGetValue(name, out child)
 				? new(child) : null
-			: parent?.BuiltinType is { } builtin && FindModuleMember(builtin, name) is Type nested && Script.IsModule(nested) ? new(BuiltinType: nested) : null;
+			: parent?.BuiltinType is { } builtin && (Import != null ? RuntimeNested(builtin, name) : FindModuleMember(builtin, name)) is Type nested && Script.IsModule(nested) ? new(BuiltinType: nested) : null;
 
 		// AutoHotkey's Var::ValidateName, for a module name or one segment of a nested one.
 		private static string ModuleNameError(string name) =>
@@ -106,6 +107,7 @@ namespace Keysharp.Compilation.Syntax
 		{
 			var name = (directive.Args ?? "").Trim();
 			var segments = name.Split(':');
+			if (RuntimeExtension(directive, segments, group, mods) is { } extension) return extension;
 			var error = name.Length == 0 ? "Parameter #1 required."
 				: segments.Length > 1 && segments.Any(segment => segment.Length == 0 || segment[0] == ' ' || segment[^1] == ' ')
 					? "a nested module name is written A:B, with no spaces around the colon"
@@ -257,6 +259,11 @@ namespace Keysharp.Compilation.Syntax
 							var file = ResolveModuleFile(path, localDir, module.Group);
 							if (file == null) { _importModules[import] = null; continue; }
 							file = System.IO.Path.GetFullPath(file);
+							if (Import?.LoadedFiles.TryGetValue(file, out var loaded) == true)
+							{
+								_importModules[import] = segments.Aggregate(new ModuleSource(BuiltinType: loaded), NestedChild);
+								continue;
+							}
 							if (!_moduleFiles.TryGetValue(file, out group))
 							{
 								group = new ModuleGroup { Path = file };
@@ -296,17 +303,8 @@ namespace Keysharp.Compilation.Syntax
 		// Splits a specifier into the head and the module names after it: colons are taken from the right while the text
 		// after each is an identifier, or nothing after a trailing colon, as AutoHotkey takes its one. The rest is the head,
 		// whatever files exist, so a path ending in `:name` is written with its extension ("C:Lib.ahk:Sub").
-		private static (string Head, string[] Segments) SplitModuleSpecifier(string specifier)
-		{
-			var head = specifier.Length;
-			for (var colon = specifier.LastIndexOf(':'); colon >= 0; colon = colon > 0 ? specifier.LastIndexOf(':', colon - 1) : -1)
-			{
-				var text = specifier.AsSpan(colon + 1, head - colon - 1);
-				if (!IsIdentifierText(text) && !(text.IsEmpty && head == specifier.Length)) break;
-				head = colon;
-			}
-			return head == specifier.Length ? (specifier, []) : (specifier[..head], specifier[(head + 1)..].Split(':'));
-		}
+		private static (string Head, string[] Segments) SplitModuleSpecifier(string specifier) =>
+			Keysharp.Internals.Scripting.ModulePaths.SplitSpecifier(specifier);
 
 		private static bool IsIdentifierText(System.ReadOnlySpan<char> name)
 		{

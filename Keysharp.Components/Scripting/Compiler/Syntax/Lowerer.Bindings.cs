@@ -24,10 +24,10 @@ namespace Keysharp.Compilation.Syntax
 		private IEnumerable<string> ExportNames(ModuleSource source) => source.Script is { } module
 			? source.IsAhk ? module.ExportNames.Concat(AhkMemberNames().Where(name => ExportsMember(module, name))) : module.ExportNames
 			: (source.BuiltinType == typeof(Ahk) ? AhkMemberNames() : BuiltinMemberNames(source.BuiltinType)).Where(name => BuiltinWildcardSupplies(source.BuiltinType, name));
-		private static bool ExportsMember(ModInfo module, string name) => module.ExportNames.Contains(name)
+		private bool ExportsMember(ModInfo module, string name) => module.ExportNames.Contains(name)
 			|| module.IsAhk && !module.OwnBindings.ContainsKey(name) && !module.NamedBindings.ContainsKey(name)
 				&& AhkMember(name) != null;
-		private static bool WildcardSupplies(ModuleSource source, string name) =>
+		private bool WildcardSupplies(ModuleSource source, string name) =>
 			source.Script is { } script ? ExportsMember(script, name) : BuiltinWildcardSupplies(source.BuiltinType, name);
 		private static ExpressionSyntax BindingKind(ModuleBindingKind kind) => Access("Keysharp.Runtime.ModuleBindingKind." + kind);
 		private static ExpressionSyntax BindingOwner(MemberBinding target) => SyntaxFactory.TypeOfExpression(Ty(target.Owner));
@@ -77,13 +77,14 @@ namespace Keysharp.Compilation.Syntax
 			var module = Script.IsModule(type) ? type : null;
 			var kind = member switch
 			{
+				System.Reflection.FieldInfo => ModuleBindingKind.Field,
 				System.Reflection.PropertyInfo => ModuleBindingKind.BuiltinVariable,
 				Type => module != null ? ModuleBindingKind.Module : ModuleBindingKind.Class,
 				_ => ModuleBindingKind.Function
 			};
 			return new(type != null ? type.FullName.Replace('+', '.') : member.DeclaringType.FullName.Replace('+', '.'),
 				type != null ? null : member.Name, kind,
-				module != null ? ExportK.Module : type != null ? ExportK.Type : member is System.Reflection.PropertyInfo ? ExportK.Variable : ExportK.Function,
+				module != null ? ExportK.Module : type != null ? ExportK.Type : member is System.Reflection.PropertyInfo or System.Reflection.FieldInfo ? ExportK.Variable : ExportK.Function,
 				Script.GetUserDeclaredName(member) ?? member.Name, ConstantOf(member), Builtin: member,
 				ImportedModule: module != null ? new(BuiltinType: module) : null);
 		}
@@ -109,6 +110,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private void BindModules(List<ModInfo> modules)
 		{
+			BindRuntimeExtensions(modules);
 			// Unknown named AHK imports introduce storage in that module, as ordinary script-module imports do.
 			if (_ahkModule == null && modules.SelectMany(m => m.AllImports).Any(import =>
 				ImportSource(import)?.IsAhk == true
@@ -157,6 +159,7 @@ namespace Keysharp.Compilation.Syntax
 				}
 				foreach (var (name, kind) in module.Exports)
 				{
+					if (module.Extension != null && module.Bindings.ContainsKey(name)) continue;
 					if (module.NamedBindings.ContainsKey(name)) continue;
 					namedDeclarations.TryGetValue(name, out var declaration);
 					module.OwnBindings[name] = new(ModuleOwner(module), NameMangler.Global(name),
@@ -200,6 +203,7 @@ namespace Keysharp.Compilation.Syntax
 					if (ImportSource(import)?.Script is { } source)
 						foreach (var (name, _) in NamedImports(import.Named))
 							if (name != "*" && !source.OwnBindings.ContainsKey(name) && !source.NamedBindings.ContainsKey(name)
+								&& !(source.Extension != null && source.Bindings.ContainsKey(name))
 								&& !(source.IsAhk && AhkMember(name) != null))
 							{
 								source.OwnBindings[name] = new(ModuleOwner(source), NameMangler.Global(name), ModuleBindingKind.Field,
@@ -266,10 +270,10 @@ namespace Keysharp.Compilation.Syntax
 			}
 		}
 
-		private static bool SameImport(ImportRef left, ImportRef right)
+		private bool SameImport(ImportRef left, ImportRef right)
 		{
 			// `#Import Ks { DotNet }` binds the one module `#Import Ks:DotNet` does.
-			static ImportRef Whole(ImportRef import) => import.Source?.BuiltinType != null && import.Member != null
+			ImportRef Whole(ImportRef import) => import.Source?.BuiltinType != null && import.Member != null
 				&& NestedChild(import.Source, import.Member) is { } child ? import with { Source = child, Member = null } : import;
 
 			(left, right) = (Whole(left), Whole(right));

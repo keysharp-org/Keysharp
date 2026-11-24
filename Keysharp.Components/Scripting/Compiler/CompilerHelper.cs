@@ -334,7 +334,7 @@ namespace Keysharp.Compilation
 				var tree = SyntaxFactory.SyntaxTree(compilation.Unit, parseOptions);
 				return CompileFromTree(tree, outputname, currentDir, BuildInlineTrees(compilation, parseOptions),
 					diagnoseSink, compilation.Packages,
-					compilation.Manifest, win32Resources, compilation.SourceTexts);
+					compilation.Manifest, win32Resources, compilation.SourceTexts, compilation.Import);
 			}
 			catch (Exception e)
 			{
@@ -342,6 +342,11 @@ namespace Keysharp.Compilation
 			}
 		}
 
+		private static IReadOnlyList<MetadataReference> WithImportReferences(IReadOnlyList<MetadataReference> references, ScriptImportRequest import) =>
+			import == null ? references : [.. references,
+				.. import.Assemblies.Select(item => MetadataReference.CreateFromImage(item.Image, filePath: item.Assembly.GetName().Name + ".dll")),
+				.. NuGetPackageLoader.ManagedPaths.Where(path => !references.Any(reference => string.Equals(reference.Display, path, StringComparison.OrdinalIgnoreCase)))
+					.Select(DeploymentReference)];
 		/// <summary>Resolves packages into a build-time manifest.</summary>
 		private static PackageManifest ResolvePackages(IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef> packages,
 													   CompilerErrorCollection errors, string scriptPath, bool allowRestore)
@@ -556,11 +561,11 @@ namespace Keysharp.Compilation
 			return references;
 		}
 
-		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, IReadOnlyList<SyntaxTree> inlineTrees = null, List<Diagnostic> diagnoseSink = null, PackageManifest packages = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, IReadOnlyList<string> sourceTexts = null)
+		internal (EmitResult, MemoryStream, Exception) CompileFromTree(SyntaxTree tree, string outputname, string currentDir, IReadOnlyList<SyntaxTree> inlineTrees = null, List<Diagnostic> diagnoseSink = null, PackageManifest packages = null, Keysharp.Internals.Scripting.AppManifest appManifest = null, bool win32Resources = true, IReadOnlyList<string> sourceTexts = null, ScriptImportRequest import = null)
 		{
 			IEnumerable<ResourceDescription> resourceDescriptions = null;
 			var hasInlineTrees = inlineTrees is { Count: > 0 };
-			var references = CompilationReferences(currentDir, hasInlineTrees, packages);
+			var references = WithImportReferences(CompilationReferences(currentDir, hasInlineTrees, packages), import);
 
 			// Carried inside the assembly so the runtime binds what was compiled against, not what it re-decides —
 			// for EVERY script with packages, inline C# or not: the runtime's only source of truth is this manifest.
@@ -627,7 +632,7 @@ namespace Keysharp.Compilation
 									// No .WithUsings(): CSharpCompilationOptions.Usings applies only to
 									// SourceCodeKind.Script submissions, and this tree is Regular. The lowered code
 									// is fully qualified and needs no imports (see Lowerer.AssembleProgram).
-									new CSharpCompilationOptions(OutputKind.WindowsApplication)
+									new CSharpCompilationOptions(import == null ? OutputKind.WindowsApplication : OutputKind.DynamicallyLinkedLibrary)
 									.WithOptimizationLevel(OptimizationLevel.Release)
 									.WithPlatform(compiledPlatform)
 									// C#'s unsafe keyword is the opt-in; scripts already expose equivalent pointer operations.
@@ -708,9 +713,9 @@ namespace Keysharp.Compilation
 			return (compilationResult, ms, null);
 		}
 
-		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null)
+		public ScriptCompilationResult CreateCompilationUnitFromFile(string fileName, string name = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, string includeDirOverride = null, IEnumerable<string> defines = null, bool allowPackageRestore = true, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null, ScriptImportRequest import = null)
 		{
-			var compilation = new ScriptCompilationResult();
+			var compilation = new ScriptCompilationResult { Import = import };
 			var errors = compilation.Errors;
 			var isFile = sourceIsFile ?? (fileName.IsNamedPipe() || File.Exists(fileName));
 			var scriptPath = isFile ? Path.GetFullPath(fileName) : "*";
@@ -750,12 +755,13 @@ namespace Keysharp.Compilation
 					var packagesPrepared = false;
 					var lowerer = new Syntax.Lowerer
 					{
+						Import = import,
 						InlineReferenceProvider = packages =>
 						{
 							packagesPrepared = true;
 							compilation.Packages = ResolvePackages(packages, errors, scriptPath, allowPackageRestore);
 							compilation.PackageRestoreNeeded = !allowPackageRestore && compilation.Packages == null && packages.Count > 0;
-							return errors.HasErrors ? null : CompilationReferences(includeDir, true, compilation.Packages);
+							return errors.HasErrors ? null : WithImportReferences(CompilationReferences(includeDir, true, compilation.Packages), import);
 						}
 					};
 					compilation.Unit = lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory);
@@ -817,12 +823,12 @@ namespace Keysharp.Compilation
 
 		// `defines` are the preprocessor symbols for THIS compilation — from `--define:NAME`, or from a caller such as
 		// Ks.RunScript. They are per-compilation rather than ambient so a nested compile can choose its own.
-		public (byte[] Bytes, string Text, ScriptCompilationResult Compilation) CompileCodeToByteArray(string fileName, string nameNoExt, string exeDir = null, bool emitCode = false, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, bool allowPackageRestore = true, IEnumerable<string> includeComponents = null, string includeDirOverride = null, IEnumerable<string> excludeComponents = null, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null)
+		public (byte[] Bytes, string Text, ScriptCompilationResult Compilation) CompileCodeToByteArray(string fileName, string nameNoExt, string exeDir = null, bool emitCode = false, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, bool allowPackageRestore = true, IEnumerable<string> includeComponents = null, string includeDirOverride = null, IEnumerable<string> excludeComponents = null, bool? sourceIsFile = null, string outputDirectory = null, int codePage = 0, string includeFile = null, ScriptImportRequest import = null)
 		{
 			var asm = Assembly.GetExecutingAssembly();
 			exeDir ??= Path.GetFullPath(Path.GetDirectoryName(asm.Location.IsNullOrEmpty() ? Environment.ProcessPath : asm.Location));
 			var writesArtifact = output != ScriptCompilationOutput.InMemory;
-			var compilation = CreateCompilationUnitFromFile(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile);
+			var compilation = CreateCompilationUnitFromFile(fileName, nameNoExt, output, includeDirOverride, defines, allowPackageRestore, sourceIsFile, outputDirectory, codePage, includeFile, import);
 			if (includeComponents != null)
 				compilation.RequiredComponents = compilation.RequiredComponents.Concat(includeComponents)
 					.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -830,7 +836,7 @@ namespace Keysharp.Compilation
 				compilation.RequiredComponents = compilation.RequiredComponents.Except(excludeComponents, StringComparer.OrdinalIgnoreCase).ToArray();
 			var unit = compilation.Unit;
 			var errs = compilation.Errors;
-			var assemblyName = compilation.Manifest?.Name ?? nameNoExt ?? "*";
+			var assemblyName = import == null ? compilation.Manifest?.Name ?? nameNoExt ?? "*" : nameNoExt;
 			// Let each host route warnings to its own output surface.
 			if (errs.HasWarnings)
 				compilation.AppendWarnings(GetCompilerErrors(errs).Item2);

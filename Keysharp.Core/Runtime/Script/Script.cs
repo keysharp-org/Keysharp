@@ -901,8 +901,17 @@ namespace Keysharp.Runtime
 		/// <returns>An empty value once every capability is granted.</returns>
 		public static object RequireCapabilities(params object[] capabilities)
 		{
+			_ = CheckRequiredCapabilities(capabilities, ErrorMode.ExitApp);
+			return DefaultObject;
+		}
+
+		[PublicHiddenFromUser]
+		public static bool CheckCapabilities(params object[] capabilities) => CheckRequiredCapabilities(capabilities, ErrorMode.Return);
+
+		private static bool CheckRequiredCapabilities(object[] capabilities, ErrorMode mode)
+		{
 			if (CapabilityRequests.ParseRequested(capabilities) is not { } requested)
-				return DefaultObject;
+				return false;
 
 			var result = CapabilityRequests.RequestBatched(requested);
 
@@ -913,12 +922,12 @@ namespace Keysharp.Runtime
 					denied.Add(CapabilityRequests.NameOf(cap));
 
 			if (denied.Count == 0)
-				return DefaultObject;
+				return true;
 
 			var reason = result.Message.IsNullOrEmpty() ? string.Empty : $" {result.Message}";
 			_ = Errors.ErrorOccurred($"Required capabilities not granted: {string.Join(", ", denied)}.{reason}",
-				null, ErrorMode.ExitApp);
-			return DefaultObject;
+				null, mode);
+			return false;
 		}
 
 		/// <summary>
@@ -979,15 +988,38 @@ namespace Keysharp.Runtime
 		}
 
 		public ModuleData ModuleData => CallStack.Current.ModuleOrDefault(this);
+		private ModuleImports imports;
+		internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(this));
+		internal Type CanonicalModule(Type type) => imports?.Canonical(type) ?? type;
+		internal bool IsProgramType(Type type) => type == ProgramType || imports?.ProgramTypes.Contains(type) == true;
+		internal bool IsScriptAssembly(Type type) => type?.Assembly == ProgramType?.Assembly || imports?.Owns(type) == true;
 
 		private string[] sourceFiles;
+		private string[] sourcePaths;
 		private string[][] sourceLines;
 
 		/// <summary>The files a call stack location's file index names, the main script first.</summary>
 		internal string[] SourceFiles => sourceFiles ??= ProgramType?.GetCustomAttribute<SourceFilesAttribute>()?.Files ?? [];
+		internal string[] SourcePaths => sourcePaths ??= ProgramType?.GetCustomAttribute<SourceFilesAttribute>()?.Paths ?? SourceFiles;
 
 		/// <summary>The lines of each of those files, when the script was compiled to run from its source.</summary>
 		internal string[][] SourceLines => sourceLines ??= SourceText.Lines(ProgramType?.Assembly);
+
+		internal void AppendSources(Type program)
+		{
+			var currentFiles = SourceFiles;
+			var currentPaths = SourcePaths;
+			var currentLines = SourceLines;
+			var sources = program.GetCustomAttribute<SourceFilesAttribute>();
+			var addedFiles = sources?.Files ?? [];
+			var addedLines = SourceText.Lines(program.Assembly);
+			var lines = new string[currentFiles.Length + addedFiles.Length][];
+			for (var i = 0; i < currentFiles.Length; i++) lines[i] = i < currentLines.Length ? currentLines[i] : [];
+			for (var i = 0; i < addedFiles.Length; i++) lines[currentFiles.Length + i] = i < addedLines.Length ? addedLines[i] : [];
+			sourceLines = lines;
+			sourcePaths = [.. currentPaths, .. (sources?.Paths ?? addedFiles)];
+			sourceFiles = [.. currentFiles, .. addedFiles];
+		}
 
 		public Type CurrentModuleType => ModuleData?.ModuleType;
 

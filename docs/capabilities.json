@@ -386,6 +386,17 @@
                  },
                  {
                      "category":  "Environment/System",
+                     "feature":  "Module.Import()",
+                     "syntax":  "Module.Import(ModuleName)",
+                     "windows":  "full",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "Loads source modules at runtime and returns their shared module object. Uses the same names and source search order as #Import; already loaded files preserve class identity and state even if edited or deleted. New modules may reopen __Main and AHK. Requires the compiler for new source; compiled .cks module inputs are not supported.",
+                     "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests"
+                 },
+                 {
+                     "category":  "Environment/System",
                      "feature":  "Module enumeration",
                      "syntax":  "for Name [, Value] in ModuleObject",
                      "windows":  "full",

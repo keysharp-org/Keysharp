@@ -43,7 +43,7 @@ namespace Keysharp.Runtime
 				// only members prefixed with "static" are placed on the class static instance.
 				// Native built-ins can still implement prototype members as CLR static methods
 				// which accept an explicit `@this` argument when that is more convenient.
-				var isBuiltin = script.ProgramType.Namespace != t.Namespace;
+				var isBuiltin = !script.IsScriptAssembly(t);
 
 				// Every module object is a Module, whichever module it is, so each has Module's prototype, as in AutoHotkey.
 				if (IsModule(t))
@@ -298,7 +298,7 @@ namespace Keysharp.Runtime
 		/// </summary>
 		internal static bool IsNestedInClass(Type type, Script script) =>
 			type.DeclaringType != null
-			&& type.DeclaringType != script.ProgramType
+			&& !script.IsProgramType(type.DeclaringType)
 			&& !IsModule(type.DeclaringType);
 
 		/// <summary>

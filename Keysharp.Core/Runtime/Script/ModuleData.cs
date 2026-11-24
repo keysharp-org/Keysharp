@@ -19,7 +19,8 @@ namespace Keysharp.Runtime
 			Vars = new ModuleVars(ModuleType);
 		}
 
-		internal static ModuleData GetOrCreate(System.Type moduleType) => cache.GetOrAdd(moduleType, static t => new ModuleData(t));
+		internal static ModuleData GetOrCreate(System.Type moduleType) =>
+			cache.GetOrAdd(Script.TheScript.CanonicalModule(moduleType), static t => new ModuleData(t));
 	}
 
 	public sealed class ModuleVars

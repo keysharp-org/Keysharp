@@ -15,31 +15,8 @@ namespace Keysharp.Parsing.Syntax
 				? Keysharp.Runtime.CompatibilityVersions.MeetsRequirement("2.0.x", words.AsSpan(1)) : null;
 		}
 
-		internal static List<string> DirectiveSearchPath(bool include, string scriptDir, string moduleFile, string mainScriptPath)
-		{
-			if (moduleFile == "*") moduleFile = null;
-			var moduleDir = Path.GetDirectoryName(moduleFile);
-			if (string.IsNullOrEmpty(moduleDir)) moduleDir = scriptDir ?? Directory.GetCurrentDirectory();
-			var dirs = new List<string>();
-			void Add(string path)
-			{
-				try
-				{
-					path = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(moduleDir, path));
-					if (!path.IsNamedPipe() && Directory.Exists(path) && !dirs.Contains(path, SourcePathComparer)) dirs.Add(path);
-				}
-				catch { }
-			}
-			Add(include ? Path.Combine(moduleDir, "Lib") : moduleDir);
-			if (!string.IsNullOrEmpty(scriptDir)) Add(include ? Path.Combine(scriptDir, "Lib") : scriptDir);
-			var spec = Environment.GetEnvironmentVariable("AhkLibPath");
-			if (string.IsNullOrEmpty(spec))
-				foreach (var library in SharedLibraryDirs()) Add(library.Dir);
-			else
-				foreach (var path in ExpandPathVars(spec, scriptDir, moduleFile, mainScriptPath).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-					Add(NormalizeDirectiveSeparators(path));
-			return dirs;
-		}
+		internal static List<string> DirectiveSearchPath(bool include, string scriptDir, string moduleFile, string mainScriptPath) =>
+			Keysharp.Internals.Scripting.ModulePaths.SearchDirectories(include, scriptDir, moduleFile, mainScriptPath);
 
 		// Exact names precede suffixes within each directory. Only v2.0 includes truncate underscore names.
 		internal static string FindLibraryFile(string name, string scriptDir, IReadOnlyList<string> extensions,

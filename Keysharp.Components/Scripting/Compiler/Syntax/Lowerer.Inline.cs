@@ -136,7 +136,7 @@ namespace Keysharp.Compilation.Syntax
 				}
 				var program = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok, PartialTok)
 					.WithMembers(SyntaxFactory.List(members));
-				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName("Keysharp.CompiledMain"))
+				var scope = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(ProgramNamespace))
 					.WithUsings(SyntaxFactory.List(usings.Select(text => SyntaxFactory.ParseCompilationUnit(text).Usings[0])))
 					.AddMembers(program);
 				trees.Add(CSharpSyntaxTree.Create(SyntaxFactory.CompilationUnit().AddMembers(scope)));

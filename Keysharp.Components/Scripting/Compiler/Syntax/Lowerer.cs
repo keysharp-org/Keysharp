@@ -408,7 +408,8 @@ namespace Keysharp.Compilation.Syntax
 			PrescanManifestDirectives(prog.Body);
 			// Assembly metadata and BuildMain need the final merged #App values.
 			PrescanAppDirectives(prog.Body);
-			return BuildMultiModule(prog, name);
+			var unit = BuildMultiModule(prog, name);
+			return Import == null || unit == null ? unit : (CompilationUnitSyntax)new ImportNamespaceRewriter(ProgramNamespace).Visit(unit);
 		}
 
 		// ---- multi-module (`#Module` / cross-module `#import`) ----
@@ -420,6 +421,7 @@ namespace Keysharp.Compilation.Syntax
 			// The module whose class declares this one's: its parent, or an imported file's initial module for the file's others.
 			public ModInfo Enclosing;
 			public string ClassName;
+			public Type Extension;
 			public string CodeName => Enclosing == null ? ClassName : Enclosing.CodeName + "." + ClassName;   // the class's path from Program
 			public string DeclaredName => Enclosing == null ? Name : Name[(Name.LastIndexOf(':') + 1)..];
 			public ModuleGroup Group;
@@ -593,7 +595,8 @@ namespace Keysharp.Compilation.Syntax
 			_ = AnyNode(arrow, AddName);
 		}
 
-		private static IEnumerable<string> AhkMemberNames() => Script.TheScript.ReflectionsData.GlobalNames;
+		private IEnumerable<string> AhkMemberNames() => LoadedAhk is { } ahk
+			? RuntimeMembers(ahk).Keys.Concat(Script.TheScript.ReflectionsData.GlobalNames) : Script.TheScript.ReflectionsData.GlobalNames;
 
 		private void ClearPerModuleState()
 		{
@@ -611,7 +614,8 @@ namespace Keysharp.Compilation.Syntax
 		{
 			AppendSourceOrder(prog);
 			_mainGroup = new ModuleGroup { Path = MainScriptPath };
-			_mainGroup.Root = new ModInfo { Name = "__Main", ClassName = "__Main", Group = _mainGroup, Dir = _includeDir, MainInclusion = AppendInclusions(prog) };
+			_mainGroup.Root = new ModInfo { Name = Import == null ? "__Main" : System.IO.Path.GetFileNameWithoutExtension(MainScriptPath),
+				ClassName = Import == null ? "__Main" : FileModuleClass(MainScriptPath), Group = _mainGroup, Dir = _includeDir, MainInclusion = AppendInclusions(prog) };
 			if (MainScriptPath != null) _moduleFiles[System.IO.Path.GetFullPath(MainScriptPath)] = _mainGroup;
 			var mods = PartitionModules(prog.Body, _mainGroup);
 			LoadFileModules(mods);
@@ -698,6 +702,8 @@ namespace Keysharp.Compilation.Syntax
 					return TypeSingleton(type.FullName.Replace('+', '.'));
 				case System.Reflection.PropertyInfo prop:
 					return Access(prop.DeclaringType.FullName.Replace('+', '.') + "." + prop.Name);
+				case System.Reflection.FieldInfo field:
+					return Access(field.DeclaringType.FullName.Replace('+', '.') + "." + field.Name);
 				default:
 					return null;
 			}
@@ -734,18 +740,20 @@ namespace Keysharp.Compilation.Syntax
 		// a public setter of type object.
 		private static string ConstantOf(System.Reflection.MemberInfo member) => member switch
 		{
+			System.Reflection.FieldInfo field => field.IsInitOnly || field.IsLiteral ? "built-in variable" : null,
 			System.Reflection.PropertyInfo prop => MethodPropertyHolder.HasScriptSetter(prop) && prop.PropertyType == typeof(object) ? null : "built-in variable",
 			Type type => Script.IsModule(type) ? "Module" : "Class",
 			_ => "Func"
 		};
 
 		// The member a built-in module binds `member` to.
-		private static System.Reflection.MemberInfo BuiltinMember(Type module, string member) =>
+		private System.Reflection.MemberInfo BuiltinMember(Type module, string member) =>
 			module == typeof(Keysharp.Runtime.Ahk) ? AhkMember(member) : FindModuleMember(module, member);
 
 		// The member the catch-all AHK module binds `member` to: a built-in variable, function or class.
-		private static System.Reflection.MemberInfo AhkMember(string member)
+		private System.Reflection.MemberInfo AhkMember(string member)
 		{
+			if (LoadedAhk is { } ahk && RuntimeMembers(ahk).TryGetValue(member, out var loaded)) return loaded;
 			var rd = Script.TheScript.ReflectionsData;
 
 			if (rd.flatPublicStaticProperties.TryGetValue(member, out var prop))
@@ -761,7 +769,8 @@ namespace Keysharp.Compilation.Syntax
 		// comes before a nested type and a property of the same name.
 		private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Dictionary<string, System.Reflection.MemberInfo>> ModuleMembers = new();
 
-		private static Dictionary<string, System.Reflection.MemberInfo> MembersOf(Type modType) => ModuleMembers.GetOrAdd(modType, static type =>
+		private Dictionary<string, System.Reflection.MemberInfo> MembersOf(Type modType) => Import != null && modType.Assembly != typeof(Ahk).Assembly
+			? RuntimeMembers(modType) : ModuleMembers.GetOrAdd(modType, static type =>
 		{
 			const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
 			var table = new Dictionary<string, System.Reflection.MemberInfo>(StringComparer.OrdinalIgnoreCase);
@@ -777,7 +786,7 @@ namespace Keysharp.Compilation.Syntax
 		});
 
 		// The member a built-in module type declares under `name`: a method, else a nested type, else a property.
-		private static System.Reflection.MemberInfo FindModuleMember(Type modType, string name) => MembersOf(modType).GetValueOrDefault(name);
+		private System.Reflection.MemberInfo FindModuleMember(Type modType, string name) => MembersOf(modType).GetValueOrDefault(name);
 
 		// A built-in member is named by its [UserDeclaredName], else its CLR name, as every run-time table names it.
 		private static bool NamedAs(System.Reflection.MemberInfo member, string name) =>
@@ -1041,8 +1050,8 @@ namespace Keysharp.Compilation.Syntax
 
 		// Whether a `{ * }` import of a built-in module supplies `name`: the AHK module supplies the global built-ins, and
 		// another a name it declares where no global built-in of that name takes precedence (see Bind and EnsureGlobalField).
-		private static bool BuiltinWildcardSupplies(Type module, string name) => module == typeof(Keysharp.Runtime.Ahk)
-			? AhkMember(name) != null : !name.StartsWith('_') && AhkMember(name) == null && FindModuleMember(module, name) != null;
+		private bool BuiltinWildcardSupplies(Type module, string name) => module == typeof(Keysharp.Runtime.Ahk)
+			? AhkMember(name) != null : !name.StartsWith('_') && (module.Assembly != typeof(Ahk).Assembly || AhkMember(name) == null) && FindModuleMember(module, name) != null;
 
 		// ---- scoped (function/class) import frames ----
 
@@ -1340,7 +1349,7 @@ namespace Keysharp.Compilation.Syntax
 
 		// The AHK-visible names of a built-in module type's public static methods, nested types and
 		// properties — the members a `#import "Mod" { * }` can bind.
-		private static IEnumerable<string> BuiltinMemberNames(System.Type modType) => MembersOf(modType).Keys;
+		private IEnumerable<string> BuiltinMemberNames(System.Type modType) => MembersOf(modType).Keys;
 
 		private bool IsScopeVariable(string lower) => _scope != null && _scope.Find(lower).Storage != VarStorage.None;
 
@@ -2651,7 +2660,7 @@ namespace Keysharp.Compilation.Syntax
 
 				foreach (var c in cands)
 				{
-					if (!c.IsNamedPipe() && System.IO.File.Exists(c))
+					if (Import?.LoadedFiles.ContainsKey(c) == true || !c.IsNamedPipe() && System.IO.File.Exists(c))
 						return c;
 
 					if (tried != null && !tried.Contains(c, SourcePathComparer))
@@ -3161,7 +3170,7 @@ namespace Keysharp.Compilation.Syntax
 				}
 
 				var sb = new System.Text.StringBuilder(emissions.Sum(e => e.Body.Length + 200) + usings.Sum(d => d.Length));
-				_ = sb.AppendLine("namespace Keysharp.CompiledMain");
+				_ = sb.AppendLine("namespace " + ProgramNamespace);
 				_ = sb.AppendLine("{");
 
 				foreach (var directive in usings)
@@ -3199,6 +3208,11 @@ namespace Keysharp.Compilation.Syntax
 		// carries it without the author listing it.
 		private void TrackRuntimeComponent(System.Reflection.MethodInfo method)
 		{
+			if (method?.DeclaringType == typeof(Keysharp.Runtime.Module) && method.Name == nameof(Keysharp.Runtime.Module.Import))
+			{
+				_ = _requiredComponents.Add(ScriptingComponentIds.Compiler);
+				return;
+			}
 			if (method?.DeclaringType != typeof(Keysharp.Builtins.Ks))
 				return;
 
@@ -4461,6 +4475,7 @@ namespace Keysharp.Compilation.Syntax
 			// names conservatively carry NuGet and let an unanticipated provider report its normal runtime error.
 			if (c.Callee is MemberExpr member && IsLoadPackageMember(member))
 				_ = _requiredProviders.Add(LoadPackageProvider(c));
+			if (c.Callee is MemberExpr calledMember && !IsLoadPackageMember(calledMember)) TrackLoadPackageMember(calledMember);
 
 			if (c.Args.Count != 0) CheckNamedArgs(c);
 
@@ -4694,6 +4709,9 @@ namespace Keysharp.Compilation.Syntax
 		{
 			if (IsLoadPackageMember(member))
 				_ = _requiredProviders.Add("nuget");
+			else if (StringComparer.OrdinalIgnoreCase.Equals(member.Name, nameof(Keysharp.Runtime.Module.Import))
+				&& NativeCallTarget(member.Target)?.Builtin is Type type && type == typeof(Keysharp.Runtime.Module))
+				_ = _requiredComponents.Add(ScriptingComponentIds.Compiler);
 		}
 
 		private string LoadPackageProvider(CallExpr call)
@@ -6965,6 +6983,8 @@ namespace Keysharp.Compilation.Syntax
 			// The inline tree adds to a module class, and to its enclosing ones, as it does to Program.
 			if (_inlineBlocks != null) decl = decl.AddModifiers(PartialTok);
 			if (className != module.DeclaredName) decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.UserDeclaredName", Str(module.DeclaredName)));
+			if (module == module.Group.Root) decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.ModuleFile", Str(LookupPath(module.Group.Path ?? "*"))));
+			if (module.Extension != null) decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.ModuleExtension", SyntaxFactory.TypeOfExpression(Ty(module.Extension.FullName.Replace('+', '.')))));
 			return AddBindingMetadata(decl, _boundModule);
 		}
 
@@ -6982,7 +7002,10 @@ namespace Keysharp.Compilation.Syntax
 								new[] { Arg(SyntaxFactory.TypeOfExpression(Id("Program"))) })))))))
 				.AddModifiers(PrivateTok, StaticTok);
 
-			var programMembers = new List<MemberDeclarationSyntax> { BuildMain(name), mainScriptField };
+			if (Import != null) mainScriptField = mainScriptField.WithDeclaration(mainScriptField.Declaration.WithVariables(
+				SyntaxFactory.SingletonSeparatedList(mainScriptField.Declaration.Variables[0].WithInitializer(
+					SyntaxFactory.EqualsValueClause(Access("Keysharp.Runtime.Script.TheScript"))))));
+			var programMembers = Import == null ? new List<MemberDeclarationSyntax> { BuildMain(name), mainScriptField } : [mainScriptField];
 			if (_hasOperatorDeclarations)
 				programMembers.Add(SyntaxFactory.FieldDeclaration(
 					SyntaxFactory.VariableDeclaration(Ty("Keysharp.Runtime.OperatorManifest")).AddVariables(
@@ -6996,7 +7019,7 @@ namespace Keysharp.Compilation.Syntax
 			var programClass = SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok).WithMembers(SyntaxFactory.List(programMembers))
 				.AddAttributeLists(SourceFilesAttribute());
 			if (_inlineBlocks != null) programClass = programClass.AddModifiers(PartialTok);
-			var ns = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.QualifiedName(Id("Keysharp"), Id("CompiledMain"))).AddMembers(programClass);
+			var ns = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(ProgramNamespace)).AddMembers(programClass);
 			// No using directives: generated code qualifies framework names in full from global:: (see Access).
 			var unit = SyntaxFactory.CompilationUnit().AddMembers(ns);
 			// #App metadata keys -> `[assembly: System.Reflection.Assembly*Attribute("value")]` on the compiled unit
@@ -7101,8 +7124,10 @@ namespace Keysharp.Compilation.Syntax
 			{
 				// The batched check runs before module auto-exec reaches its directives.
 				if (_capabilityErrorStdOut) stmts.Add(ExprStmt(Assign(Access("MainScript.ErrorStdOut"), BoolLit(true))));
-				stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.Script.RequireCapabilities"),
-					_capabilityRequirements.Select(Str).ToArray())));
+				var check = Inv(Access("Keysharp.Runtime.Script." + (Import == null ? "RequireCapabilities" : "CheckCapabilities")),
+					_capabilityRequirements.Select(Str).ToArray());
+				stmts.Add(Import == null ? ExprStmt(check) : SyntaxFactory.IfStatement(
+					SyntaxFactory.PrefixUnaryExpression(SyntaxKind.LogicalNotExpression, check), SyntaxFactory.ReturnStatement(Str(""))));
 			}
 			// Resolve operators before any hook registration, class initialization or module auto-execution can use them.
 			if (_hasOperatorDeclarations && _startupModules.Count == 0)
@@ -7116,9 +7141,11 @@ namespace Keysharp.Compilation.Syntax
 			// and __Main's run in the auto-execute thread, where a setting is a script default. Any other is a thread of its own.
 			foreach (var mod in execOrder)
 			{
-				var run = mod == _mainGroup.Root.CodeName || mod == _ahkModule?.CodeName ? "RunModule" : "RunModuleThread";
-				stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack." + run),
-					SyntaxFactory.TypeOfExpression(Ty("Program." + mod)), Access("Program." + mod + "." + NameMangler.AutoExecMethod))));
+				var run = Import == null && (mod == _mainGroup.Root.CodeName || mod == _ahkModule?.CodeName) ? "RunModule" : "RunModuleThread";
+				var arguments = new List<ExpressionSyntax> { SyntaxFactory.TypeOfExpression(Ty("Program." + mod)),
+					Access("Program." + mod + "." + NameMangler.AutoExecMethod) };
+				if (Import != null) arguments.Add(BoolLit(false));
+				stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack." + run), CollectionsMarshal.AsSpan(arguments))));
 			}
 			stmts.Add(SyntaxFactory.ReturnStatement(Str("")));
 			return ObjMethod(NameMangler.AutoExecMethod, EmptyParams(), SyntaxFactory.Block(stmts));
@@ -7143,7 +7170,7 @@ namespace Keysharp.Compilation.Syntax
 		// Framework paths and those through the program class or its script field start at global::, which binds them
 		// without walking every enclosing scope and keeps a script local or member of the same name from hiding their root.
 		private static ExpressionSyntax Access(string dotted) =>
-			IsRuntimePath(dotted) ? QualifiedSyntaxCache<ExpressionSyntax>.Get(dotted, BuildAccess) : BuildAccess(dotted);
+			ProgramPath(IsRuntimePath(dotted) ? QualifiedSyntaxCache<ExpressionSyntax>.Get(dotted, BuildAccess) : BuildAccess(dotted), dotted);
 
 		private static ExpressionSyntax BuildAccess(string dotted)
 		{
@@ -7158,7 +7185,7 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private static NameSyntax QName(string dotted) =>
-			IsRuntimePath(dotted) ? QualifiedSyntaxCache<NameSyntax>.Get(dotted, BuildName) : BuildName(dotted);
+			ProgramPath(IsRuntimePath(dotted) ? QualifiedSyntaxCache<NameSyntax>.Get(dotted, BuildName) : BuildName(dotted), dotted);
 
 		private static NameSyntax BuildName(string dotted)
 		{

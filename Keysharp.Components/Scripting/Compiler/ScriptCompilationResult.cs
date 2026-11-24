@@ -8,6 +8,7 @@ namespace Keysharp.Compilation
 	public sealed class ScriptCompilationResult
 	{
 		private string inlineCode;
+		internal Keysharp.Components.Scripting.ScriptImportRequest Import { get; set; }
 
 		/// <summary>The lowered tree, or null on failure.</summary>
 		public CompilationUnitSyntax Unit { get; internal set; }

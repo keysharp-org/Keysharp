@@ -58,6 +58,7 @@ namespace Keysharp.Compilation.Syntax
 				_sourceFiles.Add(file, _sourceTexts.GetValueOrDefault(file));
 			}
 
+			index += Import?.SourceFileOffset ?? 0;
 			if ((uint)node.Line >= 1u << LineBits || (uint)index >= 1u << (32 - LineBits))
 			{
 				if (!_locationOverflowReported)
@@ -138,8 +139,15 @@ namespace Keysharp.Compilation.Syntax
 				while (!taken.Add(names[i]));
 			}
 
-			return Attr("Keysharp.Runtime.SourceFiles", names.Select(Str).ToArray());
+			var attribute = Attr("Keysharp.Runtime.SourceFiles", names.Select(Str).ToArray());
+			var paths = SyntaxFactory.ImplicitArrayCreationExpression(SyntaxFactory.InitializerExpression(
+				SyntaxKind.ArrayInitializerExpression, SyntaxFactory.SeparatedList(_sourceFiles.Keys.Select(file => Str(LookupPath(file))))));
+			return attribute.WithAttributes(SyntaxFactory.SingletonSeparatedList(attribute.Attributes[0].AddArgumentListArguments(
+				SyntaxFactory.AttributeArgument(paths).WithNameEquals(SyntaxFactory.NameEquals(Id("Paths"))))));
 		}
+
+		private string LookupPath(string file) => _output == ScriptCompilationOutput.InMemory || file == "*" ? file
+			: System.IO.Path.GetRelativePath(_includeDir ?? System.IO.Path.GetDirectoryName(_scriptPath), file).Replace('\\', '/');
 
 		// A script run from source names its files by full path. Compiled output names library files by their library
 		// folder, other files inside the script's folder relative to it, and remaining files by name alone.

@@ -9,6 +9,13 @@ namespace Keysharp.Runtime
 	/// </summary>
 	public class Module : Any, IMetaObject
 	{
+		[Static]
+		public static object Import(object @this, object ModuleName)
+		{
+			if (!ModuleName.CoerceString(out var name)) return DefaultObject;
+			return TheScript.Imports.Import(name);
+		}
+
 		private protected virtual bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetMember(GetType(), name, out m);
 
 		/// <summary>Returns the module variable's reference, or unset when the module has no such member.</summary>

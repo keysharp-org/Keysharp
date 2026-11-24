@@ -213,6 +213,8 @@ public sealed class ScriptSyntaxValidationResult
 
 public sealed class ScriptCompileRequest
 {
+	[System.Text.Json.Serialization.JsonIgnore]
+	public ScriptImportRequest Import { get; init; }
 	public string SourceText { get; init; }
 	public string ScriptPath { get; init; }
 	public string CompilationName { get; init; }
@@ -230,6 +232,15 @@ public sealed class ScriptCompileRequest
 	public string OutputDirectory { get; init; }
 	public bool EmitGeneratedCode { get; init; }
 	public bool AllowPackageRestore { get; init; } = true;
+}
+
+public sealed class ScriptImportRequest
+{
+	public Type MainModule { get; init; }
+	public IReadOnlyDictionary<string, Type> LoadedFiles { get; init; }
+	public IReadOnlyList<(System.Reflection.Assembly Assembly, byte[] Image)> Assemblies { get; init; }
+	public int SourceFileOffset { get; init; }
+	public string Namespace { get; init; }
 }
 
 public interface IScriptCompilationResult
