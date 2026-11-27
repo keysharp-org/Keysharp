@@ -1,5 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #Include <assert>
 
@@ -12,6 +13,10 @@ AssertEq(match[0], "abc123", A_LineNumber)
 AssertEq(match.0, "abc123", A_LineNumber)
 
 AssertEq(match.Pos(), 1, A_LineNumber)
+
+AssertEq(match.Len(), 6, A_LineNumber)
+AssertEq(Type(match.Mark), "String", A_LineNumber)
+AssertEq(match.Mark, "", A_LineNumber)
 
 CheckMatches(match, "0", "abc123")
 
@@ -109,6 +114,7 @@ AssertEq(match["testname"], "XYZ", A_LineNumber)
 AssertEq(match.Pos("testname"), 4, A_LineNumber)
 
 AssertEq(match.Name("testname"), "testname", A_LineNumber)
+AssertEq(match.Name[1], "testname", A_LineNumber)
 
 ; A subpattern name matches case-insensitively, as a property name does, and Name reports the pattern's spelling.
 AssertEq(match.TESTNAME, "XYZ", A_LineNumber)

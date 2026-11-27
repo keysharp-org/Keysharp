@@ -159,6 +159,23 @@ namespace Keysharp.Internals.ExtensionMethods
 			return ok;
 		}
 
+		internal static bool CoerceIntInRange(this object obj, out int value, int min, int max)
+		{
+			value = 0;
+
+			if (!obj.CoerceLong(out var number))
+				return false;
+
+			if (number < min || number > max)
+			{
+				_ = Errors.ValueErrorOccurred($"Expected an integer between {min} and {max}.", obj);
+				return false;
+			}
+
+			value = (int)number;
+			return true;
+		}
+
 		/// <summary>Converts a built-in's number parameter: see the family comment above.</summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		internal static bool CoerceDouble(this object obj, out double value, double def = 0.0) =>

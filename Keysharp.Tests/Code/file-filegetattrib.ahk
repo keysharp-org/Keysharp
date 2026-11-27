@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
@@ -31,6 +32,18 @@ val := FileGetAttrib(path . "/file3txt")
 	AssertEq("A", val, A_LineNumber)
 #else
 	AssertEq("N", val, A_LineNumber)
+#endif
+
+Loop Files, path . "/file3txt"
+{
+	AssertEq(FileGetAttrib(), val, A_LineNumber)
+	Throws(() => FileGetAttrib(""), A_LineNumber, ValueError)
+}
+
+Throws(() => FileGetAttrib(), A_LineNumber, ValueError)
+Throws(() => FileGetAttrib(path . "/missing-file"), A_LineNumber, OSError)
+#if WINDOWS
+	AssertEq(A_LastError, 2, A_LineNumber)
 #endif
 
 FileAppend "pass", "*"

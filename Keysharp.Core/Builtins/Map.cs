@@ -124,10 +124,20 @@ namespace Keysharp.Builtins
 			get => map.Capacity;
 			set
 			{
-				if (!value.CoerceInt(out var capacity))
+				if (value < 0 || value > System.Array.MaxLength)
+				{
+					_ = Errors.MemoryErrorOccurred();
 					return;
+				}
 
-				map.EnsureCapacity(capacity);
+				try
+				{
+					map.EnsureCapacity((int)value);
+				}
+				catch (OutOfMemoryException)
+				{
+					_ = Errors.MemoryErrorOccurred();
+				}
 			}
 		}
 

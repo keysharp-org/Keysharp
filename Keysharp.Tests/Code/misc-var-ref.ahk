@@ -23,6 +23,11 @@ s := "hello"
 AssertEq(StrGet(StrPtr(&s)), "hello", A_LineNumber)   ; not the ref's own text form
 
 t := "abc"
+capacityError := false
+try VarSetStrCapacity(&t, 0x80000000)
+catch MemoryError
+	capacityError := true
+Assert(capacityError && t = "abc", A_LineNumber)
 AssertEq(VarSetStrCapacity(&t, 100), 100, A_LineNumber)
 
 f := ""

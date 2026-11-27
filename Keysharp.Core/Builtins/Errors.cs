@@ -259,6 +259,10 @@ namespace Keysharp.Builtins
 		internal static T ErrorOccurred<T>(Error err, T ret)
 			=> ErrorOccurred(err) ? throw err : ret;
 
+		[StackTraceHidden]
+		internal static object MemoryErrorOccurred(object ret = null)
+			=> ErrorOccurred(new MemoryError("Out of memory."), ret ?? DefaultObject);
+
 		/// <summary>
 		/// Internal helper to handle errors. Throws a <see cref="Error"/> or returns <see cref="DefaultObject"/>.
 		/// </summary>

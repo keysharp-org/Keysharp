@@ -338,13 +338,27 @@ namespace Keysharp.Builtins
 			}
 			else
 			{
-				var input = p == "" ? "" : Path.GetFullPath(p);
+				// Split the supplied text to preserve relative segments and repeated separators.
+				var input = p.AsSpan();
+				var volume = input.Length >= 2 && char.IsAsciiLetter(input[0]) && input[1] == ':' ? input[..2] : default;
+#if WINDOWS
+				const string separators = "\\/";
+#else
+				var separators = volume.IsEmpty ? "/" : "\\/";
 
-				fileName?.Set(Path.GetFileName(input));
-				extension?.Set(Path.GetExtension(input).Trim('.'));
-				nameNoExt?.Set(Path.GetFileNameWithoutExtension(input));
-				dir?.Set(Path.GetDirectoryName(input)?.TrimEnd('\\') ?? "");
-				drive?.Set(Path.GetPathRoot(input)?.TrimEnd('\\') ?? "");
+				if (input.StartsWith("/"))
+					volume = input[..1];
+#endif
+				var separator = input.LastIndexOfAny(separators);
+				var file = input[Math.Max(volume.Length, separator + 1)..];
+				var directory = input[..Math.Max(volume.Length, separator)];
+				var dot = file.LastIndexOf('.');
+
+				fileName?.Set(file.ToString());
+				extension?.Set(dot >= 0 ? file[(dot + 1)..].ToString() : "");
+				nameNoExt?.Set((dot >= 0 ? file[..dot] : file).ToString());
+				dir?.Set(directory.ToString().Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar));
+				drive?.Set(volume.ToString());
 			}
 
 			return (object)result ?? DefaultObject;

@@ -68,10 +68,12 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object BackColor
 		{
-			get => (form.BackColor.ToArgb() & 0x00FFFFFF).ToString("X6");
+			get { ThrowIfDestroyed(); return (form.BackColor.ToArgb() & 0x00FFFFFF).ToString("X6"); }
 
 			set
 			{
+				ThrowIfDestroyed();
+
 				Color c;
 
 				if (value is string s)
@@ -145,7 +147,7 @@ namespace Keysharp.Builtins
 		}
 
 		[RequiresUIThread]
-		public object FocusedCtrl => form.ActiveControl ?? (object)DefaultObject;
+		public object FocusedCtrl { get { ThrowIfDestroyed(); return form.ActiveControl ?? (object)DefaultObject; } }
 
 		public long Hwnd
 		{
@@ -180,6 +182,13 @@ namespace Keysharp.Builtins
 		{
 			if (form is MainWindow window)
 				window.EnsureDebugUi();
+		}
+
+		// Raises the error AutoHotkey raises from the members of a Gui without a window.
+		private void ThrowIfDestroyed()
+		{
+			if (form is not { IsDestroyed: false })
+				_ = Errors.ErrorOccurred("Gui has no window.");
 		}
 
 		//The margins are kept in pixels, in form.Margin, and scaled by the Gui's DPI on the way in and out, as in AHK.
@@ -218,10 +227,12 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object MenuBar
 		{
-			get => menuBar ?? (object)DefaultObject;
+			get { ThrowIfDestroyed(); return menuBar ?? (object)DefaultObject; }
 
 			set
 			{
+				ThrowIfDestroyed();
+
 				var bar = value as MenuBar;
 
 				//A blank value or unset removes the menu bar.
@@ -278,9 +289,11 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Title
 		{
-			get => form.Text;
+			get { ThrowIfDestroyed(); return form.Text; }
 			set
 			{
+				ThrowIfDestroyed();
+
 				if (value.CoerceString(out var text))
 					form.Text = text;
 			}
@@ -289,8 +302,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Visible
 		{
-			get => form.Visible;
-			set => form.Visible = value.Ab();
+			get { ThrowIfDestroyed(); return form.Visible; }
+			set { ThrowIfDestroyed(); form.Visible = value.Ab(); }
 		}
 
 		internal Forms.Control LastContainer
@@ -396,6 +409,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public KeysharpFunc __Enum(object NumberOfVars = null)
 		{
+			ThrowIfDestroyed();
+
 			if (!NumberOfVars.CoerceInt(out var c))
 				return null;
 
@@ -532,6 +547,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Add(object controlType, object options = null, object text = null)
 		{
+			ThrowIfDestroyed();
+
 			if (!controlType.CoerceString(out var typeo) || !options.CoerceString(out var optionsStr))
 				return DefaultObject;
 
@@ -2531,8 +2548,8 @@ namespace Keysharp.Builtins
 		// Whether an event's source is a GUI or control whose window has been destroyed.
 		internal static bool IsDestroyedEventSource(object source) => source switch
 		{
-			Gui g => g.form is not { IsDisposed: false },
-			Gui.Control c => c.ParentForm is not { IsDisposed: false },
+			Gui g => g.form is not { IsDestroyed: false },
+			Gui.Control c => c.ParentForm is not { IsDestroyed: false },
 			_ => false
 		};
 
@@ -2553,8 +2570,10 @@ namespace Keysharp.Builtins
 		}
 
 		[RequiresUIThread]
-		public object Flash(object blink)
+		public object Flash(object blink = null)
 		{
+			ThrowIfDestroyed();
+
 #if WINDOWS
 			_ = WindowsAPI.FlashWindow(form.Handle, blink.Ab(true));
 #elif LINUX
@@ -2588,6 +2607,8 @@ namespace Keysharp.Builtins
 								   [Optional()][DefaultParameterValue(null)] object width,
 								   [Optional()][DefaultParameterValue(null)] object height)
 		{
+			ThrowIfDestroyed();
+
 			Gui.Control.GetClientPos(form, DpiScale, x, y, width, height);
 			return DefaultObject;
 		}
@@ -2597,6 +2618,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object GetPos([Optional()][DefaultParameterValue(null)] object x, [Optional()][DefaultParameterValue(null)] object y, [Optional()][DefaultParameterValue(null)] object width, [Optional()][DefaultParameterValue(null)] object height)
 		{
+			ThrowIfDestroyed();
+
 			Gui.Control.GetPos(form, DpiScale, x, y, width, height);
 			return DefaultObject;
 		}
@@ -2604,6 +2627,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Hide()
 		{
+			ThrowIfDestroyed();
+
 			form.Hide();
 			return DefaultObject;
 		}
@@ -2611,17 +2636,21 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Maximize()
 		{
-			var result = form.WindowState = FormWindowState.Maximized;
+			ThrowIfDestroyed();
+
+			form.WindowState = FormWindowState.Maximized;
 			ReassertWindowStateOnWayland(FormWindowState.Maximized);
-			return result;
+			return DefaultObject;
 		}
 
 		[RequiresUIThread]
 		public object Minimize()
 		{
-			var result = form.WindowState = FormWindowState.Minimized;
+			ThrowIfDestroyed();
+
+			form.WindowState = FormWindowState.Minimized;
 			ReassertWindowStateOnWayland(FormWindowState.Minimized);
-			return result;
+			return DefaultObject;
 		}
 
 		// On Wayland, Eto's WindowState setter (a GTK xdg-toplevel request) is the primary path, but some
@@ -2643,6 +2672,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Move(object x = null, object y = null, object width = null, object height = null)
 		{
+			ThrowIfDestroyed();
+
 			int xVal = int.MinValue, yVal = int.MinValue, widthVal = int.MinValue, heightVal = int.MinValue;
 
 			if ((x is not null && !x.CoerceInt(out xVal)) || (y is not null && !y.CoerceInt(out yVal))
@@ -2688,7 +2719,11 @@ namespace Keysharp.Builtins
 		}
 
 		[RequiresUIThread]
-		public object OnEvent(object eventName, object callback, object addRemove = null) => form.OnEvent(eventName, callback, addRemove);
+		public object OnEvent(object eventName, object callback, object addRemove = null)
+		{
+			ThrowIfDestroyed();
+			return form.OnEvent(eventName, callback, addRemove);
+		}
 
 		/// <summary>
 		/// Registers a function to be called when the GUI window receives the specified window message.
@@ -2707,6 +2742,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object OnMessage(object msgNumber, object callback, object addRemove = null)
 		{
+			ThrowIfDestroyed();
+
 			// Called with (Gui, wParam, lParam, Msg).
 			if (KeysharpForm.CheckedHandler(callback, form, addRemove, 4, out var addremove) is not { } del)
 				return DefaultObject;
@@ -2763,6 +2800,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Opt(object options)
 		{
+			ThrowIfDestroyed();
+
 			if (!options.CoerceString(out var optionsVal))
 				return DefaultObject;
 
@@ -3162,6 +3201,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Restore()
 		{
+			ThrowIfDestroyed();
+
 			ResumeAddLayout();//This can put a hidden window back on screen without going through Show().
 
 			if (!form.Visible)
@@ -3181,12 +3222,16 @@ namespace Keysharp.Builtins
 		{
 			get
 			{
+				ThrowIfDestroyed();
+
 				EnsureMainWindowControls();
 				return Ks.Font.FromControl(form);
 			}
 
 			set
 			{
+				ThrowIfDestroyed();
+
 				EnsureMainWindowControls();
 				if (value is Ks.Font f)
 					form.SetFont(f.fontOptions);
@@ -3198,6 +3243,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object SetFont(object options = null, object fontName = null)
 		{
+			ThrowIfDestroyed();
+
 			EnsureMainWindowControls();
 			if (Conversions.ParseFontOptions(options is Ks.Font f ? f.fontOptions : options, fontName) is { } fontOptions)
 				form.SetFont(fontOptions);
@@ -3214,7 +3261,8 @@ namespace Keysharp.Builtins
 		{
 			get
 			{
-				if (form.IsDisposed) return Errors.ErrorOccurred("GUI window is no longer available.");
+				ThrowIfDestroyed();
+
 				EnsureMainWindowControls();
 #if WINDOWS
 				return (long)HFontCache.Get(form);
@@ -3237,6 +3285,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			get
 			{
+				ThrowIfDestroyed();
+
 				//A snapshot of the frame the window shows at its preferred size, not the icon itself: an Image holds
 				//one bitmap, and handing out the live icon's handle would let a script destroy what the window wears.
 				if (form?.Icon is not Icon ico)
@@ -3276,6 +3326,8 @@ namespace Keysharp.Builtins
 		/// <returns>Ignored.</returns>
 		public object SetIcon(object fileName, object iconNumber = null, object options = null)
 		{
+			ThrowIfDestroyed();
+
 			if (!options.CoerceString(out var opts))
 				return DefaultObject;
 
@@ -3335,6 +3387,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object Show(object options = null)
 		{
+			ThrowIfDestroyed();
+
 			EnsureMainWindowControls();
 			ResumeAddLayout();
 			EnsureDefaultMargins();
@@ -3610,7 +3664,7 @@ namespace Keysharp.Builtins
 			if (!hide && !min && !max && !form.Visible && form.TopMost)
 				Keysharp.Internals.Window.Linux.Wayland.WaylandOwnToplevels.HoldFixedSizeUntilMapped(form, () =>
 				{
-					if (resizable && !form.IsDisposed)
+					if (resizable && form is { IsDestroyed: false })
 						form.Resizable = true;
 				});
 
@@ -3742,6 +3796,8 @@ namespace Keysharp.Builtins
         [RequiresUIThread]
         public KeysharpObject Submit(object hide = null)
 		{
+			ThrowIfDestroyed();
+
 			EnsureMainWindowControls();
 			var hideVal = ForceBool(hide ?? true);
 			var radioGroups = new HashSet<Forms.Control>();
@@ -3792,6 +3848,8 @@ namespace Keysharp.Builtins
 		[RequiresUIThread]
 		public object UseGroup(object groupBox = null)
 		{
+			ThrowIfDestroyed();
+
 			if (groupBox is Gui.Control gctrl && gctrl.Ctrl is KeysharpGroupBox gb)
 				LastContainer = gb;
 			else
@@ -4389,6 +4447,8 @@ namespace Keysharp.Builtins
 		{
 			get
 			{
+				ThrowIfDestroyed();
+
 				EnsureMainWindowControls();
 				var handle = controlName.ParseLong();
 
@@ -4428,7 +4488,7 @@ namespace Keysharp.Builtins
 				}
 
 				return Script.RequiresVersion(2, 1) ? null
-					: Errors.ErrorOccurred($"No controls matched the handle, name, text, ClassNN or NetClassNN {controlName}.");
+					: Errors.UnsetItemErrorOccurred(controlName);
 			}
 		}
 

@@ -83,8 +83,8 @@
 			/// wins.</summary>
 			public virtual object Stop()
 			{
-				// A concurrent Restart may have replaced the run this read, so stop whatever runs once the swap settles.
-				while (Volatile.Read(ref sub) is { IsRunning: true } s)
+				// Restart can replace this run and end it before End, so recheck the current run even if End fails.
+				while (Volatile.Read(ref sub) is { } s)
 				{
 					if (s.End(EventSubscriptionBase.EndReasonStopped))
 						s.Unregister();

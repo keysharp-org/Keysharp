@@ -346,11 +346,20 @@ namespace Keysharp.Builtins
 		{
 			if (obj is KeysharpObject kso)
 			{
-				if (!maxProps.CoerceInt(out var capacity))
+				if (!maxProps.CoerceLong(out var capacity))
 					return DefaultObject;
 
-				capacity = kso.EnsureOwnProps().EnsureCapacity(capacity);
-				return (long)capacity;
+				if (capacity < 0 || capacity > System.Array.MaxLength)
+					return Errors.MemoryErrorOccurred();
+
+				try
+				{
+					return (long)kso.EnsureOwnProps().EnsureCapacity((int)capacity);
+				}
+				catch (OutOfMemoryException)
+				{
+					return Errors.MemoryErrorOccurred();
+				}
 			}
 
 			return Errors.TypeErrorOccurred(obj, typeof(KeysharpObject));

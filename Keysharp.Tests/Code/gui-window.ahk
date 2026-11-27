@@ -1,5 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #Include <assert>
 
@@ -914,6 +915,76 @@ AssertEq(submitted.Notes, "multi", A_LineNumber)
 AssertEq(submitted.Key, submitKey.Value, A_LineNumber)
 AssertEq(submitted.Nested, "inside", A_LineNumber)
 submitGui.Destroy()
+
+valueGui := Gui()
+checkValue := valueGui.AddCheckBox("Check3 Checked-1", "Three states")
+checkValue.Value := 1
+AssertEq(checkValue.Value, 1, A_LineNumber)
+Throws(() => checkValue.Value := 2, A_LineNumber, ValueError)
+Throws(() => valueGui.AddRadio().Value := -1, A_LineNumber, ValueError)
+sliderValue :=valueGui.AddSlider("Range1-10", 5)
+sliderValue.Value := 100
+AssertEq(sliderValue.Value, 10, A_LineNumber)
+sliderValue.Value := -100
+AssertEq(sliderValue.Value, 1, A_LineNumber)
+; As in AutoHotkey, the value is a 32-bit integer before the control limits it.
+sliderValue.Value := 0x100000007
+AssertEq(sliderValue.Value, 7, A_LineNumber)
+upDownValue := valueGui.AddUpDown("Range1-10", 5)
+upDownValue.Value := 1e100
+AssertEq(upDownValue.Value, 10, A_LineNumber)
+Throws(() => upDownValue.Value := "invalid", A_LineNumber, TypeError)
+tabValue := valueGui.AddTab3(, ["First", "Second"])
+tabValue.Value := 2
+Throws(() => tabValue.Value := 3, A_LineNumber, ValueError)
+Throws(() => tabValue.Value := -1, A_LineNumber, ValueError)
+Throws(() => tabValue.Value := 1.5, A_LineNumber, TypeError)
+AssertEq(tabValue.Value, 2, A_LineNumber)
+#if WINDOWS
+tabValue.Value := 0
+AssertEq(tabValue.Value, 0, A_LineNumber)
+#endif
+tabValue.UseTab()
+dateValue := valueGui.AddDateTime("Range20260101-20261231")
+dateValue.Value := "20260704"
+dateValue.Value := "20270101"
+Throws(() => dateValue.Value := "invalid", A_LineNumber, ValueError)
+dateValue.Value := ""
+AssertEq(SubStr(dateValue.Value, 1, 8), "20260704", A_LineNumber)
+monthValue := valueGui.AddMonthCal("Range20260101-20261231")
+monthValue.Value := "20260704"
+monthValue.Value := "20270101"
+Throws(() => monthValue.Value := "20261301", A_LineNumber, ValueError)
+Throws(() => monthValue.Value := "", A_LineNumber, ValueError)
+AssertEq(monthValue.Value, "20260704", A_LineNumber)
+monthValue.Value := "-20260804"
+AssertEq(monthValue.Value, "20260804", A_LineNumber)
+#if WINDOWS
+optionalDate := valueGui.AddDateTime("ChooseNone Range20260101-20261231")
+optionalDate.Value := "20260704"
+optionalDate.Value := ""
+AssertEq(optionalDate.Value, "", A_LineNumber)
+#endif
+Throws(() => valueGui["MissingControl"], A_LineNumber, UnsetItemError)
+valueGui.Destroy()
+Throws(() => valueGui.AddText(), A_LineNumber, Error)
+Throws(() => valueGui.FontHandle, A_LineNumber, Error)
+Throws(() => checkValue.Text := "Changed", A_LineNumber, Error)
+Throws(() => checkValue.BackColor := "Red", A_LineNumber, Error)
+
+deadGui := Gui()
+deadCheck := deadGui.AddCheckBox("vDeadCheck")
+deadLv := deadGui.AddListView(, ["A"])
+deadTv := deadGui.AddTreeView()
+deadGui.Destroy()
+Throws(() => deadGui["DeadCheck"], A_LineNumber, Error)
+Throws(() => deadGui.Title, A_LineNumber, Error)
+Throws(() => deadGui.Show(), A_LineNumber, Error)
+Throws(() => deadCheck.Enabled := 0, A_LineNumber, Error)
+Throws(() => deadCheck.ClassNN, A_LineNumber, Error)
+Throws(() => deadCheck.Visible, A_LineNumber, Error)
+Throws(() => deadLv.Add(, "x"), A_LineNumber, Error)
+Throws(() => deadTv.GetCount(), A_LineNumber, Error)
 
 FileAppend "pass", "*"
 ExitApp()

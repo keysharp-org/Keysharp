@@ -601,5 +601,19 @@ namespace Keysharp.Internals.ExtensionMethods
 			System.Array.Reverse(frames);
 			return new Stack<T>(frames);
 		}
+
+		internal static bool TrySetCapacity<T>(this List<T> list, int capacity)
+		{
+			try
+			{
+				list.Capacity = capacity;
+				return true;
+			}
+			catch (OutOfMemoryException)
+			{
+				_ = Errors.MemoryErrorOccurred();
+				return false;
+			}
+		}
 	}
 }

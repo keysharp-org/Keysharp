@@ -1,9 +1,9 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
 
-; ClipboardAll(Data, Size) copies Size bytes, from a Buffer or from a raw address.
 buf := Buffer(5)
 
 Loop 5
@@ -11,9 +11,20 @@ Loop 5
 
 fromBuf := ClipboardAll(buf, 3)
 AssertEq(fromBuf.Size, 3, A_LineNumber)
+AssertEq(ClipboardAll(buf, 6).Size, buf.Size, A_LineNumber)
+AssertEq(ClipboardAll(buf, 0x80000000).Size, buf.Size, A_LineNumber)
+Throws(() => ClipboardAll(buf, -1), A_LineNumber, MemoryError)
+Throws(() => ClipboardAll(buf.Ptr, 0x80000000), A_LineNumber, MemoryError)
+Throws(() => ClipboardAll(buf.Ptr), A_LineNumber, ValueError)
+Throws(() => ClipboardAll(0, 4), A_LineNumber, ValueError)
 
 Loop 3
 	AssertEq(NumGet(fromBuf, A_Index - 1, "UChar"), A_Index, A_LineNumber)
+
+view := {Ptr: buf.Ptr, Size: 2}
+AssertEq(ClipboardAll(view, 4).Size, 2, A_LineNumber)
+AssertEq(ClipboardAll(view, 1).Size, 1, A_LineNumber)
+AssertEq(ClipboardAll(view).Size, 2, A_LineNumber)
 
 fromPtr := ClipboardAll(buf.Ptr, 4)
 AssertEq(fromPtr.Size, 4, A_LineNumber)

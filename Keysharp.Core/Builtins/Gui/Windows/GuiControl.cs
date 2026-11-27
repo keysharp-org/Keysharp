@@ -6,7 +6,7 @@ namespace Keysharp.Builtins
 		public partial class Control : KeysharpObject
 		{
 			[RequiresUIThread]
-			public string ClassNN => WindowQuery.CreateWindow(_control.Handle) is WindowInfoBase wi ? wi.ClassNN : "";
+			public string ClassNN { get { ThrowIfDestroyed(); return WindowQuery.CreateWindow(_control.Handle) is WindowInfoBase wi ? wi.ClassNN : ""; } }
 
 
 			public object Gui => gui.TryGetTarget(out var g) ? g : Errors.ErrorOccurred("GUI control's parent GUI is no longer available.");
@@ -21,7 +21,7 @@ namespace Keysharp.Builtins
 			}
 
 			[RequiresUIThread]
-			public string NetClassNN => WindowQuery.CreateWindow(_control.Handle) is WindowInfoBase wi ? wi.NetClassNN : "";
+			public string NetClassNN { get { ThrowIfDestroyed(); return WindowQuery.CreateWindow(_control.Handle) is WindowInfoBase wi ? wi.NetClassNN : ""; } }
 
 			[RequiresUIThread]
 			public object Parent
@@ -29,10 +29,12 @@ namespace Keysharp.Builtins
 				// A control's parent is either the container control holding it (a GroupBox or Tab page) or the
 				// GUI's own form. Return the script object in both cases: handing back the toolkit control would
 				// give a script an object with no script semantics, and it could not be assigned back here.
-				get => ParentObject(_control?.Parent);
+				get { ThrowIfDestroyed(); return ParentObject(_control?.Parent); }
 
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (value is Gui.Control gc)
 						_control.Parent = gc._control;
 					else if (value is Forms.Control c)
@@ -45,6 +47,8 @@ namespace Keysharp.Builtins
 			{
 				get
 				{
+					ThrowIfDestroyed();
+
 					if (_control is KeysharpListBox lb)
 					{
 						if (lb.SelectionMode == SelectionMode.One)
@@ -76,6 +80,8 @@ namespace Keysharp.Builtins
 				}
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (!value.CoerceString(out var s))
 						return;
 
@@ -91,7 +97,7 @@ namespace Keysharp.Builtins
 					else
 						_control.Text = s;
 
-					if (ParentForm.Visible == true)
+					if (ParentForm is { Visible: true })
 						_control.Refresh();
 				}
 			}
@@ -101,6 +107,8 @@ namespace Keysharp.Builtins
 			{
 				get
 				{
+					ThrowIfDestroyed();
+
 					if (_control is KeysharpUpDown upDown)
 						return (long)upDown.Value;
 					else if (_control is KeysharpNumericUpDown nud)
@@ -140,7 +148,7 @@ namespace Keysharp.Builtins
 							   : new Array(lb.SelectedIndices.Cast<int>().Select(x => (long)x + 1));
 					}
 					else if (_control is KeysharpDateTimePicker dtp)
-						return Conversions.ToYYYYMMDDHH24MISS(dtp.Value);
+						return dtp.ShowCheckBox && !dtp.Checked ? "" : Conversions.ToYYYYMMDDHH24MISS(dtp.Value);
 					else if (_control is KeysharpMonthCalendar mc)
 					{
 						if (mc.MaxSelectionCount == 1)
@@ -174,6 +182,8 @@ namespace Keysharp.Builtins
 				}
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (!value.CoerceString(out var val))
 						return;
 
@@ -185,19 +195,27 @@ namespace Keysharp.Builtins
 						upDown.Value = position;
 					}
 					else if (_control is KeysharpNumericUpDown nud)
-						nud.Value = (decimal)value.ParseDouble().Value;
-					else if (_control is KeysharpCheckBox cb)
 					{
-						if (!value.CoerceInt(out var cbstate))
+						if (!TryGetUpDownValue(value, out var number))
 							return;
 
-						if (cbstate == -1)
-							cb.CheckState = CheckState.Indeterminate;
-						else
-							cb.Checked = Options.OnOff(value) ?? false;
+						nud.Value = number <= (double)nud.Minimum ? nud.Minimum
+							: number >= (double)nud.Maximum ? nud.Maximum : (decimal)number;
+					}
+					else if (_control is KeysharpCheckBox cb)
+					{
+						if (!TryGetCheckValue(value, true, out var state))
+							return;
+
+						cb.CheckState = state == -1 ? CheckState.Indeterminate : state == 1 ? CheckState.Checked : CheckState.Unchecked;
 					}
 					else if (_control is KeysharpRadioButton rb)
-						rb.Checked = Options.OnOff(value) ?? false;
+					{
+						if (!TryGetCheckValue(value, false, out var state))
+							return;
+
+						rb.Checked = state == 1;
+					}
 					else if (this is List list && _control is KeysharpListBox or KeysharpComboBox)
 					{
 						if (!value.CoerceLong(out var position))
@@ -207,29 +225,38 @@ namespace Keysharp.Builtins
 					}
 					else if (_control is KeysharpDateTimePicker dtp)
 					{
-						if (val?.Length == 0)
-							dtp.Checked = false;
-						else
-							dtp.Value = Conversions.ToDateTime(val);
+						if (val.Length == 0)
+						{
+							if (dtp.ShowCheckBox)
+								dtp.Checked = false;
+						}
+						else if (TryGetDateValue(val, value, out var date) && date >= dtp.MinDate && date <= dtp.MaxDate)
+						{
+							dtp.Value = date;
+							if (dtp.ShowCheckBox)
+								dtp.Checked = true;
+						}
 					}
 					else if (_control is KeysharpMonthCalendar mc)
 					{
-						Conversions.ParseRange(val, out var dtlow, out var dthigh);
+						if (!TryGetCalendarValue(val, value, out var start, out var end))
+							return;
 
-						if (dtlow == System.DateTime.MinValue)
-							dtlow = dthigh;
+						if (mc.MaxSelectionCount == 1)
+							end = start;
 
-						if (dthigh == System.DateTime.MaxValue)
-							dthigh = dtlow;
+						if (start > end)
+							(start, end) = (end, start);
 
-						mc.SelectionRange = new SelectionRange(dtlow, dthigh);
+						if (start.Date >= mc.MinDate.Date && end.Date <= mc.MaxDate.Date)
+							mc.SelectionRange = new SelectionRange(start.Date, end.Date);
 					}
 					else if (_control is KeysharpTrackBar tb)
 					{
-						if (!value.CoerceInt(out var ival))
+						if (!value.CoerceInt(out var position))
 							return;
 
-						tb.Value = ival;
+						tb.Value = Math.Clamp(position, tb.Minimum, tb.Maximum);
 					}
 					else if (_control is KeysharpProgressBar pb)
 					{
@@ -239,12 +266,7 @@ namespace Keysharp.Builtins
 						pb.Value = Math.Clamp(ival, pb.Minimum, pb.Maximum);
 					}
 					else if (_control is KeysharpTabControl tc)
-					{
-						if (!value.CoerceInt(out var ival))
-							return;
-
-						tc.SelectedIndex = ival - 1;
-					}
+						SetTabValue(tc, value);
 					else if (_control is KeysharpStatusStrip)
 						_ = Errors.ErrorOccurred("Invalid usage.");
 					else if (_control is KeysharpPictureBox pic)
@@ -252,7 +274,7 @@ namespace Keysharp.Builtins
 					else if (_control is Forms.Control ctrl)
 						ctrl.Text = Conversions.ReplaceLineEndings(val, Environment.NewLine);
 
-					if (ParentForm.Visible == true)
+					if (ParentForm is { Visible: true })
 						_control.Refresh();
 				}
 			}
@@ -371,8 +393,7 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Move(object x = null, object y = null, object width = null, object height = null)
 			{
-				if (ParentForm is not { IsDisposed: false })
-					return Errors.ErrorOccurred("The control is destroyed.");
+				ThrowIfDestroyed();
 
 				var _x = long.MinValue;
 				var _y = long.MinValue;
@@ -410,6 +431,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object OnCommand(object notifyCode, object callback, object addRemove = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!notifyCode.CoerceLong(out var code))
 					return DefaultObject;
 
@@ -420,6 +443,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object OnNotify(object notifyCode, object callback, object addRemove = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!notifyCode.CoerceLong(out var code))
 					return DefaultObject;
 
@@ -429,6 +454,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Opt(object options)
 			{
+				ThrowIfDestroyed();
+
 				if (gui == null || !gui.TryGetTarget(out var g))
 					return Errors.ErrorOccurred("GUI control's parent GUI is no longer available.");
 
@@ -800,6 +827,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Redraw()
 			{
+				ThrowIfDestroyed();
+
 				_control.Refresh();
 				return DefaultObject;
 			}

@@ -141,6 +141,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object OnEvent(object eventName, object callback, object addRemove = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!eventName.CoerceString(out var eventText))
 					return DefaultObject;
 
@@ -299,6 +301,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object OnMessage(object msgNumber, object callback, object addRemove = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!msgNumber.CoerceLong(out var msg))
 					return DefaultObject;
 
@@ -379,39 +383,126 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Enabled
 			{
-				get => _control.Enabled;
-				set => _control.Enabled = Options.OnOff(value) ?? false;
+				get { ThrowIfDestroyed(); return _control.Enabled; }
+				set { ThrowIfDestroyed(); _control.Enabled = Options.OnOff(value) ?? false; }
 			}
 
 			[RequiresUIThread]
-			public object Focused => _control.Focused;
+			public object Focused { get { ThrowIfDestroyed(); return _control.Focused; } }
 
 
 			[RequiresUIThread]
 			public object Name
 			{
 				get => _control.Name;
-				set => _control.Name = value.ToString();
+				set { ThrowIfDestroyed(); _control.Name = value.ToString(); }
 			}
 
-			internal KeysharpForm ParentForm => _control.FindParent<KeysharpForm>();
+			internal KeysharpForm ParentForm => _control?.FindParent<KeysharpForm>();
+
+			// Raises the error AutoHotkey raises from the members of a destroyed control.
+			protected void ThrowIfDestroyed()
+			{
+				if (_control is not { IsDisposed: false }
+					|| (ParentForm ?? (gui != null && gui.TryGetTarget(out var owner) ? owner.form : null)) is not { IsDestroyed: false })
+					_ = Errors.ErrorOccurred("The control is destroyed.");
+			}
+
+			private static void SetTabValue(KeysharpTabControl tab, object value)
+			{
+				if (!(value is "" ? null : value).CoerceInt(out var position, allowFloat: false))
+					return;
+
+				if (position < 0 || position > tab.TabPages.Count)
+				{
+					_ = Errors.ValueErrorOccurred("Tab index is out of range.", value);
+					return;
+				}
+
+				tab.SelectedIndex = position - 1;
+			}
+
+			// A check state is 0 or 1, and -1 where the control has an indeterminate one.
+			private static bool TryGetCheckValue(object value, bool allowIndeterminate, out int state)
+			{
+				if (!value.CoerceInt(out state))
+					return false;
+
+				if (state is 0 or 1 || (allowIndeterminate && state == -1))
+					return true;
+
+				_ = Errors.ValueErrorOccurred("Invalid value.", value);
+				return false;
+			}
+
+			private static bool TryGetUpDownValue(object value, out double number)
+			{
+				if (!value.CoerceDouble(out number))
+					return false;
+
+				if (!double.IsNaN(number))
+					return true;
+
+				_ = Errors.ValueErrorOccurred("Invalid UpDown value.", value);
+				return false;
+			}
+
+			private static bool TryGetDateValue(string text, object value, out System.DateTime date)
+			{
+				date = Conversions.ToDateTime(text);
+
+				if (date.Year >= 1601)
+					return true;
+
+				_ = Errors.ValueErrorOccurred("Invalid date/time value.", value);
+				return false;
+			}
+
+			private static bool TryGetCalendarValue(string text, object value, out System.DateTime start, out System.DateTime end)
+			{
+				var separator = text.IndexOf('-');
+				var first = separator < 0 ? text : text[..separator];
+				var last = separator < 0 ? "" : text[(separator + 1)..];
+				start = end = default;
+
+				if (first.Length == 0 && last.Length == 0)
+				{
+					_ = Errors.ValueErrorOccurred("Invalid calendar value.", value);
+					return false;
+				}
+
+				if (first.Length != 0 && !TryGetDateValue(first, value, out start))
+					return false;
+
+				if (last.Length != 0 && !TryGetDateValue(last, value, out end))
+					return false;
+
+				if (first.Length == 0)
+					start = end;
+				else if (last.Length == 0)
+					end = start;
+
+				return true;
+			}
 
 			public string Type => typename;
 
 			[RequiresUIThread]
 			public object Visible
 			{
-				get => _control.Visible;
-				set => _control.Visible = Options.OnOff(value) ?? false;
+				get { ThrowIfDestroyed(); return _control.Visible; }
+				set { ThrowIfDestroyed(); _control.Visible = Options.OnOff(value) ?? false; }
 			}
 
 			[RequiresUIThread]
 			public object BackColor
 			{
-				get => (_control.BackColor.ToArgb() & 0x00FFFFFF).ToString("X6");
+				get { ThrowIfDestroyed(); return (_control.BackColor.ToArgb() & 0x00FFFFFF).ToString("X6"); }
 
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (value is string s)
 					{
 						if (Conversions.TryParseColor(s, out var c))
@@ -420,7 +511,7 @@ namespace Keysharp.Builtins
 					else if (value.CoerceLong(out var l))
 						_control.BackColor = Color.FromArgb((int)(l | 0xFF000000));
 
-					if (ParentForm.Visible == true)
+					if (ParentForm is { Visible: true })
 						_control.Refresh();
 				}
 			}
@@ -428,6 +519,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Focus()
 			{
+				ThrowIfDestroyed();
+
 				_control?.Focus();
 				return DefaultObject;
 			}
@@ -438,6 +531,8 @@ namespace Keysharp.Builtins
 									   [Optional()][DefaultParameterValue(null)] object outWidth,
 									   [Optional()][DefaultParameterValue(null)] object outHeight)
 			{
+				ThrowIfDestroyed();
+
 				GetClientPos(_control, ((Gui)Gui).DpiScale, outX, outY, outWidth, outHeight);
 				return DefaultObject;
 			}
@@ -448,6 +543,8 @@ namespace Keysharp.Builtins
 								 [Optional()][DefaultParameterValue(null)] object outWidth,
 								 [Optional()][DefaultParameterValue(null)] object outHeight)
 			{
+				ThrowIfDestroyed();
+
 				GetPos(_control, ((Gui)Gui).DpiScale, outX, outY, outWidth, outHeight);
 				return DefaultObject;
 			}
@@ -459,10 +556,12 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Font
 			{
-				get => Ks.Font.FromControl(_control);
+				get { ThrowIfDestroyed(); return Ks.Font.FromControl(_control); }
 
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (value is Ks.Font f)
 						_control.SetFont(f.fontOptions);
 					else
@@ -473,6 +572,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object SetFont(object options = null, object fontName = null)
 			{
+				ThrowIfDestroyed();
+
 				if (Conversions.ParseFontOptions(options is Ks.Font f ? f.fontOptions : options, fontName) is { } fontOptions)
 					_control.SetFont(fontOptions);
 

@@ -55,4 +55,7 @@ val := DateDiff(d2, d1, "l")
 
 AssertEq(val, -400, A_LineNumber)
 
+Throws(() => DateDiff(d1, d2, ""), A_LineNumber, ValueError)
+Throws(() => DateDiff(d1, d2, "weeks"), A_LineNumber, ValueError)
+
 FileAppend "pass", "*"

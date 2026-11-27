@@ -111,6 +111,26 @@ AssertEq(Format("{:X}", "-1"), "FFFFFFFFFFFFFFFF", A_LineNumber)
 
 AssertEq(Format("{:X}", "255"), "FF", A_LineNumber)
 
+; The signed decimal conversion covers the full Int64 range.
+AssertEq(Format("{:d}", -9223372036854775808), "-9223372036854775808", A_LineNumber)
+
+; Integer precision overrides zero padding. Alternate octal always keeps a leading zero.
+AssertEq(Format("[{:.0d}][{:.0u}][{:#.0x}][{:#.0o}]", 0, 0, 0, 0), "[][][][0]", A_LineNumber)
+AssertEq(Format("{:08.3d}|{:#08x}|{:#.3o}|{:#.4o}", 12, 123, 67, 7), "     012|0x00007b|0103|0007", A_LineNumber)
+
+; Floating conversions use printf precision, exponent width, prefixes and alternate form.
+AssertEq(Format("{:f}|{:g}|{:.0g}|{:e}", 1.234567891, 1234567.89, 123.45, 1000.0), "1.234568|1.23457e+06|1e+02|1.000000e+03", A_LineNumber)
+AssertEq(Format("{:+010.2f}|{:010.2f}|{:+.0f}", 12.3, -12.3, -0.0), "+000012.30|-000012.30|-0", A_LineNumber)
+AssertEq(Format("{:#g}|{:#g}|{:#.0f}", 0.0, 123.4, 3.0), "0.00000|123.400|3.", A_LineNumber)
+AssertEq(Format("{:+010.1a}|{:#.0A}|{:10.0a}", 1.3, 1.0, 7.0), "+0x01.5p+0|0X1.P+0|    0x2p+2", A_LineNumber)
+AssertEq(Format("{:.0a}|{:.1a}|{:.1a}", 1.5, 1.03125, 1.09375), "0x2p+0|0x1.0p+0|0x1.2p+0", A_LineNumber)
+
+specialFloat := Buffer(8)
+NumPut("Int64", 0x7FF0000000000000, specialFloat)
+AssertEq(Format("{:+08f}", NumGet(specialFloat, "Double")), "    +inf", A_LineNumber)
+NumPut("Int64", 0xFFF8000000000000, specialFloat)
+AssertEq(Format("{:A}", NumGet(specialFloat, "Double")), "-NAN(IND)", A_LineNumber)
+
 ; Test 18: a numeric conversion requires a number, and says so instead of formatting a substitute.
 Throws(() => Format("{:X}", "abc"), A_LineNumber, TypeError)
 

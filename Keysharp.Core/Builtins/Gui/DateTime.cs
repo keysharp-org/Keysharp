@@ -9,6 +9,8 @@ namespace Keysharp.Builtins
 			/// <summary>Sets the display format: ShortDate, LongDate, Time, or a custom format string.</summary>
 			public object SetFormat(object format = null)
 			{
+				ThrowIfDestroyed();
+
 				(Ctrl as DateTimePicker)?.SetFormat(format);
 				return DefaultObject;
 			}

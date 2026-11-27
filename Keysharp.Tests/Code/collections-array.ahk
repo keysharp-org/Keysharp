@@ -187,6 +187,13 @@ arr.Capacity := 2
 
 Assert(arr[1] == 1 && arr[2] == 2 && arr.Length == 2 && arr.Capacity == 2, A_LineNumber)
 
+for invalid in [-1, 0x100000000]
+{
+	Throws(() => arr.Length := invalid, A_LineNumber, ValueError)
+	Throws(() => arr.Capacity := invalid, A_LineNumber, ValueError)
+}
+AssertEq(arr.Length, 2, A_LineNumber)
+
 arr := Array(1, 2, 3)
 
 arr.DefineProp("a", {

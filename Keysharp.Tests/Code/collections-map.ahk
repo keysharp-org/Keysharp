@@ -1,5 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #Include <assert>
 
@@ -314,6 +315,10 @@ m.Capacity := 1000
 val := m.Capacity
 
 Assert(val >= 1000, A_LineNumber) ; Capacity will internally be made to be at least as big as we specified.
+
+Throws(() => m.Capacity := -1, A_LineNumber, MemoryError)
+Throws(() => m.Capacity := 0x100000000, A_LineNumber, MemoryError)
+AssertEq(m.Capacity, val, A_LineNumber)
 
 m := { one : 1, two : 2, three : 3 }
 

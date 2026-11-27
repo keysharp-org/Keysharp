@@ -1,5 +1,9 @@
+#ErrorStdOut
+#Warn StdOut
+#Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
+#Import Ks { A_DirSeparator }
 
 path := A_ScriptDir . "/DirCopy/file1.txt"
 filename :=
@@ -46,6 +50,24 @@ AssertEq(namenoext, "file1", A_LineNumber)
 	AssertEq("/", StrLower(drive), A_LineNumber)
 
 #endif
+
+SplitPath("bare.txt", &filename, &dir, &ext, &namenoext, &drive)
+AssertEq(filename, "bare.txt", A_LineNumber)
+AssertEq(dir, "", A_LineNumber)
+AssertEq(drive, "", A_LineNumber)
+
+info := SplitPath("relative/../leaf.txt")
+AssertEq(info.FileName, "leaf.txt", A_LineNumber)
+AssertEq(info.Dir, "relative" . A_DirSeparator . "..", A_LineNumber)
+AssertEq(info.Drive, "", A_LineNumber)
+
+info := SplitPath("relative" . A_DirSeparator . A_DirSeparator . "leaf.txt")
+AssertEq(info.Dir, "relative" . A_DirSeparator, A_LineNumber)
+
+SplitPath("C:leaf.txt", &filename, &dir, &ext, &namenoext, &drive)
+AssertEq(filename, "leaf.txt", A_LineNumber)
+AssertEq(dir, "C:", A_LineNumber)
+AssertEq(drive, "C:", A_LineNumber)
 
 Clear()
 url := "https://domain.com"

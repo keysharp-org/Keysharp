@@ -86,6 +86,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long Add(object name, object parentItemID = null, object options = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!name.CoerceString(out var text) || !parentItemID.CoerceLong(out var parentId) || !options.CoerceString(out var opts))
 					return 0L;
 
@@ -129,6 +131,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long Delete(object itemID = null)
 			{
+				ThrowIfDestroyed();
+
 				if (itemID is null)
 				{
 					ClearNodes();
@@ -154,6 +158,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long Get(object itemID, object attribute)
 			{
+				ThrowIfDestroyed();
+
 				if (!itemID.CoerceLong(out var id) || !attribute.CoerceString(out var attr))
 					return 0L;
 
@@ -176,6 +182,8 @@ namespace Keysharp.Builtins
 			/// <summary>The ID of the item's first child, or of the first top-level item when the ID is 0; else 0.</summary>
 			public long GetChild(object itemID)
 			{
+				ThrowIfDestroyed();
+
 				if (!itemID.CoerceLong(out var id))
 					return 0L;
 
@@ -186,7 +194,11 @@ namespace Keysharp.Builtins
 			}
 
 			/// <summary>The number of items in the whole tree.</summary>
-			public long GetCount() => NodeCount();
+			public long GetCount()
+			{
+				ThrowIfDestroyed();
+				return NodeCount();
+			}
 
 			/// <summary>
 			/// The ID of the item's next sibling, or of the first top-level item when the ID is 0. With "Full", the next
@@ -195,6 +207,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long GetNext(object itemID = null, object itemType = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!itemID.CoerceLong(out var id) || !itemType.CoerceString(out var type))
 					return 0L;
 
@@ -223,6 +237,8 @@ namespace Keysharp.Builtins
 			/// <summary>The raw toolkit node with the ID, a Keysharp extension, or "" when there is none.</summary>
 			public object GetNode(object itemID)
 			{
+				ThrowIfDestroyed();
+
 				if (!itemID.CoerceLong(out var id))
 					return DefaultObject;
 
@@ -230,17 +246,31 @@ namespace Keysharp.Builtins
 			}
 
 			/// <summary>The ID of the item's parent, or 0 for a top-level item or none.</summary>
-			public long GetParent(object itemID) => itemID.CoerceLong(out var id) && NodeFromId(id) is TreeNode node ? Id(ParentOf(node)) : 0L;
+			public long GetParent(object itemID)
+			{
+				ThrowIfDestroyed();
+				return itemID.CoerceLong(out var id) && NodeFromId(id) is TreeNode node ? Id(ParentOf(node)) : 0L;
+			}
 
 			/// <summary>The ID of the item's previous sibling, or 0.</summary>
-			public long GetPrev(object itemID) => itemID.CoerceLong(out var id) && NodeFromId(id) is TreeNode node ? Id(PrevSibling(node)) : 0L;
+			public long GetPrev(object itemID)
+			{
+				ThrowIfDestroyed();
+				return itemID.CoerceLong(out var id) && NodeFromId(id) is TreeNode node ? Id(PrevSibling(node)) : 0L;
+			}
 
 			/// <summary>The ID of the selected item, or 0.</summary>
-			public long GetSelection() => Id(Tv.SelectedNode);
+			public long GetSelection()
+			{
+				ThrowIfDestroyed();
+				return Id(Tv.SelectedNode);
+			}
 
 			/// <summary>The item's text. An item that does not exist, ID 0 among them, fails, as in AutoHotkey.</summary>
 			public string GetText(object itemID)
 			{
+				ThrowIfDestroyed();
+
 				if (!itemID.CoerceLong(out var id))
 					return DefaultErrorString;
 
@@ -253,6 +283,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long Modify(object itemID, object options = null, object newName = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!itemID.CoerceLong(out var id))
 					return 0L;
 
@@ -304,6 +336,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long SetImageList(object imageListID, object iconType = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!imageListID.CoerceLong(out var id) || !iconType.CoerceLong(out _) || ImageLists.IL_Get(id) is not ImageList il)
 					return 0L;
 

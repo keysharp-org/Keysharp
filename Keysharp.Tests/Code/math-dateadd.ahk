@@ -85,4 +85,8 @@ val := DateAdd(d1, 1, "s")
 
 AssertEq(val, d2, A_LineNumber)
 
+Throws(() => DateAdd(d1, 1, ""), A_LineNumber, ValueError)
+Throws(() => DateAdd(d1, 1, "weeks"), A_LineNumber, ValueError)
+AssertEq(DateAdd(d1, 1, "d"), "20230211023015.100", A_LineNumber)
+
 FileAppend "pass", "*"

@@ -81,7 +81,7 @@ namespace Keysharp.Runtime
 
 		// As AutoHotkey orders versions: a "+" suffix is ignored, a "-" pre-release is below its release, and the
 		// dot-separated components of each part compare in turn.
-		private static int CompareVersions(string a, string b)
+		internal static int CompareVersions(string a, string b)
 		{
 			var (releaseA, preA) = SplitVersion(a);
 			var (releaseB, preB) = SplitVersion(b);
@@ -132,7 +132,7 @@ namespace Keysharp.Runtime
 
 		private static ReadOnlySpan<char> TrimVersionPrefix(string version) => TrimVersionPrefix((version ?? string.Empty).AsSpan());
 
-		private static ReadOnlySpan<char> TrimVersionPrefix(ReadOnlySpan<char> span)
+		internal static ReadOnlySpan<char> TrimVersionPrefix(ReadOnlySpan<char> span)
 		{
 			span = span.Trim();
 			return !span.IsEmpty && span[0] is 'v' or 'V' ? span[1..].TrimStart() : span;

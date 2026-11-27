@@ -460,28 +460,26 @@ namespace Keysharp.Builtins
 		/// T: TEMPORARY<br/>
 		/// L: REPARSE_POINT(typically a symbolic link)<br/>
 		/// </returns>
-		/// <exception cref="OSError">An <see cref="OSError"/> exception is thrown if any errors occur.</exception>
-		public static string FileGetAttrib(object filename)
+		/// <exception cref="OSError">The attribute lookup failed.</exception>
+		/// <exception cref="ValueError">The filename is empty or was omitted outside a file loop.</exception>
+		public static string FileGetAttrib(object filename = null)
 		{
-			if (!filename.CoerceString(out var s))
+			ThreadAccessors.A_LastError = 0;
+
+			if (!CoerceFilePattern(filename, out var file))
 				return "";
 
-			ThreadAccessors.A_LastError = 0;
+			if (file.Length == 0)
+				return (string)Errors.InvalidParameterErrorOccurred(1, nameof(FileGetAttrib), file, DefaultErrorString);
 
 			try
 			{
-				if (Directory.Exists(s) || File.Exists(s))
-					return Conversions.FromFileAttribs(File.GetAttributes(s));
-				else if (s?.Length == 0)
-					return Conversions.FromFileAttribs(File.GetAttributes(A_LoopFileFullPath));
+				return Conversions.FromFileAttribs(File.GetAttributes(file));
 			}
 			catch (Exception ex)
 			{
-				ThreadAccessors.A_LastError = Marshal.GetLastSystemError();
-				return (string)Errors.OSErrorOccurred(ex, $"Error getting file attributes for file {s}");
+				return (string)FileErrorOccurred(ex, $"Error getting file attributes for file {file}", DefaultErrorString);
 			}
-
-			return DefaultErrorString;
 		}
 
 #if WINDOWS
@@ -679,58 +677,38 @@ namespace Keysharp.Builtins
 		/// </param>
 		/// <returns>The size of the specified file rounded down to the nearest whole number.</returns>
 		/// <exception cref="OSError">An <see cref="OSError"/> exception is thrown on failure.</exception>
+		/// <exception cref="ValueError">The filename is empty, was omitted outside a file loop, or the units are invalid.</exception>
 		public static long FileGetSize(object filename = null, object units = null)
 		{
-			long result;
-
-			if (!filename.CoerceString(out var file) || !units.CoerceString(out var u))
-				return 0L;
-
 			ThreadAccessors.A_LastError = 0;
 
-			if (file?.Length == 0)
-				file = A_LoopFileFullPath;
+			if (!CoerceFilePattern(filename, out var file) || !units.CoerceString(out var unit))
+				return 0L;
 
+			if (file.Length == 0)
+				return (long)Errors.InvalidParameterErrorOccurred(1, nameof(FileGetSize), file, DefaultErrorLong);
+
+			long size;
 			try
 			{
-				var scale = 1024L;
-				var size = (new FileInfo(file)).Length;
-
-				if (!string.IsNullOrEmpty(u))
-				{
-					switch (u[0])
-					{
-						case 'k':
-						case 'K':
-							size /= scale;
-							break;
-
-						case 'm':
-						case 'M':
-							size /= scale * scale;
-							break;
-
-						case 'g':
-						case 'G':
-							size /= scale * scale * scale;
-							break;
-
-						case 't':
-						case 'T':
-							size /= scale * scale * scale * scale;
-							break;
-					}
-				}
-
-				result = size;
+				// A folder is found and has no size, as in AutoHotkey.
+				var info = new FileInfo(file);
+				size = info.Exists || !Directory.Exists(file) ? info.Length : 0;
 			}
 			catch (Exception ex)
 			{
-				ThreadAccessors.A_LastError = Marshal.GetLastSystemError();
-				return (long)Errors.OSErrorOccurred(ex, $"Error getting file size for file {file}", DefaultErrorLong);
+				return (long)FileErrorOccurred(ex, $"Error getting file size for file {file}", DefaultErrorLong);
 			}
 
-			return result;
+			return (unit.Length == 0 ? 'B' : char.ToUpperInvariant(unit[0])) switch
+			{
+				'B' => size,
+				'K' => size >> 10,
+				'M' => size >> 20,
+				'G' => size >> 30,
+				'T' => size >> 40,
+				_ => (long)Errors.InvalidParameterErrorOccurred(2, nameof(FileGetSize), units, DefaultErrorLong)
+			};
 		}
 
 		/// <summary>
@@ -788,9 +766,7 @@ namespace Keysharp.Builtins
 			}
 			catch (Exception ex)
 			{
-				var code = FileErrorCode(ex);
-				ThreadAccessors.A_LastError = code;
-				return (string)Errors.OSErrorOccurred(OperatingSystem.IsWindows() && code != 0 ? code : (object)ex, $"Error getting file time for {file}");
+				return (string)FileErrorOccurred(ex, $"Error getting file time for {file}");
 			}
 		}
 
@@ -806,6 +782,15 @@ namespace Keysharp.Builtins
 			{ InnerException: { } inner } => FileErrorCode(inner),
 			_ => (uint)error.HResult >> 16 == 0x8007 ? error.HResult & 0xffff : 0,
 		};
+
+		// Sets A_LastError and raises the OSError of a failed file query.
+		[StackTraceHidden]
+		private static object FileErrorOccurred(Exception ex, string text, object ret = null)
+		{
+			var code = FileErrorCode(ex);
+			ThreadAccessors.A_LastError = code;
+			return Errors.OSErrorOccurred(OperatingSystem.IsWindows() && code != 0 ? code : (object)ex, text, ret);
+		}
 
 		private static char TimestampKind(string whichTime) => whichTime.Length == 0 ? 'M' : char.ToUpperInvariant(whichTime[0]);
 
@@ -1159,7 +1144,7 @@ namespace Keysharp.Builtins
 					var length = Math.Min(stream.Length, limit);
 
 					if (length > System.Array.MaxLength)
-						return Errors.ErrorOccurred(new MemoryError("Out of memory."), DefaultObject);
+						return Errors.MemoryErrorOccurred();
 
 					if (encoding == null)
 					{

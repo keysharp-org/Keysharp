@@ -210,7 +210,11 @@ namespace Keysharp.Builtins
 			private KeysharpListView Lv => (KeysharpListView)Ctrl;
 
 			/// <summary>Appends a row and returns its number.</summary>
-			public long Add(object options = null, params object[] columns) => AddRow(-1, options, columns);
+			public long Add(object options = null, params object[] columns)
+			{
+				ThrowIfDestroyed();
+				return AddRow(-1, options, columns);
+			}
 
 			/// <summary>
 			/// Inserts a row before a 1-based row number, appending it when the number is past the last row, and returns
@@ -218,6 +222,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long Insert(object rowNumber, object options = null, params object[] columns)
 			{
+				ThrowIfDestroyed();
+
 				if (!rowNumber.CoerceInt(out var row))
 					return 0L;
 
@@ -254,6 +260,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object Modify(object rowNumber, object options = null, params object[] columns)
 			{
+				ThrowIfDestroyed();
+
 				if (!rowNumber.CoerceInt(out var row) || !options.CoerceString(out var opts) || !CoerceStrings(columns, out var texts))
 					return DefaultObject;
 
@@ -288,6 +296,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object Delete(object rowNumber = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!rowNumber.CoerceInt(out var row))
 					return DefaultObject;
 
@@ -308,6 +318,8 @@ namespace Keysharp.Builtins
 			/// <summary>Deletes a column. A column that does not exist fails, as in AutoHotkey.</summary>
 			public object DeleteCol(object column)
 			{
+				ThrowIfDestroyed();
+
 				if (!column.CoerceInt(out var col))
 					return DefaultObject;
 
@@ -326,6 +338,8 @@ namespace Keysharp.Builtins
 			/// <summary>The number of rows, of selected rows ("Selected") or of columns ("Column").</summary>
 			public long GetCount(object mode = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!mode.CoerceString(out var m))
 					return 0L;
 
@@ -350,6 +364,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long GetNext(object startingRowNumber = null, object rowType = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!startingRowNumber.CoerceInt(out var start) || !rowType.CoerceString(out var type))
 					return 0L;
 
@@ -378,6 +394,8 @@ namespace Keysharp.Builtins
 			/// <summary>The text of a cell, or of a column's header when the row number is 0; one that does not exist fails.</summary>
 			public string GetText(object rowNumber, object columnNumber = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!rowNumber.CoerceInt(out var row) || !columnNumber.CoerceInt(out var col, 1))
 					return DefaultErrorString;
 
@@ -403,6 +421,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long InsertCol(object columnNumber = null, object options = null, object columnTitle = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!columnNumber.CoerceInt(out var col, int.MaxValue) || !options.CoerceString(out var opts) || !columnTitle.CoerceString(out var title))
 					return 0L;
 
@@ -448,6 +468,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object ModifyCol(object columnNumber = null, object options = null, object columnTitle = null)
 			{
+				ThrowIfDestroyed();
+
 				if (columnNumber is null)
 				{
 					if (options is not null || columnTitle is not null)
@@ -497,6 +519,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long SetImageList(object imageListID, object iconType = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!imageListID.CoerceLong(out var id) || !iconType.CoerceLong(out var type, -1))
 					return 0L;
 

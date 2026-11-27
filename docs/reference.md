@@ -621,6 +621,7 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ The option `32` to use the large version of the program's tray icon is not supported. Windows will always show the small version.
 * `VarSetStrCapacity()` sizes the memory `StrPtr()` returns for a variable and a `Str` argument receives, while the variable itself holds an ordinary string, so the capacity has no effect on concatenation.
 	+ Bare references, dynamic references (`&%name%`) and `Module.__Ref()` reach the same `VarRef` for a variable, including through multiple imported aliases. Locals retain a separate reference for each function invocation. Property and built-in variable references have no native string memory; sizing one above 0 raises a `TypeError`.
+* `ClipboardAll(Data, Size)` caps the requested size at the size reported by `Data` when it exposes a `Size` property.
 * Deleting a tab via `GuiCtrl.Delete()` does not reassociate the controls that it contains with the next tab. Instead, they are all deleted.
 * The size and positioning of some GUI components will be slightly different than AutoHotkey because WinForms uses different defaults.
 	+ There is an additional positioning option `xc` and `yc` which position the control relative to the container. For example inside a tab `xc+10` would position the control 10 pixels from the left side of the tab control.

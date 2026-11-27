@@ -14,6 +14,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object SetCue(object cueText, object showWhenFocused = null)
 			{
+				ThrowIfDestroyed();
+
 				if (cueText.CoerceString(out var text))
 					ShowCue(text, showWhenFocused.Ab());
 
@@ -29,6 +31,8 @@ namespace Keysharp.Builtins
 			/// <summary>Shows a cue text while the combo box's field is empty.</summary>
 			public object SetCue(object cueText)
 			{
+				ThrowIfDestroyed();
+
 				if (cueText.CoerceString(out var text))
 					ShowCue(text);
 

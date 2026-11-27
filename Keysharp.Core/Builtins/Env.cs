@@ -422,17 +422,12 @@ namespace Keysharp.Builtins
 
 			if (Reflections.TryGetPtrProperty(data, out var ptr))
 			{
-				var sourceLength = size;
+				if (!Reflections.TryGetSizeProperty(data, out var sourceLength))
+					sourceLength = size;
 
-				if (sourceLength == long.MinValue)
-					_ = Reflections.TryGetSizeProperty(data, out sourceLength);//0/false when no Size; the > 0 guard below handles it.
-
-				if (sourceLength > 0)
-				{
-					var bytes = CopyClipboardBytes((nint)ptr, sourceLength, size);
-					GC.KeepAlive(data);
-					return bytes;
-				}
+				var bytes = CopyClipboardBytes((nint)ptr, sourceLength, size);
+				GC.KeepAlive(data);
+				return bytes;
 			}
 
 			return System.Array.Empty<byte>();
@@ -454,13 +449,16 @@ namespace Keysharp.Builtins
 			if (sourcePtr == 0 || sourceLength <= 0)
 				return System.Array.Empty<byte>();
 
-			var length = requestedSize == long.MinValue ? sourceLength : Math.Max(0, Math.Min(sourceLength, requestedSize));
+			var length = requestedSize == long.MinValue ? sourceLength : Math.Min(sourceLength, requestedSize);
 
-			if (length <= 0 || length > int.MaxValue)
+			if (length <= 0)
 				return System.Array.Empty<byte>();
 
-			var result = new byte[length];
-			Marshal.Copy(sourcePtr, result, 0, (int)length);
+			if (length > System.Array.MaxLength)
+				throw new OutOfMemoryException();
+
+			var result = new byte[(int)length];
+			Marshal.Copy(sourcePtr, result, 0, result.Length);
 			return result;
 		}
 
@@ -605,17 +603,39 @@ namespace Keysharp.Builtins
 		{
 			if (data == null)
 				ClipboardPermission.EnsureMonitoring("ClipboardAll");
+			// An object supplies its own size, while an address needs one, as in AutoHotkey.
+			else if (data is not Any)
+			{
+				if (!data.CoerceLong(out var address))
+					return DefaultObject;
+
+				if ((ulong)address < 65536)
+					return Errors.InvalidParameterErrorOccurred(1, nameof(ClipboardAll), data);
+
+				if (size == null)
+					return Errors.InvalidParameterErrorOccurred(2, nameof(ClipboardAll), size);
+			}
 
 			var sizeValue = long.MinValue;
 
-			if (data != null && size is not null && !size.CoerceLong(out sizeValue))
-				return DefaultObject;
+			if (data != null && size is not null)
+			{
+				if (!size.CoerceLong(out sizeValue))
+					return DefaultObject;
 
-			var bytes = data == null
-						? Platform.Clipboard.CaptureAll()
-						: Env.ExtractClipboardAllBytes(data, sizeValue);
+				if (sizeValue < 0)
+					return Errors.MemoryErrorOccurred();
+			}
 
-			return SetContents(bytes);
+			try
+			{
+				var bytes = data == null ? Platform.Clipboard.CaptureAll() : Env.ExtractClipboardAllBytes(data, sizeValue);
+				return SetContents(bytes);
+			}
+			catch (OutOfMemoryException)
+			{
+				return Errors.MemoryErrorOccurred();
+			}
 		}
 
 		public ClipboardAll(params object[] args) : this()

@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
@@ -10,6 +11,9 @@ Assert(cap0 >= 2, A_LineNumber)
 
 cap1 := ObjSetCapacity(obj, 64)
 Assert(cap1 >= 64 && ObjGetCapacity(obj) >= 64, A_LineNumber)
+Throws(() => ObjSetCapacity(obj, -1), A_LineNumber, MemoryError)
+Throws(() => ObjSetCapacity(obj, 0x100000000), A_LineNumber, MemoryError)
+AssertEq(ObjGetCapacity(obj), cap1, A_LineNumber)
 
 count := 0
 for name, value in ObjOwnProps(obj)

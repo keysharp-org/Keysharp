@@ -171,10 +171,15 @@ namespace Keysharp.Builtins
 					d1 = d1.AddMinutes(t);
 				else if (units.StartsWith("h", StringComparison.OrdinalIgnoreCase))
 					d1 = d1.AddHours(t);
-				else if (wasMs |= units.StartsWith("l", StringComparison.OrdinalIgnoreCase))
+				else if (units.StartsWith("l", StringComparison.OrdinalIgnoreCase))
+				{
 					d1 = d1.AddMilliseconds(t);
-				else
+					wasMs = true;
+				}
+				else if (units.StartsWith("d", StringComparison.OrdinalIgnoreCase))
 					d1 = d1.AddDays(t);
+				else
+					return (string)Errors.InvalidParameterErrorOccurred(3, nameof(DateAdd), timeUnits, "");
 			}
 			catch (ArgumentException)
 			{
@@ -228,8 +233,10 @@ namespace Keysharp.Builtins
 				return (long)diff.TotalHours;
 			else if (units.StartsWith("l", StringComparison.OrdinalIgnoreCase))
 				return (long)diff.TotalMilliseconds;
-			else
+			else if (units.StartsWith("d", StringComparison.OrdinalIgnoreCase))
 				return (long)diff.TotalDays;
+			else
+				return Errors.InvalidParameterErrorOccurred(3, nameof(DateDiff), timeUnits);
 		}
 
 		/// <summary>

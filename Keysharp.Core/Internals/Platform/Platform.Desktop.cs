@@ -9,7 +9,7 @@ namespace Keysharp.Internals
 		/// </summary>
 		internal static class Desktop
 		{
-#if WINDOWS
+#if !LINUX
 			internal static bool IsWaylandSession => false;
 			internal static bool IsX11Available => false;
 			internal static bool IsGnome => false;
@@ -30,12 +30,7 @@ namespace Keysharp.Internals
 			internal static bool IsLxqt => isLxqt;
 			internal static bool IsLxde => isLxde;
 
-			internal static bool IsX11Available =>
-#if OSX
-				false;
-#else
-				!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"));
-#endif
+			internal static bool IsX11Available => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"));
 
 			// XDG_SESSION_TYPE is authoritative: an X11 session can inherit a stray WAYLAND_DISPLAY (a nested
 			// XWayland/leaked env var), and OR-ing WAYLAND_DISPLAY unconditionally would then wrongly route that
@@ -55,7 +50,6 @@ namespace Keysharp.Internals
 
 			static Desktop()
 			{
-#if LINUX
 				// Detect the desktop environment from the standard freedesktop variables. XDG_CURRENT_DESKTOP is
 				// the canonical source (a colon-separated list, e.g. "ubuntu:GNOME"); fall back to the older
 				// session variables. An unrecognized DE leaves them all false.
@@ -78,7 +72,6 @@ namespace Keysharp.Internals
 					isLxqt = true;
 				else if (de.Contains("lxde"))
 					isLxde = true;
-#endif
 			}
 #endif
 		}

@@ -26,13 +26,14 @@ public class Array : KeysharpObject, I__Enum, IEnumerable<object>, IEnumerable<(
 
 		set
 		{
-			if (!value.CoerceInt(out var val))
+			if (!value.CoerceIntInRange(out var size, 0, int.MaxValue))
 				return;
 
-			if (val < array.Count)
-				Length = val;
+			if (size < array.Count)
+				array.RemoveRange(size, array.Count - size);
 
-			array.Capacity = capacity = val;
+			if (array.TrySetCapacity(size))
+				capacity = size;
 		}
 	}
 
@@ -55,21 +56,21 @@ public class Array : KeysharpObject, I__Enum, IEnumerable<object>, IEnumerable<(
 
 		set
 		{
-			if (!value.CoerceInt(out var i))
+			if (!value.CoerceIntInRange(out var size, 0, int.MaxValue))
 				return;
 
-			if (i == 0)
+			if (size == 0)
 				array.Clear();
-			else if (i > array.Count)
+			else if (size > array.Count)
 			{
-				if (array.Capacity < i)
-					array.Capacity = i;
+				if (array.Capacity < size && !array.TrySetCapacity(size))
+					return;
 
-				for (var ii = array.Count; ii < i; ii++)
+				for (var i = array.Count; i < size; i++)
 					array.Add(null);
 			}
-			else if (i < array.Count)
-				array.RemoveRange(i, array.Count - i);
+			else if (size < array.Count)
+				array.RemoveRange(size, array.Count - size);
 		}
 	}
 

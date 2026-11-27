@@ -1595,8 +1595,11 @@ namespace Keysharp.Builtins
 				return (long)written.Length;
 			}
 
-			if (capacity is < 0 or >= int.MaxValue)
+			if (capacity < 0 || capacity > nint.MaxValue / sizeof(char))
 				return Errors.ValueErrorOccurred($"Invalid capacity {capacity}.", requestedCapacity, 0L);
+
+			if (capacity >= System.Array.MaxLength)
+				return Errors.MemoryErrorOccurred(0L);
 
 			//As in AutoHotkey, only a variable has memory to size; a property would report room it never keeps.
 			if (capacity != 0 && (memory ??= StringMemory.Of(targetVar)) == null)
@@ -1620,201 +1623,27 @@ namespace Keysharp.Builtins
 		/// </returns>
 		public static long VerCompare(object versionA, object versionB)
 		{
-			static string TrimVersionPrefix(string version)
-			{
-				if (!string.IsNullOrEmpty(version) && (version[0] == 'v' || version[0] == 'V'))
-					return version.Substring(1).TrimStart();
-
-				return version;
-			}
-
-			// Version.Version requires at least 2 components and at most 4, and all must be numeric.
-			static string NormalizeSystemVersion(string version)
-			{
-				if (string.IsNullOrEmpty(version))
-					return version;
-
-				foreach (var c in version)
-				{
-					if (!char.IsDigit(c) && c != '.')
-						return version;
-				}
-
-				return version.Contains('.') ? version : version + ".0";
-			}
-
-			if (!versionA.CoerceString(out var versionAText) || !versionB.CoerceString(out var versionBText))
+			if (!versionA.CoerceString(out var a) || !versionB.CoerceString(out var b))
 				return 0L;
 
-			var v1 = TrimVersionPrefix(versionAText.Trim());
-			var v2 = versionBText.Trim();
-			Exception ex = null;
+			// As AutoHotkey reads the operator: <, > and = in that order, each naming an order the comparison accepts.
+			var required = b.AsSpan().Trim();
+			var less = Skip(ref required, '<');
+			var greater = Skip(ref required, '>');
+			var equal = Skip(ref required, '=');
+			var order = Math.Sign(CompatibilityVersions.CompareVersions(
+				CompatibilityVersions.TrimVersionPrefix(a).ToString(), CompatibilityVersions.TrimVersionPrefix(required).ToString()));
 
-			//SemVer cannot parse a C# style version string with 4 numbers.
-			//So we have to first try SemVer, then if it fails, try C# style.
-			//If that fails, throw the original exception.
-			//The shortcoming here is that a C# version string can't be compared to a SemVer style one.
+			return !(less || greater || equal) ? order : (order < 0 ? less : order > 0 ? greater : equal) ? 1L : 0L;
 
-			if (v2.StartsWith("<="))
+			static bool Skip(ref ReadOnlySpan<char> text, char symbol)
 			{
-				v2 = TrimVersionPrefix(v2.Substring(2));
+				if (!text.StartsWith(symbol))
+					return false;
 
-				try
-				{
-					var semver1 = Semver.SemVersion.Parse(v1, Semver.SemVersionStyles.Any);
-					var semver2 = Semver.SemVersion.Parse(v2, Semver.SemVersionStyles.Any);
-					return semver1.CompareSortOrderTo(semver2) <= 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-
-				try
-				{
-					var csV1 = new Version(NormalizeSystemVersion(v1));
-					var csV2 = new Version(NormalizeSystemVersion(v2));
-					return csV1.CompareTo(csV2) <= 0 ? 1L : 0L;
-				}
-				catch (Exception)
-				{
-				}
+				text = text[1..];
+				return true;
 			}
-			else if (v2.StartsWith('<'))
-			{
-				v2 = TrimVersionPrefix(v2.Substring(1));
-
-				try
-				{
-					var semver1 = Semver.SemVersion.Parse(v1, Semver.SemVersionStyles.Any);
-					var semver2 = Semver.SemVersion.Parse(v2, Semver.SemVersionStyles.Any);
-					return semver1.CompareSortOrderTo(semver2) < 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-
-				try
-				{
-					var csV1 = new Version(NormalizeSystemVersion(v1));
-					var csV2 = new Version(NormalizeSystemVersion(v2));
-					return csV1.CompareTo(csV2) < 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-			}
-			else if (v2.StartsWith(">="))
-			{
-				v2 = TrimVersionPrefix(v2.Substring(2));
-
-				try
-				{
-					var semver1 = Semver.SemVersion.Parse(v1, Semver.SemVersionStyles.Any);
-					var semver2 = Semver.SemVersion.Parse(v2, Semver.SemVersionStyles.Any);
-					return semver1.CompareSortOrderTo(semver2) >= 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-
-				try
-				{
-					var csV1 = new Version(NormalizeSystemVersion(v1));
-					var csV2 = new Version(NormalizeSystemVersion(v2));
-					return csV1.CompareTo(csV2) >= 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-			}
-			else if (v2.StartsWith('>'))
-			{
-				v2 = TrimVersionPrefix(v2.Substring(1));
-
-				try
-				{
-					var semver1 = Semver.SemVersion.Parse(v1, Semver.SemVersionStyles.Any);
-					var semver2 = Semver.SemVersion.Parse(v2, Semver.SemVersionStyles.Any);
-					return semver1.CompareSortOrderTo(semver2) > 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-
-				try
-				{
-					var csV1 = new Version(NormalizeSystemVersion(v1));
-					var csV2 = new Version(NormalizeSystemVersion(v2));
-					return csV1.CompareTo(csV2) > 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-			}
-			else if (v2.StartsWith('='))
-			{
-				v2 = TrimVersionPrefix(v2.Substring(1));
-
-				try
-				{
-					var semver1 = Semver.SemVersion.Parse(v1, Semver.SemVersionStyles.Any);
-					var semver2 = Semver.SemVersion.Parse(v2, Semver.SemVersionStyles.Any);
-					return semver1.CompareSortOrderTo(semver2) == 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-
-				try
-				{
-					var csV1 = new Version(NormalizeSystemVersion(v1));
-					var csV2 = new Version(NormalizeSystemVersion(v2));
-					return csV1.CompareTo(csV2) == 0 ? 1L : 0L;
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-			}
-			else
-			{
-				v2 = TrimVersionPrefix(v2);
-
-				try
-				{
-					var semver1 = Semver.SemVersion.Parse(v1, Semver.SemVersionStyles.Any);
-					var semver2 = Semver.SemVersion.Parse(v2, Semver.SemVersionStyles.Any);
-					return semver1.CompareSortOrderTo(semver2);
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-
-				try
-				{
-					var csV1 = new Version(NormalizeSystemVersion(v1));
-					var csV2 = new Version(NormalizeSystemVersion(v2));
-					return csV1.CompareTo(csV2);
-				}
-				catch (Exception e)
-				{
-					ex = e;
-				}
-			}
-
-			if (TheScript == null)
-				throw ex;
-
-			return (long)Errors.ErrorOccurred($"Error comparing version {versionA} to {versionB}: {ex?.Message ?? "Unspecified error"}", DefaultErrorLong);
 		}
 
 		/// <summary>
@@ -2004,26 +1833,6 @@ namespace Keysharp.Builtins
 		private static bool IsFloatSpec(char type) => type is 'e' or 'E' or 'f' or 'F' or 'g' or 'G' or 'a' or 'A';
 
 		/// <summary>
-		/// Converts an unsigned integer to its octal (base‑8) representation.
-		/// </summary>
-		private static string ConvertToOctal(ulong num)
-		{
-			if (num == 0)
-				return "0";
-
-			StringBuilder sb = new StringBuilder();
-
-			while (num > 0)
-			{
-				int digit = (int)(num % 8);
-				_ = sb.Insert(0, digit.ToString());
-				num /= 8;
-			}
-
-			return sb.ToString();
-		}
-
-		/// <summary>
 		/// Converts a Format() argument to what its conversion takes: a number for a numeric one, which AutoHotkey
 		/// rejects rather than substituting a value the script did not supply, and text for s. Coercing it here also
 		/// spares each case of <see cref="FormatArgument"/> a second parse. False once the script continued the error.
@@ -2068,204 +1877,23 @@ namespace Keysharp.Builtins
 		{
 			switch (spec.Type)
 			{
-				// Integer formats – d or i.
 				case 'd':
 				case 'i':
-				{
-					long num;
-
-					try
-					{
-						num = Convert.ToInt64(arg, CultureInfo.InvariantCulture);
-					}
-					catch
-					{
-						num = 0;
-					}
-
-					// Use the precision (if given) as the minimum number of digits.
-					string numberStr = spec.Precision.HasValue
-									   ? Math.Abs(num).ToString("D" + spec.Precision.Value, CultureInfo.InvariantCulture)
-									   : Math.Abs(num).ToString(CultureInfo.InvariantCulture);
-
-					if (num < 0)
-						numberStr = "-" + numberStr;
-					else if (spec.Plus)
-						numberStr = "+" + numberStr;
-					else if (spec.Space)
-						numberStr = " " + numberStr;
-
-					// Apply padding if a field width was specified.
-					if (spec.Width.HasValue && numberStr.Length < spec.Width.Value)
-					{
-						int pad = spec.Width.Value - numberStr.Length;
-
-						if (spec.LeftAlign)
-							numberStr += new string(' ', pad);
-						else if (spec.ZeroPad)
-						{
-							// If there’s a sign character, insert zeros after it.
-							if (numberStr.StartsWith("-") || numberStr.StartsWith("+") || numberStr.StartsWith(" "))
-							{
-								char sign = numberStr[0];
-								numberStr = sign + new string('0', pad) + numberStr.Substring(1);
-							}
-							else
-								numberStr = new string('0', pad) + numberStr;
-						}
-						else
-							numberStr = new string(' ', pad) + numberStr;
-					}
-
-					return numberStr;
-				}
-
-				// Unsigned integer.
 				case 'u':
-				{
-					var unum = ToUnsignedBits(arg);
-
-					string unumStr = spec.Precision.HasValue
-									 ? unum.ToString("D" + spec.Precision.Value, CultureInfo.InvariantCulture)
-									 : unum.ToString(CultureInfo.InvariantCulture);
-
-					if (spec.Width.HasValue && unumStr.Length < spec.Width.Value)
-					{
-						int pad = spec.Width.Value - unumStr.Length;
-
-						if (spec.LeftAlign)
-							unumStr += new string(' ', pad);
-						else if (spec.ZeroPad)
-							unumStr = new string('0', pad) + unumStr;
-						else
-							unumStr = new string(' ', pad) + unumStr;
-					}
-
-					return unumStr;
-				}
-
-				// Hexadecimal (lowercase or uppercase)
 				case 'x':
 				case 'X':
-				{
-					var hexnum = ToUnsignedBits(arg);
-
-					string hexStr = hexnum.ToString(spec.Type == 'x' ? "x" : "X", CultureInfo.InvariantCulture);
-
-					if (spec.Precision.HasValue && hexStr.Length < spec.Precision.Value)
-						hexStr = new string('0', spec.Precision.Value - hexStr.Length) + hexStr;
-
-					// If the alternate (#) flag is given and the value is nonzero, prepend 0x or 0X.
-					if (spec.Alternate && hexnum != 0)
-						hexStr = (spec.Type == 'x' ? "0x" : "0X") + hexStr;
-
-					if (spec.Width.HasValue && hexStr.Length < spec.Width.Value)
-					{
-						int pad = spec.Width.Value - hexStr.Length;
-
-						if (spec.LeftAlign)
-							hexStr += new string(' ', pad);
-						else if (spec.ZeroPad)
-							hexStr = new string('0', pad) + hexStr;
-						else
-							hexStr = new string(' ', pad) + hexStr;
-					}
-
-					return hexStr;
-				}
-
-				// Octal – not built in, so we convert manually.
 				case 'o':
-				{
-					var onum = ToUnsignedBits(arg);
+					return FormatInteger((long)arg, spec);
 
-					string octStr = ConvertToOctal(onum);
-
-					if (spec.Precision.HasValue && octStr.Length < spec.Precision.Value)
-						octStr = new string('0', spec.Precision.Value - octStr.Length) + octStr;
-
-					if (spec.Width.HasValue && octStr.Length < spec.Width.Value)
-					{
-						int pad = spec.Width.Value - octStr.Length;
-
-						if (spec.LeftAlign)
-							octStr += new string(' ', pad);
-						else if (spec.ZeroPad)
-							octStr = new string('0', pad) + octStr;
-						else
-							octStr = new string(' ', pad) + octStr;
-					}
-
-					return octStr;
-				}
-
-				// Floating–point formats (f, e, E, g, G)
 				case 'f':
 				case 'F':
 				case 'e':
 				case 'E':
 				case 'g':
 				case 'G':
-				{
-					double d;
-
-					try
-					{
-						d = Convert.ToDouble(arg, CultureInfo.InvariantCulture);
-					}
-					catch
-					{
-						d = 0;
-					}
-
-					// Build a .NET numeric format string – e.g. "F2" or "E3".
-					string formatSpec = spec.Type.ToString();
-
-					if (spec.Precision.HasValue)
-						formatSpec += spec.Precision.Value.ToString();
-
-					string floatStr = d.ToString(formatSpec, CultureInfo.InvariantCulture);
-
-					if (d >= 0)
-					{
-						if (spec.Plus)
-							floatStr = "+" + floatStr;
-						else if (spec.Space)
-							floatStr = " " + floatStr;
-					}
-
-					if (spec.Width.HasValue && floatStr.Length < spec.Width.Value)
-					{
-						int pad = spec.Width.Value - floatStr.Length;
-
-						if (spec.LeftAlign)
-							floatStr += new string(' ', pad);
-						else if (spec.ZeroPad)
-							floatStr = new string('0', pad) + floatStr;
-						else
-							floatStr = new string(' ', pad) + floatStr;
-					}
-
-					return floatStr;
-				}
-
-				// Hexadecimal floating–point (a or A) – not exactly the same as C’s %a but a best–effort.
 				case 'a':
 				case 'A':
-				{
-					double d;
-
-					try
-					{
-						d = Convert.ToDouble(arg, CultureInfo.InvariantCulture);
-					}
-					catch
-					{
-						d = 0;
-					}
-
-					return FormatHexFloat(d, spec);
-				}
+					return FormatFloat((double)arg, spec);
 
 				// Character – treat the argument as an integer (or its numeric value) and convert to char.
 				case 'c':
@@ -2346,115 +1974,143 @@ namespace Keysharp.Builtins
 			}
 		}
 
-		/// <summary>
-		/// Converts a double value to a hexadecimal floating–point string (using the %a/%A style).
-		/// </summary>
-		private static string FormatHexFloat(double d, SpecInfo spec)
+		private const ulong DoubleFractionMask = (1UL << 52) - 1;
+
+		private static string FormatInteger(long number, SpecInfo spec)
 		{
-			// Determine if we should use uppercase letters.
-			var uppercase = spec.Type == 'A';
-			// Handle sign.
-			var signStr = "";
-
-			if (d < 0 || (d == 0 && 1.0 / d < 0))
+			var signed = spec.Type is 'd' or 'i';
+			var negative = signed && number < 0;
+			var magnitude = unchecked((ulong)(negative ? -number : number));
+			var digits = magnitude == 0 && spec.Precision == 0 ? "" : spec.Type switch
 			{
-				signStr = "-";
-				d = -d;
-			}
-			else if (spec.Plus)
-				signStr = "+";
-			else if (spec.Space)
-				signStr = " ";
+				'x' => magnitude.ToString("x", CultureInfo.InvariantCulture),
+				'X' => magnitude.ToString("X", CultureInfo.InvariantCulture),
+				'o' => Convert.ToString(unchecked((long)magnitude), 8),
+				_ => magnitude.ToString(CultureInfo.InvariantCulture)
+			};
 
-			if (double.IsNaN(d))
-				return signStr + (uppercase ? "NAN" : "nan");
+			if (spec.Precision is int precision)
+				digits = digits.PadLeft(precision, '0');
 
-			if (double.IsInfinity(d))
-				return signStr + (uppercase ? "INF" : "inf");
+			if (spec.Alternate && spec.Type == 'o' && !digits.StartsWith('0'))
+				digits = "0" + digits;
 
-			if (d == 0.0)
+			var sign = signed ? NumericSign(negative, spec) : "";
+			var prefix = spec.Alternate && magnitude != 0 ? spec.Type switch { 'x' => "0x", 'X' => "0X", _ => "" } : "";
+			return FormatNumericField(digits, sign, prefix, spec, spec.ZeroPad && spec.Precision == null);
+		}
+
+		private static string FormatFloat(double value, SpecInfo spec)
+		{
+			var negative = double.IsNegative(value);
+			var sign = NumericSign(negative, spec);
+
+			if (!double.IsFinite(value))
 			{
-				int prec = spec.Precision.HasValue ? spec.Precision.Value : 13;
-				string frac = prec > 0 ? "." + new string('0', prec) : "";
-				return signStr + (uppercase ? "0X0" : "0x0") + frac + (uppercase ? "P+0" : "p+0");
-			}
-
-			// Obtain the raw bits of the double.
-			long bits = BitConverter.DoubleToInt64Bits(d);
-			int exponentBits = (int)((bits >> 52) & 0x7FF);
-			long fractionBits = bits & ((1L << 52) - 1);
-			int exponentUnbiased;
-			bool isSubnormal = false;
-
-			if (exponentBits == 0)
-			{
-				isSubnormal = true;
-				exponentUnbiased = 1 - 1023;
-			}
-			else
-			{
-				exponentUnbiased = exponentBits - 1023;
-				fractionBits |= (1L << 52); // add the implicit 1 for normalized values
-			}
-
-			// Determine the desired number of hex digits after the point.
-			int totalHexDigits = spec.Precision.HasValue ? spec.Precision.Value : 13;
-			// For normalized numbers we show the value as “1.[fraction]”; for subnormals, as “0.[fraction]”
-			int intPart = isSubnormal ? 0 : 1;
-			// For a double, the fractional part is 52 bits = exactly 13 hex digits.
-			int fullFractionDigits = 13;
-			long fraction;
-
-			if (!isSubnormal)
-				fraction = fractionBits - (1L << 52);
-			else
-				fraction = fractionBits; // subnormals have no implicit bit
-
-			string fracStr;
-
-			if (totalHexDigits >= fullFractionDigits)
-			{
-				// Format the available 13 hex digits; if more were requested, pad with trailing zeros.
-				fracStr = fraction.ToString("x" + fullFractionDigits, CultureInfo.InvariantCulture);
-
-				if (totalHexDigits > fullFractionDigits)
-					fracStr += new string('0', totalHexDigits - fullFractionDigits);
-			}
-			else
-			{
-				// When fewer than 13 hex digits are requested, shift right and round.
-				int shift = (fullFractionDigits - totalHexDigits) * 4;
-				long truncated = fraction >> shift;
-				long remainder = fraction & ((1L << shift) - 1);
-
-				if (shift > 0 && remainder >= (1L << (shift - 1)))
+				const ulong quietBit = 1UL << 51;
+				var fraction = BitConverter.DoubleToUInt64Bits(value) & DoubleFractionMask;
+				// UCRT's printf spells the canonical negative quiet NaN as an indefinite value.
+				var special = fraction switch
 				{
-					truncated++;
-
-					if (truncated >= (1L << (totalHexDigits * 4)))
-					{
-						// Rounding causes carry into the integer part.
-						intPart++;
-						truncated = 0;
-					}
-				}
-
-				fracStr = truncated.ToString("x").PadLeft(totalHexDigits, '0');
+					0 => "inf",
+					quietBit when negative => "nan(ind)",
+					< quietBit => "nan(snan)",
+					_ => "nan"
+				};
+				return FormatNumericField(char.IsUpper(spec.Type) ? special.ToUpperInvariant() : special, sign, "", spec, false);
 			}
 
-			// If rounding caused the integer part to be 2 or more, re–normalize.
-			if (intPart > 1)
+			if (spec.Type is 'a' or 'A')
+				return FormatNumericField(FormatHexFloat(value, spec), sign, spec.Type == 'A' ? "0X" : "0x", spec, spec.ZeroPad);
+
+			var general = spec.Type is 'g' or 'G';
+			var precision = spec.Precision ?? 6;
+			if (general && precision == 0)
+				precision = 1;
+
+			var digits = Math.Abs(value).ToString(spec.Type + precision.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+			var exponent = digits.AsSpan().IndexOfAny('e', 'E');
+			// .NET pads e/E exponents to three digits, while printf uses two.
+			if (exponent >= 0 && spec.Type is ('e' or 'E') && digits[exponent + 2] == '0')
+				digits = digits.Remove(exponent + 2, 1);
+
+			if (spec.Alternate)
+				digits = FormatAlternateFloat(digits, exponent, general ? precision : 0);
+
+			return FormatNumericField(digits, sign, "", spec, spec.ZeroPad);
+		}
+
+		private static string FormatAlternateFloat(string digits, int exponent, int precision)
+		{
+			if (exponent < 0)
+				exponent = digits.Length;
+
+			var mantissa = digits.AsSpan(0, exponent);
+			var point = mantissa.Contains('.') ? "" : ".";
+			var zeros = 0;
+
+			if (precision > 0)
 			{
-				intPart = 1;
-				exponentUnbiased++;
+				var significant = 0;
+				foreach (var digit in mantissa)
+					if (char.IsAsciiDigit(digit) && (significant != 0 || digit != '0'))
+						significant++;
+
+				zeros = precision - Math.Max(significant, 1);
 			}
 
-			string intPartStr = intPart.ToString(uppercase ? "X" : "x");
-			string prefix = uppercase ? "0X" : "0x";
-			string pChar = uppercase ? "P" : "p";
-			string fracPart = (totalHexDigits > 0) ? "." + (uppercase ? fracStr.ToUpperInvariant() : fracStr) : "";
-			string expStr = (exponentUnbiased >= 0 ? "+" : "") + exponentUnbiased.ToString();
-			return signStr + prefix + intPartStr + fracPart + pChar + expStr;
+			return point.Length == 0 && zeros <= 0 ? digits
+				: string.Concat(mantissa, point, zeros > 0 ? new string('0', zeros) : "", digits.AsSpan(exponent));
+		}
+
+		private static string FormatHexFloat(double value, SpecInfo spec)
+		{
+			const int fullPrecision = 13;
+			var bits = BitConverter.DoubleToUInt64Bits(value);
+			var fraction = bits & DoubleFractionMask;
+			var biasedExponent = (int)((bits >> 52) & 0x7FF);
+			var exponent = biasedExponent != 0 ? biasedExponent - 1023 : fraction == 0 ? 0 : -1022;
+			var significand = biasedExponent != 0 ? fraction | 1UL << 52 : fraction;
+			var precision = spec.Precision ?? fullPrecision;
+			var writtenPrecision = Math.Min(precision, fullPrecision);
+			var fractionWidth = writtenPrecision * 4;
+			var shift = 52 - fractionWidth;
+
+			if (shift > 0)
+			{
+				var remainder = significand & ((1UL << shift) - 1);
+				var midpoint = 1UL << (shift - 1);
+				significand >>= shift;
+				// A tie rounds to even, and carry changes the leading digit without changing the exponent.
+				if (remainder > midpoint || remainder == midpoint && (significand & 1) != 0)
+					significand++;
+			}
+
+			var uppercase = spec.Type == 'A';
+			var whole = (significand >> fractionWidth).ToString(CultureInfo.InvariantCulture);
+			var fractionText = writtenPrecision == 0 ? ""
+				: (significand & ((1UL << fractionWidth) - 1)).ToString((uppercase ? "X" : "x") + writtenPrecision, CultureInfo.InvariantCulture);
+
+			if (precision > writtenPrecision)
+				fractionText += new string('0', precision - writtenPrecision);
+
+			return whole + (precision > 0 || spec.Alternate ? "." : "") + fractionText + (uppercase ? "P" : "p")
+				+ (exponent >= 0 ? "+" : "") + exponent.ToString(CultureInfo.InvariantCulture);
+		}
+
+		private static string NumericSign(bool negative, SpecInfo spec) => negative ? "-" : spec.Plus ? "+" : spec.Space ? " " : "";
+
+		private static string FormatNumericField(string digits, string sign, string prefix, SpecInfo spec, bool zeroPad)
+		{
+			var padding = spec.Width.GetValueOrDefault() - digits.Length - sign.Length - prefix.Length;
+
+			if (padding <= 0)
+				return sign + prefix + digits;
+
+			if (spec.LeftAlign)
+				return sign + prefix + digits + new string(' ', padding);
+
+			return zeroPad ? sign + prefix + new string('0', padding) + digits : new string(' ', padding) + sign + prefix + digits;
 		}
 
 		/// <summary>

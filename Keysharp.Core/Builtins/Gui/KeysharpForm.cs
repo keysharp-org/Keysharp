@@ -25,6 +25,7 @@ namespace Keysharp.Builtins
 		internal bool roundedCorners;
 		private bool toolWindow;
 		private bool closingFromDestroy;
+		internal bool IsDestroyed => closingFromDestroy || IsDisposed;
 		private nint ownerHwnd;
 #if WINDOWS
 		private bool sizingBorder;
@@ -157,7 +158,7 @@ namespace Keysharp.Builtins
 		protected override void CreateHandle()
 		{
 			//A destroyed Gui's window is not made again, whether Destroy closed it or Windows destroyed it.
-			if (IsDisposed || IsHandleCreated || closingFromDestroy) return;
+			if (IsDestroyed || IsHandleCreated) return;
 			base.CreateHandle();
 
 			//Form.CreateHandle resets the owner to its own Owner, which a Gui never sets.

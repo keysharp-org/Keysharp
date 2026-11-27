@@ -21,7 +21,7 @@ namespace Keysharp.Builtins
 		public object Count => match != null ? match.CaptureCount : Math.Max(0, netMatch.Groups.Count - 1);
 
 		/// <summary>The name set by the last encountered <c>(*MARK)</c>, or empty. The .NET engine has no marks.</summary>
-		public object Mark => match != null ? match.Mark : "";
+		public object Mark => match?.Mark ?? "";
 
 		/// <summary>Every group including the whole match at 0, which is the span enumeration walks.</summary>
 		private int GroupCount => match != null ? match.Groups.Count : netMatch.Groups.Count;
@@ -54,7 +54,9 @@ namespace Keysharp.Builtins
 
 		public long get_Len(object obj = null) => Len(obj);
 
-		public long Len(object obj) => TryGetGroup(obj, "Len", out var g) ? g.Length : DefaultErrorLong;
+		public long Len(object obj = null) => TryGetGroup(obj, "Len", out var g) ? g.Length : DefaultErrorLong;
+
+		public string get_Name(object obj) => Name(obj);
 
 		// The pattern's name for the subpattern, whether or not it participated, as in AutoHotkey.
 		public string Name(object obj) => TryGetGroup(obj, "Name", out var g) ? g.Name : DefaultErrorString;

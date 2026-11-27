@@ -13,6 +13,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object Add(params object[] items)
 			{
+				ThrowIfDestroyed();
+
 				if (items.Length > 0 && items[0] is Array arr)
 					items = arr.array.ToArray();
 
@@ -57,6 +59,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object Choose(object value)
 			{
+				ThrowIfDestroyed();
+
 				if (value is double number)
 					value = Script.FormatFloat(number);
 
@@ -182,6 +186,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object Delete(object index = null)
 			{
+				ThrowIfDestroyed();
+
 				if (!index.CoerceInt(out var position))
 					return DefaultObject;
 
@@ -250,6 +256,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object UseTab(object value = null, object exactMatch = null)
 			{
+				ThrowIfDestroyed();
+
 				if (Ctrl is not KeysharpTabControl tc || Gui is not Keysharp.Builtins.Gui g)
 					return DefaultObject;
 
@@ -294,6 +302,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public long SetImageList(object imageListID)
 			{
+				ThrowIfDestroyed();
+
 				if (!imageListID.CoerceLong(out var id) || Ctrl is not KeysharpTabControl tc || ImageLists.IL_Get(id) is not ImageList il)
 					return 0L;
 
@@ -308,6 +318,8 @@ namespace Keysharp.Builtins
 			/// </summary>
 			public object SetTabIcon(object tabIndex, object imageIndex)
 			{
+				ThrowIfDestroyed();
+
 				if (!tabIndex.CoerceInt(out var tab) || !imageIndex.CoerceInt(out var image))
 					return DefaultObject;
 

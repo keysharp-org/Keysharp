@@ -12,7 +12,7 @@ namespace Keysharp.Builtins
 			private bool listViewCheckClickActive;
 			private bool listViewMouseSelectPending;
 			[RequiresUIThread]
-			public string ClassNN => _control is Window && WindowQuery.CreateWindow(_control.Handle) is WindowInfoBase wi ? wi.ClassNN : "";
+			public string ClassNN { get { ThrowIfDestroyed(); return _control is Window && WindowQuery.CreateWindow(_control.Handle) is WindowInfoBase wi ? wi.ClassNN : ""; } }
 
 			public object Gui => gui != null && gui.TryGetTarget(out var g) ? g : Errors.ErrorOccurred("GUI control's parent GUI is no longer available.");
 
@@ -26,6 +26,8 @@ namespace Keysharp.Builtins
 			{
 				get
 				{
+					ThrowIfDestroyed();
+
 					if (Hwnd == 0)
 						return "";
 					return WindowQuery.CreateWindow((nint)Hwnd) is WindowInfoBase wi ? wi.NetClassNN : "";
@@ -38,9 +40,11 @@ namespace Keysharp.Builtins
 				// A control's parent is either the container control holding it (a GroupBox or Tab page) or the
 				// GUI's own form. Return the script object in both cases: handing back the toolkit control would
 				// give a script an object with no script semantics, and it could not be assigned back here.
-				get => ParentObject(_control?.Parent);
+				get { ThrowIfDestroyed(); return ParentObject(_control?.Parent); }
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (_control == null)
 						return;
 
@@ -56,8 +60,7 @@ namespace Keysharp.Builtins
 			{
 				get
 				{
-					if (_control == null)
-						return Errors.ErrorOccurred("GUI control is no longer available.");
+					ThrowIfDestroyed();
 
 					if (_control is KeysharpListBox lb)
 					{
@@ -89,8 +92,7 @@ namespace Keysharp.Builtins
 				}
 				set
 				{
-					if (_control == null)
-						return;
+					ThrowIfDestroyed();
 
 					if (!value.CoerceString(out var s))
 						return;
@@ -107,7 +109,7 @@ namespace Keysharp.Builtins
 					else
 						_control.Text = s;
 
-					if (ParentForm?.Visible == true)
+					if (ParentForm is { Visible: true })
 						_control.Invalidate();
 				}
 			}
@@ -117,6 +119,8 @@ namespace Keysharp.Builtins
 			{
 				get
 				{
+					ThrowIfDestroyed();
+
 					if (_control is KeysharpUpDown upDown)
 						return (long)upDown.Value;
 					else if (_control is KeysharpNumericUpDown nud)
@@ -180,6 +184,8 @@ namespace Keysharp.Builtins
 				}
 				set
 				{
+					ThrowIfDestroyed();
+
 					if (!value.CoerceString(out var val))
 						return;
 
@@ -191,10 +197,15 @@ namespace Keysharp.Builtins
 						upDown.Value = position;
 					}
 					else if (_control is KeysharpNumericUpDown nud)
-						nud.Value = (double)value.ParseDouble().Value;
+					{
+						if (!TryGetUpDownValue(value, out var number))
+							return;
+
+						nud.Value = Math.Clamp(number, nud.Minimum, nud.Maximum);
+					}
 					else if (_control is KeysharpCheckBox cb)
 					{
-						if (!value.CoerceInt(out var ival))
+						if (!TryGetCheckValue(value, true, out var state))
 							return;
 
 						//Assigning Checked raises CheckedChanged, where the Click handlers hang. Only the user
@@ -204,8 +215,7 @@ namespace Keysharp.Builtins
 
 						try
 						{
-							cb.CheckState = ival == -1 ? CheckState.Indeterminate
-											: (Options.OnOff(value) ?? false) ? CheckState.Checked : CheckState.Unchecked;
+							cb.CheckState = state == -1 ? CheckState.Indeterminate : state == 1 ? CheckState.Checked : CheckState.Unchecked;
 						}
 						finally
 						{
@@ -213,7 +223,12 @@ namespace Keysharp.Builtins
 						}
 					}
 					else if (_control is KeysharpRadioButton rb)
-						rb.Checked = Options.OnOff(value) ?? false;
+					{
+						if (!TryGetCheckValue(value, false, out var state))
+							return;
+
+						rb.Checked = state == 1;
+					}
 					else if (this is List list && _control is KeysharpListBox or KeysharpComboBox)
 					{
 						if (!value.CoerceLong(out var position))
@@ -223,29 +238,21 @@ namespace Keysharp.Builtins
 					}
 					else if (_control is KeysharpDateTimePicker dtp)
 					{
-						if (val?.Length == 0)
-							return;
-						else
-							dtp.Value = Conversions.ToDateTime(val);
+						if (val.Length != 0 && TryGetDateValue(val, value, out var date) && date >= dtp.MinDate && date <= dtp.MaxDate)
+							dtp.Value = date;
 					}
 					else if (_control is KeysharpMonthCalendar mc)
 					{
-						Conversions.ParseRange(val, out var dtlow, out var dthigh);
-
-						if (dtlow == System.DateTime.MinValue)
-							dtlow = dthigh;
-
-						if (dthigh == System.DateTime.MaxValue)
-							dthigh = dtlow;
-
-						mc.SelectedDate = dtlow;
+						if (TryGetCalendarValue(val, value, out var start, out _)
+							&& start.Date >= mc.MinDate.Date && start.Date <= mc.MaxDate.Date)
+							mc.SelectedDate = start.Date;
 					}
 					else if (_control is KeysharpTrackBar tb)
 					{
-						if (!value.CoerceInt(out var ival))
+						if (!value.CoerceInt(out var position))
 							return;
 
-						tb.Value = ival;
+						tb.Value = Math.Clamp(position, tb.Minimum, tb.Maximum);
 					}
 					else if (_control is KeysharpProgressBar pb)
 					{
@@ -255,12 +262,7 @@ namespace Keysharp.Builtins
 						pb.Value = ival;
 					}
 					else if (_control is KeysharpTabControl tc)
-					{
-						if (!value.CoerceInt(out var ival))
-							return;
-
-						tc.SelectedIndex = ival - 1;
-					}
+						SetTabValue(tc, value);
 					else if (_control is KeysharpStatusStrip)
 						_ = Errors.ErrorOccurred("Invalid usage.");
 					else if (_control is KeysharpPictureBox pic)
@@ -270,7 +272,7 @@ namespace Keysharp.Builtins
 					else if (_control != null)
 						_control.Text = val;
 
-					if (ParentForm?.Visible == true)
+					if (ParentForm is { Visible: true })
 						_control.Invalidate();
 				}
 			}
@@ -419,14 +421,22 @@ namespace Keysharp.Builtins
 			//WM_COMMAND and WM_NOTIFY are Win32 concepts with no Eto/GTK/Cocoa equivalent, so this is accepted
 			//(so a cross-platform script still loads) but never fires.
 			[RequiresUIThread]
-			public object OnCommand(object notifyCode, object callback, object addRemove = null) => CheckUnfired(callback, addRemove, 1);
+			public object OnCommand(object notifyCode, object callback, object addRemove = null)
+			{
+				ThrowIfDestroyed();
+				return CheckUnfired(callback, addRemove, 1);
+			}
 
 			//Boxed, because the shared GuiHelper.CallMessageHandler consumes the Windows overload's object
 			//return, and that one carries the WM_COMMAND/WM_NOTIFY reflection this platform has no use for.
 			internal object InvokeMessageHandlers(ref Message m) => InvokeWindowMessageHandlers(ref m);
 
 			[RequiresUIThread]
-			public object OnNotify(object notifyCode, object callback, object addRemove = null) => CheckUnfired(callback, addRemove, 2);
+			public object OnNotify(object notifyCode, object callback, object addRemove = null)
+			{
+				ThrowIfDestroyed();
+				return CheckUnfired(callback, addRemove, 2);
+			}
 
 			//Checked as Windows checks it, so a registration refused there is refused here too.
 			private object CheckUnfired(object callback, object addRemove, int argCount)
@@ -440,6 +450,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Opt(object options)
 			{
+				ThrowIfDestroyed();
+
 				if (gui == null || !gui.TryGetTarget(out var g))
 					return Errors.ErrorOccurred("GUI control's parent GUI is no longer available.");
 
@@ -770,6 +782,8 @@ namespace Keysharp.Builtins
 			[RequiresUIThread]
 			public object Redraw()
 			{
+				ThrowIfDestroyed();
+
 				_control.Invalidate();
 				return DefaultObject;
 			}
