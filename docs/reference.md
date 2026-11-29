@@ -371,7 +371,7 @@ Status legend:
 - 🟠 Planned: Not implemented yet, but intended
 - 🔴 Unsupported: Not supported
 - ⚪ Unknown: Not yet verified
-- `Partial*` on non-Windows `Control*()` functions means script-owned Keysharp controls are supported, but controls in foreign applications are not. On Linux, `ControlSendText()` also supports local text-console targets.
+- `Partial*` on non-Windows `Control*()` functions means script-owned Keysharp controls are supported, but controls in foreign applications are not. On Linux, `ControlSendText()` also supports local text-console targets. On macOS, `Control*()` functions marked `Partial` without the asterisk also reach controls in other applications through Accessibility.
 
 | Capability | Windows | Linux (X11) | Linux (Wayland) | macOS | Notes |
 |---|---|---|---|---|---|

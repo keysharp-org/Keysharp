@@ -8,7 +8,7 @@ Status legend:
 - 🟠 Planned: Not implemented yet, but intended
 - 🔴 Unsupported: Not supported
 - ⚪ Unknown: Not yet verified
-- `Partial*` on non-Windows `Control*()` functions means script-owned Keysharp controls are supported, but controls in foreign applications are not. On Linux, `ControlSendText()` also supports local text-console targets.
+- `Partial*` on non-Windows `Control*()` functions means script-owned Keysharp controls are supported, but controls in foreign applications are not. On Linux, `ControlSendText()` also supports local text-console targets. On macOS, `Control*()` functions marked `Partial` without the asterisk also reach controls in other applications through Accessibility.
 
 | Capability | Windows | Linux (X11) | Linux (Wayland) | macOS | Notes |
 |---|---|---|---|---|---|
@@ -402,37 +402,37 @@ Status legend:
 | contains | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Substring containment operator. |
 | Continue | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Skips to the next loop iteration. |
 | ControlAddItem() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlAddItem function adds a new entry at the bottom of a list box, combo box, or drop-down list. |
-| ControlChooseIndex() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlChooseIndex function selects an entry in a list box, combo box, or drop-down list, or a tab control page, by index. |
-| ControlChooseString() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlChooseString function selects an entry in a list box, combo box, or drop-down list, or a tab control page, by string. |
-| ControlClick() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlClick function sends a mouse button or mouse wheel event to a window or control. |
+| ControlChooseIndex() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlChooseIndex function selects an entry in a list box, combo box, or drop-down list, or a tab control page, by index. |
+| ControlChooseString() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlChooseString function selects an entry in a list box, combo box, or drop-down list, or a tab control page, by string. |
+| ControlClick() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlClick function sends a mouse button or mouse wheel event to a window or control. |
 | ControlDeleteItem() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlDeleteItem function deletes an entry from a list box, combo box, or drop-down list by index. |
-| ControlFindItem() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlFindItem function searches for an entry in a list box, combo box, or drop-down list by string, and returns its index. |
-| ControlFocus() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlFocus function sets keyboard focus to a control. |
-| ControlGetChecked() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetChecked function returns 1 if a check box or radio button is checked, or 0 if unchecked. |
-| ControlGetChoice() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetChoice function returns the text of the currently selected entry in a list box, combo box, or drop-down list. |
-| ControlGetClassNN() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | Returns the class name and sequence number among the resolved target window's descendants. A direct control handle uses its containing top-level window for numbering. |
-| ControlGetEnabled() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetEnabled function returns 1 if a control is enabled, or 0 if disabled. |
+| ControlFindItem() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlFindItem function searches for an entry in a list box, combo box, or drop-down list by string, and returns its index. |
+| ControlFocus() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlFocus function sets keyboard focus to a control. |
+| ControlGetChecked() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetChecked function returns 1 if a check box or radio button is checked, or 0 if unchecked. |
+| ControlGetChoice() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetChoice function returns the text of the currently selected entry in a list box, combo box, or drop-down list. |
+| ControlGetClassNN() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | Returns the class name and sequence number among the resolved target window's descendants. A direct control handle uses its containing top-level window for numbering. |
+| ControlGetEnabled() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetEnabled function returns 1 if a control is enabled, or 0 if disabled. |
 | ControlGetExStyle() | 🟢 Full | 🔴 Unsupported | 🔴 Unsupported | 🔴 Unsupported | Returns the extended style of a control. Off Windows, script-owned child controls return 0; a top-level GUI reports its projected window extended styles. |
 | ControlGetFocus() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetFocus function retrieves which control of the target window has keyboard focus, if any. |
 | ControlGetHwnd() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetHwnd function returns the window handle (HWND) of a control. |
-| ControlGetIndex() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetIndex function returns the index of the currently selected entry in a list box, combo box, or drop-down list, or the index of the active page in a tab control. |
-| ControlGetItems() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetItems function returns an array of entries from a list box, combo box, or drop-down list. |
-| ControlGetPos() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | Retrieves a control's position relative to the resolved target window's client area and its size. A direct control handle or omitted ControlID uses the control's containing top-level window's client area. Nested container offsets are included. Off Windows, position queries cover script-owned toolkit controls only. |
+| ControlGetIndex() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetIndex function returns the index of the currently selected entry in a list box, combo box, or drop-down list, or the index of the active page in a tab control. |
+| ControlGetItems() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetItems function returns an array of entries from a list box, combo box, or drop-down list. |
+| ControlGetPos() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | Retrieves a control's position relative to the resolved target window's client area and its size. A direct control handle or omitted ControlID uses the control's containing top-level window's client area. Nested container offsets are included. Off Windows, position queries cover script-owned toolkit controls only. |
 | ControlGetStyle() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | Returns the style of a control. Off Windows, a script-created control reports WS_CHILD, WS_VISIBLE and WS_DISABLED; other style bits are not reported. |
-| ControlGetText() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetText function retrieves text from a control. |
-| ControlGetVisible() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlGetVisible function returns 1 if a control is visible, or 0 if hidden. |
+| ControlGetText() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetText function retrieves text from a control. |
+| ControlGetVisible() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlGetVisible function returns 1 if a control is visible, or 0 if hidden. |
 | ControlHide() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlHide function hides a control. |
-| ControlHideDropDown() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlHideDropDown function hides the popup list of a combo box or drop-down list. |
-| ControlMove() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | Moves and/or resizes a control using the same target-client coordinates as ControlGetPos, including controls in nested containers. A direct control handle or omitted ControlID uses the control's containing top-level window's client area. Omitted position and size axes stay unchanged. Off Windows, toolkit controls use this mapping; native window movement remains limited by the desktop backend. |
+| ControlHideDropDown() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlHideDropDown function hides the popup list of a combo box or drop-down list. |
+| ControlMove() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | Moves and/or resizes a control using the same target-client coordinates as ControlGetPos, including controls in nested containers. A direct control handle or omitted ControlID uses the control's containing top-level window's client area. Omitted position and size axes stay unchanged. Off Windows, toolkit controls use this mapping; native window movement remains limited by the desktop backend. |
 | ControlSend() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | Sends keystrokes. Linux supports owned GTK controls. macOS supports owned controls and foreign windows: omitted ControlID uses the focused control; EditN uses a bounded role-only Accessibility search. Other foreign selectors are unsupported. Foreign delivery requires InputControl and verified focus; background sending depends on the application. |
 | ControlSendText() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | Sends literal text to owned GTK/AppKit controls and qualifying Linux /dev/tty1 through /dev/tty63 consoles. Foreign macOS windows use their focused control or EditN with bounded role-only lookup; other selectors are unsupported. Foreign delivery requires InputControl and verified focus; background sending depends on the application. See reference for console requirements. |
-| ControlSetChecked() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlSetChecked function checks or unchecks a check box or radio button. |
-| ControlSetEnabled() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlSetEnabled function enables or disables a control. |
+| ControlSetChecked() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlSetChecked function checks or unchecks a check box or radio button. |
+| ControlSetEnabled() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlSetEnabled function enables or disables a control. |
 | ControlSetExStyle() | 🟢 Full | 🔴 Unsupported | 🔴 Unsupported | 🔴 Unsupported | The ControlSetStyle and ControlSetExStyle functions change the style or extended style of a control. Eto controls have no Win32 style word, so the value is parsed and accepted on non-Windows platforms but has no effect. |
 | ControlSetStyle() | 🟢 Full | 🔴 Unsupported | 🔴 Unsupported | 🔴 Unsupported | The ControlSetStyle and ControlSetExStyle functions change the style or extended style of a control. Eto controls have no Win32 style word, so the value is parsed and accepted on non-Windows platforms but has no effect. |
-| ControlSetText() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlSetText function changes the text of a control. |
+| ControlSetText() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlSetText function changes the text of a control. |
 | ControlShow() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlShow function shows a control if it was previously hidden. |
-| ControlShowDropDown() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial* | The ControlShowDropDown function shows the popup list of a combo box or drop-down list. |
+| ControlShowDropDown() | 🟢 Full | 🟡 Partial* | 🟡 Partial* | 🟡 Partial | The ControlShowDropDown function shows the popup list of a combo box or drop-down list. |
 | CoordMode() | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The CoordMode function sets coordinate mode for various built-in functions to be relative to either the active window or the screen. |
 | CoordWindow | 🟢 Full | ⚪ Unknown | ⚪ Unknown | 🟡 Partial | Pseudo-thread window coordinate scope with Client defaults, nesting and Current/Hwnd inspection. Ends through using, __Delete, collection or thread exit. A destroyed owned Gui invalidates its scope immediately. macOS provides exact Client coordinates for script-owned GUIs; foreign windows treat Client as Window and use the outer frame origin. |
 | Copilot declaration/remap alias | 🟢 Full | 🟡 Partial | 🟡 Partial | 🟡 Partial | Keysharp extension: in static hotkey and remap declarations only, `Copilot` lowers to the generic `<#<+F23` chord. When used as a remap source, the firmware-generated LWin and LShift modifiers are released but not restored. It is intentionally not a runtime key name for Hotkey(), Send, KeyWait, GetKeyState, InputHook or related APIs. There is no Office alias. |

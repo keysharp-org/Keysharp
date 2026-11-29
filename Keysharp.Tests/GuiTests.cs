@@ -3438,4 +3438,157 @@ public class GuiTests : TestRunner
 	}
 #endif
 #endif
+
+	[Test, Category("Gui"), Category("Internal"), Category("Curated"), NonParallelizable]
+	public void ControlListLookupHelpersMatchExactAndPrefix()
+	{
+		var items = new[] { "Alpha", "Beta", "Beta Two", "Gamma" };
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.FindExactListItemIndex(items, "beta"), Is.EqualTo(1));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.FindExactListItemIndex(items, "Be"), Is.EqualTo(-1));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.FindPrefixListItemIndex(items, "be"), Is.EqualTo(1));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.FindPrefixListItemIndex(items, "Beta "), Is.EqualTo(2));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.FindPrefixListItemIndex(items, "Delta"), Is.EqualTo(-1));
+	}
+
+#if OSX
+	[Test, Category("Gui"), Category("Internal"), Category("Curated"), NonParallelizable]
+	public void ControlClickMapsMacButtonsAndWheelInputs()
+	{
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_LBUTTON, out var isWheel, out _, out _, out var btn), Is.True);
+		Assert.That((isWheel, btn), Is.EqualTo((false, 1u)));
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_RBUTTON, out isWheel, out _, out _, out btn), Is.True);
+		Assert.That((isWheel, btn), Is.EqualTo((false, 2u)));
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_XBUTTON2, out isWheel, out _, out _, out btn), Is.True);
+		Assert.That((isWheel, btn), Is.EqualTo((false, 5u)));
+
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_WHEEL_UP, out isWheel, out var delta, out var horiz, out _), Is.True);
+		Assert.That((isWheel, horiz, delta), Is.EqualTo((true, false, (short)120)));
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_WHEEL_DOWN, out isWheel, out delta, out horiz, out _), Is.True);
+		Assert.That((isWheel, horiz, delta), Is.EqualTo((true, false, (short)-120)));
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_WHEEL_LEFT, out isWheel, out delta, out horiz, out _), Is.True);
+		Assert.That((isWheel, horiz, delta), Is.EqualTo((true, true, (short)-120)));
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(Keysharp.Internals.Input.Keyboard.VirtualKeys.VK_WHEEL_RIGHT, out isWheel, out delta, out horiz, out _), Is.True);
+		Assert.That((isWheel, horiz, delta), Is.EqualTo((true, true, (short)120)));
+		Assert.That(Keysharp.Internals.Os.Unix.ControlManager.TryMapMacControlClickInput(0x41, out _, out _, out _, out _), Is.False);
+	}
+#endif
+
+//MacControlSelector lives under Internals/Window/MacOS, which Linux builds leave out.
+#if !LINUX
+	[Test, Category("Gui"), Category("Internal"), Category("Curated"), NonParallelizable]
+	public void MacControlSelectorIdentifiesComboAndPopUpRoles()
+	{
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsComboOrPopUpRole("AXComboBox"), Is.True);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsComboOrPopUpRole("AXPopUpButton"), Is.True);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsComboOrPopUpRole("AXList"), Is.False);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsComboOrPopUpRole(null), Is.False);
+	}
+
+	[Test, Category("Gui"), Category("Internal"), Category("Curated"), NonParallelizable]
+	public void MacControlSelectorCollectsWindowTextsWithCheckboxCaption()
+	{
+		var candidates = new[]
+		{
+			new Keysharp.Internals.Window.MacOS.MacControlCandidate("AXStaticText", "", "", "", "Prefs"),
+			new Keysharp.Internals.Window.MacOS.MacControlCandidate("AXTextField", "", "", "", "hello world"),
+			new Keysharp.Internals.Window.MacOS.MacControlCandidate("AXCheckBox", "Enable Auto", "", "", "1"),
+			new Keysharp.Internals.Window.MacOS.MacControlCandidate("AXButton", "Save", "", "", "")
+		};
+
+		var lines = Keysharp.Internals.Window.MacOS.MacControlSelector.CollectWindowTexts("Prefs", candidates);
+		Assert.That(lines, Is.EqualTo(new[] { "Prefs", "hello world", "Enable Auto", "Save" }));
+	}
+
+	[Test, Category("Gui"), Category("Internal"), Category("Curated"), NonParallelizable]
+	public void ControlManagerTextEditHelpersComputeLinesColumnsAndPaste()
+	{
+		const string sample = "alpha\r\nbeta\ngamma";
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.CountTextLines(sample), Is.EqualTo(3));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryGetTextLine(sample, 1, out var l1, out _), Is.True);
+		Assert.That(l1, Is.EqualTo("alpha"));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryGetTextLine(sample, 3, out var l3, out _), Is.True);
+		Assert.That(l3, Is.EqualTo("gamma"));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryGetTextLine(sample, 4, out _, out var total), Is.False);
+		Assert.That(total, Is.EqualTo(3));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.ComputeLineFromOffset(sample, 9), Is.EqualTo(2));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.ComputeColFromOffset(sample, 9), Is.EqualTo(3));
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.ApplyTextPaste("hello world", 6, 5, "macOS"), Is.EqualTo("hello macOS"));
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsTextEditRole("AXTextField"), Is.True);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsTextEditRole("AXTextArea"), Is.True);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsTextEditRole("AXButton"), Is.False);
+	}
+
+	[Test, Category("Gui"), Category("Internal"), Category("Curated"), NonParallelizable]
+	public void ControlManagerListViewHelpersParseOptionsAndFormatRows()
+	{
+		var rows = new IReadOnlyList<string>[]
+		{
+			["Alice", "Admin"],
+			["Bob", "User"],
+			["Cara", "Guest"]
+		};
+		var selected = new[] { 0, 2 };
+
+		var allOpts = Keysharp.Internals.Os.ControlManagerBase.ParseListViewQueryOptions("");
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryEvaluateListViewRows(rows, 2, 1, selected, in allOpts, out var allRes, out _), Is.True);
+		Assert.That(allRes, Is.EqualTo("Alice\tAdmin\nBob\tUser\nCara\tGuest"));
+
+		var selCol2 = Keysharp.Internals.Os.ControlManagerBase.ParseListViewQueryOptions("Selected Col2");
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryEvaluateListViewRows(rows, 2, 1, selected, in selCol2, out var selColRes, out _), Is.True);
+		Assert.That(selColRes, Is.EqualTo("Admin\nGuest"));
+
+		var countFocused = Keysharp.Internals.Os.ControlManagerBase.ParseListViewQueryOptions("Count Focused");
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryEvaluateListViewRows(rows, 2, 1, selected, in countFocused, out var countFocusedRes, out _), Is.True);
+		Assert.That(countFocusedRes, Is.EqualTo(2L));
+
+		var countCols = Keysharp.Internals.Os.ControlManagerBase.ParseListViewQueryOptions("Count Col");
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryEvaluateListViewRows(rows, 2, 1, selected, in countCols, out var countColsRes, out _), Is.True);
+		Assert.That(countColsRes, Is.EqualTo(2L));
+
+		var badCol = Keysharp.Internals.Os.ControlManagerBase.ParseListViewQueryOptions("Col3");
+		Assert.That(Keysharp.Internals.Os.ControlManagerBase.TryEvaluateListViewRows(rows, 2, 1, selected, in badCol, out _, out var colCount), Is.False);
+		Assert.That(colCount, Is.EqualTo(2));
+
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsListViewRole("AXTable"), Is.True);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsListViewRole("AXOutline"), Is.True);
+		Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.IsListViewRole("AXButton"), Is.False);
+	}
+#endif
+
+	[Test, Category("Internal"), Category("Curated")]
+	public void ControlManagerMergeControlMoveBoundsMergesOmittedAxes()
+	{
+		var current = new Rectangle(120, 240, 80, 30);
+		var origin = new Point(100, 200);
+
+		var posOnly = Keysharp.Internals.Os.ControlManagerBase.MergeControlMoveBounds(
+			current, origin, 45, int.MinValue, int.MinValue, 60, out var setPos, out var setSize);
+		Assert.IsTrue(setPos);
+		Assert.IsTrue(setSize);
+		Assert.That(posOnly, Is.EqualTo(new Rectangle(145, 240, 80, 60)));
+
+		var sizeOnly = Keysharp.Internals.Os.ControlManagerBase.MergeControlMoveBounds(
+			current, origin, int.MinValue, int.MinValue, 150, int.MinValue, out var setPos2, out var setSize2);
+		Assert.IsFalse(setPos2);
+		Assert.IsTrue(setSize2);
+		Assert.That(sizeOnly, Is.EqualTo(new Rectangle(120, 240, 150, 30)));
+	}
+
+	[Test, Category("Internal"), Category("Curated")]
+	public void ControlManagerMacAccessibilityVisibleHelperChecksHiddenAndBounds()
+	{
+		Assert.IsTrue(Keysharp.Internals.Os.ControlManagerBase.IsMacAccessibilityControlVisible(false, false, new Rectangle(10, 20, 80, 24)));
+		Assert.IsTrue(Keysharp.Internals.Os.ControlManagerBase.IsMacAccessibilityControlVisible(true, false, new Rectangle(10, 20, 80, 24)));
+		Assert.IsFalse(Keysharp.Internals.Os.ControlManagerBase.IsMacAccessibilityControlVisible(true, true, new Rectangle(10, 20, 80, 24)));
+		Assert.IsFalse(Keysharp.Internals.Os.ControlManagerBase.IsMacAccessibilityControlVisible(false, false, new Rectangle(10, 20, 0, 24)));
+	}
+
+	[Test, Category("Internal"), Category("Curated")]
+	public void ControlManagerResolveToggleValueComputesOnOffAndToggleStates()
+	{
+		Assert.IsTrue(Keysharp.Internals.Os.ControlManagerBase.ResolveToggleValue(ToggleValueType.On, false));
+		Assert.IsFalse(Keysharp.Internals.Os.ControlManagerBase.ResolveToggleValue(ToggleValueType.Off, true));
+		Assert.IsTrue(Keysharp.Internals.Os.ControlManagerBase.ResolveToggleValue(ToggleValueType.Toggle, false));
+		Assert.IsFalse(Keysharp.Internals.Os.ControlManagerBase.ResolveToggleValue(ToggleValueType.Toggle, true));
+	}
 }

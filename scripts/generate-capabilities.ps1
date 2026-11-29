@@ -38,13 +38,20 @@ function BuildTableLines($inputRows) {
 		"|---|---|---|---|---|---|"
 	)
 
+	# Control*() functions that also reach controls in other macOS applications through Accessibility.
+	$macForeignControlFeatures = @(
+		'ControlChooseIndex()', 'ControlChooseString()', 'ControlClick()', 'ControlFindItem()', 'ControlFocus()',
+		'ControlGetChecked()', 'ControlGetChoice()', 'ControlGetClassNN()', 'ControlGetEnabled()', 'ControlGetIndex()',
+		'ControlGetItems()', 'ControlGetPos()', 'ControlGetText()', 'ControlGetVisible()', 'ControlHideDropDown()',
+		'ControlMove()', 'ControlSend()', 'ControlSendText()', 'ControlSetChecked()', 'ControlSetEnabled()',
+		'ControlSetText()', 'ControlShowDropDown()')
 	$out = New-Object System.Collections.Generic.List[string]
 	foreach ($line in $header) { $out.Add($line) }
 	foreach ($row in $inputRows) {
 		$feature = EscapeMdCell([string]$row.feature)
 		$notes = EscapeMdCell([string]$row.notes)
 		$scriptOwnedControlOnly = [string]$row.feature -match '^Control.*\(\)$'
-		$macOwnedControlOnly = $scriptOwnedControlOnly -and ($row.feature -notin @('ControlSend()', 'ControlSendText()'))
+		$macOwnedControlOnly = $scriptOwnedControlOnly -and ($row.feature -notin $macForeignControlFeatures)
 		$out.Add("| $feature | $(StatusIcon $row.windows) | $(StatusIcon $row.linux_x11 $scriptOwnedControlOnly) | $(StatusIcon $row.linux_wayland $scriptOwnedControlOnly) | $(StatusIcon $row.macos $macOwnedControlOnly) | $notes |")
 	}
 	return $out
@@ -75,7 +82,7 @@ $legendLines = @(
 	("- " + (StatusIcon "planned") + ": " + $root.legend.planned),
 	("- " + (StatusIcon "unsupported") + ": " + $root.legend.unsupported),
 	("- " + (StatusIcon "unknown") + ": " + $root.legend.unknown),
-	'- `Partial*` on non-Windows `Control*()` functions means script-owned Keysharp controls are supported, but controls in foreign applications are not. On Linux, `ControlSendText()` also supports local text-console targets.'
+	'- `Partial*` on non-Windows `Control*()` functions means script-owned Keysharp controls are supported, but controls in foreign applications are not. On Linux, `ControlSendText()` also supports local text-console targets. On macOS, `Control*()` functions marked `Partial` without the asterisk also reach controls in other applications through Accessibility.'
 )
 
 $docsLines = New-Object System.Collections.Generic.List[string]

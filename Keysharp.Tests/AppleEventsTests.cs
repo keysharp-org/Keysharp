@@ -449,4 +449,83 @@ public class AppleEventsTests : TestRunner
 		Assert.That(order, Is.EqualTo(new[] { 1, 2, 3 }));
 	}
 #endif
+
+//MacControlSelector lives under Internals/Window/MacOS, which Linux builds leave out.
+#if !LINUX
+	[Test]
+	public void MacControlSelectorParsesRolesClassNNAndMatchesCandidates()
+	{
+		Keysharp.Internals.Window.MacOS.MacControlCandidate[] candidates =
+		[
+			new("AXStaticText", "", "Username label", "lblUser", "Username:"),
+			new("AXTextField", "", "Username input", "txtUser", "alice"),
+			new("AXButton", "Cancel", "Cancel dialog", "btnCancel", ""),
+			new("AXButton", "OK", "Confirm dialog", "btnOk", ""),
+			new("AXTable", "", "Results list", "tblResults", "")
+		];
+
+		using (Assert.EnterMultipleScope())
+		{
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "Button1"), Is.EqualTo(2));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "Button2"), Is.EqualTo(3));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "AXButton2"), Is.EqualTo(3));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "Edit1"), Is.EqualTo(1));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "Static1"), Is.EqualTo(0));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "SysListView321"), Is.EqualTo(4));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "OK"), Is.EqualTo(3));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "btnCancel"), Is.EqualTo(2));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "Confirm dialog"), Is.EqualTo(3));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndex(candidates, "NoSuchControl"), Is.EqualTo(-1));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.ExtractControlText(candidates[1]), Is.EqualTo("alice"));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.ExtractControlText(candidates[3]), Is.EqualTo("OK"));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.BuildClassNNs(candidates),
+				Is.EqualTo(new[] { "AXStaticText1", "AXTextField1", "AXButton1", "AXButton2", "AXTable1" }));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.GetClassNNAt(candidates, 3), Is.EqualTo("AXButton2"));
+		}
+	}
+
+	[Test]
+	public void MacControlSelectorHitTestingAtPointHonorsSimpleAndDeepModes()
+	{
+		Keysharp.Internals.Window.MacOS.MacControlCandidate[] candidates =
+		[
+			new("AXGroup", "Credentials", "", "grpCreds", ""),
+			new("AXButton", "Login", "", "btnLogin", ""),
+			new("AXScrollArea", "", "", "scrollBio", ""),
+			new("AXTextArea", "", "", "txtBio", "Hello")
+		];
+		Rectangle[] bounds =
+		[
+			new(100, 100, 300, 200),
+			new(120, 130, 80, 30),
+			new(100, 320, 300, 120),
+			new(100, 320, 300, 120)
+		];
+
+		using (Assert.EnterMultipleScope())
+		{
+			// Default deep mode (simpleMode: false) picks the smaller inner AXButton1 over the enclosing AXGroup1.
+			var deepIdx = Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndexAtPoint(
+				candidates, bounds, new Point(150, 145), simpleMode: false);
+			Assert.That(deepIdx, Is.EqualTo(1));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.GetClassNNAt(candidates, deepIdx), Is.EqualTo("AXButton1"));
+
+			// Simple mode (Flag & 1) picks the outer container AXGroup1 first in traversal order.
+			var simpleIdx = Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndexAtPoint(
+				candidates, bounds, new Point(150, 145), simpleMode: true);
+			Assert.That(simpleIdx, Is.EqualTo(0));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.GetClassNNAt(candidates, simpleIdx), Is.EqualTo("AXGroup1"));
+
+			// When container and child share identical bounds, deep mode prefers the deeper child (AXTextArea1).
+			var equalBoundsDeepIdx = Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndexAtPoint(
+				candidates, bounds, new Point(180, 360), simpleMode: false);
+			Assert.That(equalBoundsDeepIdx, Is.EqualTo(3));
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.GetClassNNAt(candidates, equalBoundsDeepIdx), Is.EqualTo("AXTextArea1"));
+
+			// Point outside all controls returns -1.
+			Assert.That(Keysharp.Internals.Window.MacOS.MacControlSelector.FindMatchIndexAtPoint(
+				candidates, bounds, new Point(20, 20), simpleMode: false), Is.EqualTo(-1));
+		}
+	}
+#endif
 }
