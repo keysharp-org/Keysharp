@@ -423,7 +423,12 @@ namespace Keysharp.Builtins
 			if (Reflections.TryGetPtrProperty(data, out var ptr))
 			{
 				if (!Reflections.TryGetSizeProperty(data, out var sourceLength))
+				{
+					if (data is Any)
+						return (byte[])Errors.ValueErrorOccurred("Buffer object requires a valid Size property.", null, System.Array.Empty<byte>());
+
 					sourceLength = size;
+				}
 
 				var bytes = CopyClipboardBytes((nint)ptr, sourceLength, size);
 				GC.KeepAlive(data);

@@ -975,7 +975,7 @@ namespace Keysharp.Builtins
 		/// <returns>This function returns the copied or converted string. If the source encoding was specified correctly,<br/>
 		/// the return value always uses the native encoding.
 		/// </returns>
-		/// <exception cref="ValueError">Throws a <see cref="ValueError"/> exception if source is null or 0.</exception>
+		/// <exception cref="ValueError">Throws a <see cref="ValueError"/> exception if source is null or 0 and length is not 0.</exception>
 		public static string StrGet(object source, object length = null, object encoding = null)
 		{
 			var hasThree = encoding != null;
@@ -984,7 +984,7 @@ namespace Keysharp.Builtins
 
 			if (hasThree)
 			{
-				if ((length is not null && !length.CoerceLong(out len)) || !Files.TryGetEncoding(encoding, out enc))
+				if ((length is not null && !length.CoerceLong(out len)) || (len != 0 && !Files.TryGetEncoding(encoding, out enc)))
 					return "";
 			}
 			else if (length != null)//Second argument could be either length or encoding. As in AutoHotkey, any number is a length.
@@ -995,11 +995,28 @@ namespace Keysharp.Builtins
 					return "";
 			}
 
+			if (len == 0)
+			{
+				var address = source is IPointable pointable ? pointable.Ptr
+					: source is Any any ? Script.GetPropertyValue(any, "Ptr") : source;
+
+				if (!address.TryCoerceLong(out _))
+					return (string)Errors.ValueErrorOccurred("No valid address or buffer was supplied.");
+
+				if (source is Any && !Reflections.TryGetSizeProperty(source, out _))
+					return (string)Errors.ValueErrorOccurred("Source object is missing a valid Size property.");
+
+				return "";
+			}
+
 			if (!Reflections.TryGetPtrProperty(source, out var addr))//No usable (non-null) pointer.
 				return (string)Errors.ValueErrorOccurred($"No valid address or buffer was supplied.");
 
 			nint ptr = new nint(addr);
 			bool hasSize = Reflections.TryGetSizeProperty(source, out var srcSize);//false for a raw address (long) or a source with no Size.
+
+			if (source is Any && !hasSize)
+				return (string)Errors.ValueErrorOccurred("Source object is missing a valid Size property.");
 
 			if (ptr.ToInt64() < 65536)//65536 is the first valid address.
 				return (string)Errors.ValueErrorOccurred($"Address of {ptr.ToInt64()} is less than the minimum allowable address of 65,536.");

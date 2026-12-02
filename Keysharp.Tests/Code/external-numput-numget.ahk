@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
@@ -184,6 +185,20 @@ AssertEq(b1, buf.Ptr, A_LineNumber)
 b1 := NumGet(buf, 0, "int64")
 
 AssertEq(b1, buf.Ptr, A_LineNumber)
+
+; A numeric type's single '*' suffix keeps its width and reads the stored value directly.
+AssertEq(NumGet(buf, "pTr*"), buf.Ptr, A_LineNumber)
+AssertEq(NumGet(buf, 0, "uPtR*"), buf.Ptr, A_LineNumber)
+for numericMemoryType in ["Int", "UInt", "Int64", "UInt64", "Short", "UShort", "Char", "UChar", "Float", "Double", "Ptr", "UPtr"] {
+	NumPut(numericMemoryType, 123, buf, 1)
+	AssertEq(NumGet(buf, 1, numericMemoryType "*"), 123, A_LineNumber)
+}
+Throws(() => NumGet(Buffer(3, 0), "Int*"), A_LineNumber, IndexError)
+Throws(() => NumGet(4, "Ptr*"), A_LineNumber, IndexError)
+Throws(() => NumGet({}, "Ptr*"), A_LineNumber, TypeError)
+for invalidMemoryTag in ["bogus*", "Str*", "Ptr**", "IntP", "Ptrgarbage"]
+	Throws(() => NumGet(buf, invalidMemoryTag), A_LineNumber, ValueError)
+Throws(() => NumPut("Ptr*", 1, buf), A_LineNumber, ValueError)
 
 NumPut("uint", 5000000000, buf)
 ret := NumGet(buf, "uint")

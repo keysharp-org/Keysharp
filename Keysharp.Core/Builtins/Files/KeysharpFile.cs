@@ -468,6 +468,12 @@ namespace Keysharp.Builtins
 			if (Reflections.TryGetSizeProperty(target, out var size))
 				return TryGetByteCount(bytes, size, size, out count);
 
+			if (target is Any)
+			{
+				_ = Errors.ValueErrorOccurred("Buffer object requires a valid Size property.");
+				return false;
+			}
+
 			if (bytes is null)
 			{
 				_ = Errors.ValueErrorOccurred("A byte count is required with an address.");

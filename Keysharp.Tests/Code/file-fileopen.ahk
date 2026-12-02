@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
@@ -64,6 +65,42 @@ Loop (buf.Size)
 
 	AssertEq(p1, p2, A_LineNumber)
 }
+
+rawMemory := Buffer(4, 0xCC)
+f.Pos := 0
+for invalidRawMemory in [{Ptr: rawMemory.Ptr}, {Ptr: rawMemory.Ptr, Size: "invalid"}, {Ptr: rawMemory.Ptr, Size: {}}]
+{
+	Throws(() => f.RawRead(invalidRawMemory), A_LineNumber, ValueError)
+	Throws(() => f.RawRead(invalidRawMemory, 1), A_LineNumber, ValueError)
+	Throws(() => f.RawWrite(invalidRawMemory), A_LineNumber, ValueError)
+	Throws(() => f.RawWrite(invalidRawMemory, 1), A_LineNumber, ValueError)
+	AssertEq(f.Pos, 0, A_LineNumber)
+	AssertEq(NumGet(rawMemory, "UInt"), 0xCCCCCCCC, A_LineNumber)
+}
+
+invalidRawMemory := {Ptr: rawMemory.Ptr, Size: "invalid"}
+rawMemoryErrors := []
+continueRawMemoryError := (_Error, _Mode) => (rawMemoryErrors.Push(Type(_Error)), -1)
+OnError(continueRawMemoryError)
+try
+{
+	f.RawRead(invalidRawMemory, 1)
+	AssertEq(f.RawWrite(invalidRawMemory, 1), 0, A_LineNumber)
+}
+finally
+	OnError(continueRawMemoryError, 0)
+AssertEq(rawMemoryErrors.Length, 2, A_LineNumber)
+AssertEq(f.Pos, 0, A_LineNumber)
+AssertEq(NumGet(rawMemory, "UInt"), 0xCCCCCCCC, A_LineNumber)
+
+emptyRawMemory := {Ptr: rawMemory.Ptr, Size: 0}
+AssertEq(f.RawRead(emptyRawMemory), 0, A_LineNumber)
+AssertEq(f.RawWrite(emptyRawMemory), 0, A_LineNumber)
+Throws(() => f.RawRead(emptyRawMemory, 1), A_LineNumber, ValueError)
+Throws(() => f.RawWrite(emptyRawMemory, 1), A_LineNumber, ValueError)
+AssertEq(f.RawRead(rawMemory.Ptr, 1), 1, A_LineNumber)
+AssertEq(NumGet(rawMemory, "UChar"), 9, A_LineNumber)
+AssertEq(f.RawWrite(rawMemory.Ptr, 1), 1, A_LineNumber)
 
 f.Close()
 FileDelete(path)

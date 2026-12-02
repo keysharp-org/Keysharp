@@ -40,7 +40,13 @@ namespace Keysharp.Builtins
 			else
 				_ = offset.TryCoerceLong(out off);
 
-			var code = type is Class cls ? StructMarshal.GetNumericTypeCode(cls) : NativeType.Parse(type as string);
+			var typeName = (type as string).AsSpan();
+
+			//NumGet reads the numeric value directly even when its type name ends in '*'.
+			if (typeName.Length != 0 && typeName[^1] == '*')
+				typeName = typeName[..^1];
+
+			var code = type is Class cls ? StructMarshal.GetNumericTypeCode(cls) : NativeType.Parse(typeName);
 
 			if (!NativeType.IsNumeric(code))
 				return Errors.ValueErrorOccurred($"Type of {Errors.Describe(type)} is not a number that can be read from memory.", type, DefaultObject);

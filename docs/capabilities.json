@@ -3785,7 +3785,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "partial",
                      "macos":  "full",
-                     "notes":  "Captures and restores all advertised clipboard formats on Windows, X11, and macOS. The Wayland extension fallback can restore only one selected MIME representation at a time."
+                     "notes":  "Captures and restores all advertised clipboard formats on Windows, X11, and macOS. Buffer-like input requires Ptr and a numeric Size; missing or nonnumeric Size raises ValueError even when a copy size is supplied. A zero Size produces an empty object. The Wayland extension fallback can restore only one selected MIME representation at a time.",
+                     "tested-by":  "env-clipboardall.ahk; env-clipboardall-data.ahk"
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -5540,7 +5541,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reads raw bytes into a destination exposing Ptr and Size."
+                     "notes":  "Reads raw bytes into a destination exposing Ptr and a numeric Size, including zero. Missing or nonnumeric Size raises ValueError even when Bytes is supplied. A raw address requires an explicit byte count.",
+                     "tested-by":  "file-fileopen.ahk"
                  },
                  {
                      "category":  "FileSystem",
@@ -5550,7 +5552,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Writes raw bytes from a source exposing Ptr and Size."
+                     "notes":  "Writes raw bytes from a buffer-like source exposing Ptr and a numeric Size, including zero. Missing or nonnumeric Size raises ValueError even when Bytes is supplied. Strings remain accepted; a raw address requires an explicit byte count.",
+                     "tested-by":  "file-fileopen.ahk"
                  },
                  {
                      "category":  "FileSystem",
@@ -9013,7 +9016,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Reads a binary number at an address plus offset using a native numeric class or a type name matched in full. Invalid types, including prototypes, numeric subclasses and other non-class objects, raise ValueError without invoking conversion hooks or closing layouts.",
+                     "notes":  "Reads a binary number at an address plus offset using a native numeric class or a type name matched in full. One trailing asterisk on a numeric type name is ignored: Ptr* reads the same pointer value as Ptr, without another dereference. Invalid types, including prototypes, numeric subclasses and other non-class objects, raise ValueError without invoking conversion hooks or closing layouts.",
                      "tested-by":  "external-numput-numget.ahk; external-callbackcreate.ahk"
                  },
                  {
@@ -10635,7 +10638,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Copies a string from a memory address or buffer, optionally converting it from a given code page. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. An explicit empty encoding selects the system ANSI code page; omission retains native UTF-16.",
+                     "notes":  "Copies a string from a memory address or buffer, optionally converting it from a given code page. Buffer-like sources require Ptr and a numeric Size, including zero; missing or nonnumeric Size raises ValueError even when Length is supplied. An explicit zero length returns an empty string without reading source memory, including at a null address, and ignores the encoding. Otherwise, an encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. An explicit empty encoding selects the system ANSI code page; omission retains native UTF-16.",
                      "tested-by":  "external-dllcall.ahk; string-strputstrget.ahk"
                  },
                  {
@@ -10755,7 +10758,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Writes string data to a buffer/address using specified encoding. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. An explicit empty encoding selects the system ANSI code page; omission retains native UTF-16.",
+                     "notes":  "Writes string data to a buffer/address using specified encoding. Buffer-like targets require Ptr and a numeric Size, including zero; missing or nonnumeric Size raises ValueError even when Length is supplied. Writes must fit within that size. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. An explicit empty encoding selects the system ANSI code page; omission retains native UTF-16.",
                      "tested-by":  "string-strputstrget.ahk"
                  },
                  {

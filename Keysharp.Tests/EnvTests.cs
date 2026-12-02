@@ -28,6 +28,9 @@ public class EnvTests : TestRunner
 		Assert.IsTrue(TestScript("env-clipboardall", true));
 	}
 
+	[Test, Category("Env"), Category("Curated"), NonParallelizable]
+	public void ClipboardAllData() => Assert.IsTrue(TestScript("env-clipboardall-data", true));
+
 	/// <summary>
 	/// This can fail periodically, but mostly works.
 	/// If it fails in a batch, try running on its own.
