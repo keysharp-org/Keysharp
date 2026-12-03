@@ -1,0 +1,78 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="KeysharpDir">
+  <!-- Transpiled to a C# project by Keysharp 0.0.0.19. Build and run it with `dotnet run`; KeysharpDir names the Keysharp 0.0.0.19 runtime it uses. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>main</AssemblyName>
+    <RootNamespace>Keysharp.CompiledMain</RootNamespace>
+    <StartupObject>Keysharp.CompiledMain.Bootstrap</StartupObject>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Keysharp/Resources/**;packages/**</DefaultItemExcludes>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>portable</DebugType>
+    <DebugSymbols>true</DebugSymbols>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DefineConstants></DefineConstants>
+    <DisableImplicitConfigurationDefines>true</DisableImplicitConfigurationDefines>
+    <DisableImplicitFrameworkDefines>true</DisableImplicitFrameworkDefines>
+    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0219;CS1701;CS1702;CS8974;CS8981;WFO0003</NoWarn>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <KeysharpDir Condition="'$(KeysharpDir)' == ''">KeysharpDir-is-set-by-the-test\</KeysharpDir>
+    <KeysharpDir Condition="!HasTrailingSlash('$(KeysharpDir)')">$(KeysharpDir)\</KeysharpDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Keysharp.Core">
+      <HintPath>$(KeysharpDir)Keysharp.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Keysharp.Components.Packages">
+      <HintPath>$(KeysharpDir)Keysharp.Components.Packages.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Keysharp.Components.Input">
+      <HintPath>$(KeysharpDir)Keysharp.Components.Input.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="PCRE.NET">
+      <HintPath>$(KeysharpDir)PCRE.NET.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BitFaster.Caching">
+      <HintPath>$(KeysharpDir)BitFaster.Caching.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Semver">
+      <HintPath>$(KeysharpDir)Semver.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.Extensions.Primitives">
+      <HintPath>$(KeysharpDir)Microsoft.Extensions.Primitives.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="$(KeysharpDir)Keysharp.Core.dll" Link="Keysharp.Core.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)Keysharp.Components.Packages.dll" Link="Keysharp.Components.Packages.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)Keysharp.Components.Input.dll" Link="Keysharp.Components.Input.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)PCRE.NET.dll" Link="PCRE.NET.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)BitFaster.Caching.dll" Link="BitFaster.Caching.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)Semver.dll" Link="Semver.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)Microsoft.Extensions.Primitives.dll" Link="Microsoft.Extensions.Primitives.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)runtimes\win-x64\native\PCRE.NET.Native.dll" Link="PCRE.NET.Native.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(KeysharpDir)runtimes\win\lib\net10.0\System.Management.dll" Link="System.Management.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Keysharp/Program.metadata" LogicalName="Keysharp.CompiledProgram" />
+  </ItemGroup>
+  <Target Name="KeysharpCheckRuntime" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(KeysharpDir)Keysharp.Core.dll')" Text="Keysharp 0.0.0.19 was not found in '$(KeysharpDir)'. Set the KeysharpDir property to the folder holding its Keysharp.Core.dll." />
+  </Target>
+</Project>

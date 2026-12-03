@@ -11,6 +11,7 @@ public abstract class TestRunner
 	static TestRunner()
 	{
 		Environment.SetEnvironmentVariable("KEYSHARP_TEST_CALLS_PAST_COMPILATION", CallsPastCompilation.ToString(CultureInfo.InvariantCulture));
+
 #if LINUX
 		var isWayland = string.Equals(Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"), "wayland", StringComparison.OrdinalIgnoreCase)
 			|| !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
@@ -55,6 +56,8 @@ public abstract class TestRunner
 	protected Script s;
 	private int wrapOffset;
 	internal HotstringManager hsm;
+	private string previousStore;
+	private bool previousRetention;
 
 	internal static string FindRepositoryRoot(string baseDirectory)
 	{
@@ -68,7 +71,12 @@ public abstract class TestRunner
 	}
 
 	[SetUp]
-	public void SetupBeforeEachTest() => ResetScriptState();
+	public void SetupBeforeEachTest()
+	{
+		previousStore = CompiledStore.Folder;
+		previousRetention = CompiledStore.RemembersEntries;
+		ResetScriptState();
+	}
 
 	[TearDown]
 	public void CleanupAfterEachTest()
@@ -103,8 +111,31 @@ public abstract class TestRunner
 			{
 				s = null;
 				hsm = null;
+				ResetExecutionState();
+				DeleteStore();
+				CompiledStore.Folder = previousStore;
+				CompiledStore.RemembersEntries = previousRetention;
 			}
 		}
+	}
+
+	// Each test owns its in-process store. The processes TestProcess starts share the run's cache folder, which ChildProcessEnvironment chooses.
+	private static string testStore;
+
+	// The in-process store also stands for the daemon's, which keeps entries in memory.
+	protected static void UseNewStore()
+	{
+		DeleteStore();
+		Keysharp.Internals.Scripting.CompiledStore.Folder = testStore = Path.Combine(ChildProcessEnvironment.TemporaryRoot, "compiled", Guid.NewGuid().ToString("N"));
+		Keysharp.Internals.Scripting.CompiledStore.RemembersEntries = true;
+	}
+
+	internal static void DeleteStore()
+	{
+		Keysharp.Internals.Scripting.CompiledStore.ClearMemory();
+		if (testStore != null)
+			try { Directory.Delete(testStore, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+		testStore = null;
 	}
 
 	private void ResetScriptState()
@@ -112,8 +143,8 @@ public abstract class TestRunner
 		s?.Dispose();
 		s = null;
 		hsm = null;
-		ScriptExecutionState.AssemblyImage = null;
-		ScriptExecutionState.LaunchContext = null;
+		ResetExecutionState();
+		UseNewStore();
 
 #if !WINDOWS
 		if (!Script.IsUiInitializationBlocked)
@@ -121,6 +152,17 @@ public abstract class TestRunner
 #endif
 		s = new Script();
 		hsm = s.HotstringManager;
+	}
+
+	private static void ResetExecutionState()
+	{
+		ScriptExecutionState.Assembly = null;
+		ScriptExecutionState.AssemblyImage = null;
+		ScriptExecutionState.SourcePath = null;
+		ScriptExecutionState.LaunchArgs = null;
+		ScriptExecutionState.KeysharpArgs = [];
+		ScriptExecutionState.DebugAddress = null;
+		ScriptExecutionState.CompileRequest = null;
 	}
 
 	protected static void SkipIfUiInitializationBlocked(string reason)
@@ -171,36 +213,90 @@ public abstract class TestRunner
 	// partway — is a failure. Matching only "pass"es would score a script that stopped halfway as passing.
 	protected static bool HasPassed(string output) => output?.Trim() == "pass";
 
-	protected string RunFuncWrappedScript(string source, string name, bool execute, bool exeout, int? exitCode = null) => RunScript(WrapInFunc(File.ReadAllText(source)), name, execute, exeout, exitCode);
+	protected static Diagnostic[] UnitDiagnostics(string source, string name, bool sourceIsFile = false)
+	{
+		var (bytes, text, compilation) = new CompilerHelper().CompileCodeToByteArray(source, name,
+			output: Keysharp.Components.Scripting.ScriptCompilationOutput.Assembly, sourceIsFile: sourceIsFile);
+		Assert.That(bytes, Is.Not.Null, source + "\n" + text);
+		return [.. compilation.Links.Units.SelectMany(unit => unit.Result.Diagnostics)];
+	}
 
-	protected string RunScript(string source, string name, bool execute, bool exeout, int? exitCode = null, bool debugInstrumentation = false)
+	protected static string CopyModuleFixture(string name, string destination)
+	{
+		string[] dependencies = name switch
+		{
+			"module-compatibility-mode" => ["Lib/assert.ahk", "Lib/compat_mode_include.ahk", "Lib/compat_mode_nested.ahk"],
+			"module-import-file" => ["Lib/assert.ahk", "module_import_file_target.ahk", "Lib/module_import_path_target.ahk", "Lib/implicit_default_import_target.ahk"],
+			"module-scoped-import" => ["Lib/assert.ahk", "module_scoped_import_helper.ahk"],
+			"module-startup-state" => ["Lib/module_settings_first.ahk", "Lib/module_settings_first_include.ahk", "Lib/module_settings_second.ahk",
+				"Lib/module_settings_include.ahk", "Lib/module_hotif_reopen_target.ahk"],
+			_ => ["Lib/assert.ahk"],
+		};
+		var source = Path.Combine(RepositoryRoot, "Keysharp.Tests", "Code");
+		foreach (var file in dependencies.Prepend(name + ".ahk"))
+		{
+			var copy = Path.Combine(destination, file);
+			_ = Directory.CreateDirectory(Path.GetDirectoryName(copy));
+			File.Copy(Path.Combine(source, file), copy);
+		}
+		return Path.Combine(destination, name + ".ahk");
+	}
+
+	protected string RunGraph(CompiledUnitGraph graph) => RunAssembly(CompiledUnitLoader.Load(graph, isCompiled: false));
+
+	protected string RunAssembly(System.Reflection.Assembly assembly, params string[] args)
+	{
+		using var output = new StringWriter();
+		var previous = Console.Out;
+		try
+		{
+			Console.SetOut(output);
+			InvokeCompiledScript(() =>
+			{
+#if WINDOWS
+				var status = StaTask.RunSync(() => CompiledUnitLoader.Execute(assembly, args));
+#else
+				var status = CompiledUnitLoader.Execute(assembly, args);
+#endif
+				Assert.That(status, Is.EqualTo(0), output.ToString());
+			});
+			return output.ToString();
+		}
+		finally { Console.SetOut(previous); }
+	}
+
+	protected string RunFuncWrappedScript(string source, string name, bool execute, bool debugInstrumentation, int? exitCode = null) => RunScript(WrapInFunc(File.ReadAllText(source)), name, execute, debugInstrumentation, exitCode);
+
+	protected string RunScript(string source, string name, bool execute, bool debugInstrumentation, int? exitCode = null, string debugAddress = null)
 	{
 		ResetScriptState();
+		ScriptExecutionState.DebugAddress = debugAddress;
 		s.SetName(name);
-		var ch = new CompilerHelper { DebugInstrumentation = debugInstrumentation };
+		var isFile = source.IsNamedPipe() || File.Exists(source);
 		//Source handed over as text has no directory of its own, so `#Include <assert>` and friends resolve
 		//against Code/ the same way they do when the file itself is compiled.
-		var (arr, code, compilation) = ch.CompileCodeToByteArray(source, name, includeDirOverride: path);
-
-		if (arr == null)
+		var request = new ScriptCompileRequest
 		{
-			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine(code);
-			return code;
+			SourceText = isFile ? null : source,
+			ScriptPath = isFile ? source : null,
+			CompilationName = name,
+			IncludeDirectory = isFile ? null : path,
+			Output = ScriptCompilationOutput.InMemory,
+			DebugInstrumentation = debugInstrumentation,
+		};
+		var compilation = new CompilerComponent().Compile(request);
+		var graph = compilation.CompiledGraph;
+
+		if (graph == null)
+		{
+			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine(compilation.ErrorText);
+			return compilation.ErrorText;
 		}
 
-		// Avoid writing generated script sources into the repo tree, which can pollute subsequent test builds.
-
-		if (exeout)
-		{
-			File.WriteAllBytes("./" + name + ".exe", arr);
-			File.WriteAllText("./" + name + ".runtimeconfig.json", CompilerHelper.GenerateRuntimeConfig());//Probably not needed for test exe outputs.
-		}
-
-		// As a launcher does: the compiled Main takes A_ScriptFullPath and A_ScriptDir from where the file runs.
-		ScriptExecutionState.SourcePath = compilation.ScriptPath;
-		ScriptExecutionState.AssemblyImage = arr;
-		ScriptExecutionState.LaunchContext = new(compilation.ScriptPath, path, []);
-		ScriptExecutionState.Assembly = Assembly.Load(arr);
+		// As a launcher does: the application takes A_ScriptFullPath and A_ScriptDir from where the file runs.
+		ScriptExecutionState.SourcePath = graph.Application.ScriptPath ?? "*";
+		ScriptExecutionState.CompileRequest = request;
+		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(graph, isCompiled: false);
 		var buffer = new StringBuilder();
 		var output = string.Empty;
 
@@ -222,16 +318,15 @@ public abstract class TestRunner
 						throw new Exception("Compilation failed.");
 
 					//Environment.SetEnvironmentVariable("SCRIPT", script);
-					var program = ScriptExecutionState.Assembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}");
-					var main = program.GetMethod("Main");
+					var entry = ScriptExecutionState.Assembly;
 					var temp = new string[] { };
 					Environment.ExitCode = 0;
 #if WINDOWS
-					result = StaTask.RunSync(() => main.Invoke(null, [temp]));
+					result = StaTask.RunSync(() => CompiledUnitLoader.Execute(entry, temp));
 #else
 						try
 						{
-							result = main.Invoke(null, [temp]);
+							result = CompiledUnitLoader.Execute(entry, temp);
 						}
 						catch (Keysharp.Builtins.Flow.UserRequestedExitException)
 						{
@@ -290,17 +385,17 @@ public abstract class TestRunner
 		Assert.IsTrue(excthrown);
 	}
 
-	protected bool TestScript(string source, bool testfunc, bool exeout = false)
+	protected bool TestScript(string source, bool testfunc)
 	{
 		var scriptPath = string.Concat(path, source, ext);
 
 		if (!File.Exists(scriptPath))
 			throw new FileNotFoundException("Test script fixture not found.", scriptPath);
 
-		Verify(scriptPath, RunScript(scriptPath, source, true, exeout), 0);
+		Verify(scriptPath, RunScript(scriptPath, source, true, false), 0);
 
 		if (testfunc)
-			Verify(scriptPath, RunFuncWrappedScript(scriptPath, source + "_func", true, exeout), wrapOffset);
+			Verify(scriptPath, RunFuncWrappedScript(scriptPath, source + "_func", true, false), wrapOffset);
 
 		return true;
 	}
@@ -396,4 +491,12 @@ public abstract class TestRunner
 		_ = sb.AppendLine("testfunc()");//Deliberately change case to always make sure case insensitivity works.
 		return sb.ToString();
 	}
+}
+
+/// <summary>The module classes a lowering returned, in one tree to search or print, or null when it failed.</summary>
+internal static class LoweredTree
+{
+	internal static Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax Tree(
+		this IReadOnlyDictionary<string, Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax> classes) =>
+		classes == null ? null : Microsoft.CodeAnalysis.CSharp.SyntaxFactory.CompilationUnit().AddMembers([.. classes.Values]);
 }

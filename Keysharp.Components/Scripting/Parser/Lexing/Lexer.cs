@@ -20,6 +20,9 @@ namespace Keysharp.Parsing.Lexing
 	/// </summary>
 	internal sealed class Lexer
 	{
+		// A pause awaiting module options. Resume replaces it with code or text before a token stream is published.
+		internal const TokenKind HotstringBody = (TokenKind)(-1);
+
 		private readonly string _s;
 		private readonly int _n;
 		private int _pos;
@@ -58,7 +61,7 @@ namespace Keysharp.Parsing.Lexing
 
 		/// <summary>
 		/// A lexer that stops at each hotstring body written on its trigger's line, which ends the run as a
-		/// <see cref="TokenKind.HotstringBody"/>. Whether that body is code depends on the module's #Hotstring options,
+		/// <see cref="Lexer.HotstringBody"/>. Whether that body is code depends on the module's #Hotstring options,
 		/// which only the caller tracks, so the caller continues with <see cref="Resume"/>.
 		/// </summary>
 		public Lexer(string source, string file = null)
@@ -72,11 +75,11 @@ namespace Keysharp.Parsing.Lexing
 			_mergedLine = mergedLine;
 		}
 
-		/// <summary>The text of the <see cref="TokenKind.HotstringBody"/> which ended the last run.</summary>
+		/// <summary>The text of the <see cref="Lexer.HotstringBody"/> which ended the last run.</summary>
 		internal ReadOnlySpan<char> PendingBody => _s.AsSpan(_bodyStart, _pos - _bodyStart);
 
 		/// <summary>
-		/// Replaces the <see cref="TokenKind.HotstringBody"/> ending <paramref name="tokens"/>, the last run, and continues
+		/// Replaces the <see cref="Lexer.HotstringBody"/> ending <paramref name="tokens"/>, the last run, and continues
 		/// up to the next such body or the end. As code the body is lexed as a statement; as text it becomes a
 		/// <see cref="TokenKind.HotstringExpansion"/> ending where a comment begins.
 		/// </summary>
@@ -202,8 +205,8 @@ namespace Keysharp.Parsing.Lexing
 			c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v' || c == ' ';
 
 		/// <summary>
-		/// Lexes from the start of the source. The list ends with <see cref="TokenKind.EOF"/>, or with a
-		/// <see cref="TokenKind.HotstringBody"/> when the rest of the source waits for <see cref="Resume"/>.
+		/// Lexes from the start of the source. The list ends with <see cref="TokenKind.EndOfFile"/>, or with a
+		/// <see cref="Lexer.HotstringBody"/> when the rest of the source waits for <see cref="Resume"/>.
 		/// </summary>
 		public List<Token> Tokenize()
 		{
@@ -342,7 +345,7 @@ namespace Keysharp.Parsing.Lexing
 				leadingWs = false;
 			}
 
-			tokens.Add(Tok(TokenKind.EOF, "", _line, _col, _pos, 0, leadingWs));
+			tokens.Add(Tok(TokenKind.EndOfFile, "", _line, _col, _pos, 0, leadingWs));
 		}
 
 		private string Interned(int start, int length)
@@ -932,7 +935,7 @@ namespace Keysharp.Parsing.Lexing
 
 			foreach (var m in sub.Tokenize())
 			{
-				if (m.Kind == TokenKind.EOF)
+				if (m.Kind == TokenKind.EndOfFile)
 					break;
 
 				var mapped = MapMerged(segs, ref seg, m, first ? firstLeadingWs : m.LeadingWhitespace);
@@ -1034,10 +1037,10 @@ namespace Keysharp.Parsing.Lexing
 		// text), and neither can anything the lexer only recognizes at the start of a line, since the merged text is
 		// the middle of one.
 		private static bool CanMergeAcross(TokenKind kind) => kind is not (
-					TokenKind.EOF or TokenKind.Newline or TokenKind.Comment or TokenKind.Directive or
+					TokenKind.EndOfFile or TokenKind.Newline or TokenKind.Comment or TokenKind.Directive or
 					TokenKind.ContinuationDelimiter or TokenKind.CSharpBlock or TokenKind.DoubleColon or
 					TokenKind.HotkeyTrigger or TokenKind.RemapSourceKey or TokenKind.RemapTargetKey or
-					TokenKind.HotstringTrigger or TokenKind.HotstringExpansion or TokenKind.HotstringBody);
+					TokenKind.HotstringTrigger or TokenKind.HotstringExpansion or Lexer.HotstringBody);
 
 		// A '(' at the start of a line opens a continuation section unless it's '(:' or its option text contains another
 		// '(' or ')', in which case AHK treats the line as an ordinary parenthesised expression (e.g. `(x.y)()`, `(a OR b)`).
@@ -1481,7 +1484,7 @@ namespace Keysharp.Parsing.Lexing
 				return true;
 			}
 			while (_pos < _n && Cur is not ('\n' or '\r')) Advance();
-			tokens.Add(Tok(TokenKind.HotstringBody, null, saveL, saveC, save, _pos - save, false));
+			tokens.Add(Tok(Lexer.HotstringBody, null, saveL, saveC, save, _pos - save, false));
 			_bodyStart = save;
 			return true;
 		}

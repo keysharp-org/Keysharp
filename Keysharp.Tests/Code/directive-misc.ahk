@@ -40,7 +40,7 @@ F6::return
 }
 #WINACTIVATEFORCE
 #DLLLOAD *i user32.dll
-; Compile-time only (it picks the PE subsystem of a --compile exe build), so here it just has to be accepted and do nothing.
+; Compile-time only (it picks the PE subsystem of a --compile:exe build), so here it just has to be accepted and do nothing.
 #App { ConsoleApp: true }
 #Include <assert>
 

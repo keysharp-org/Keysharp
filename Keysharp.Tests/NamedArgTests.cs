@@ -157,5 +157,5 @@ WildF(gamma) => gamma
 
 	private string Warnings(string source) =>
 													RunScript("#ErrorStdOut\n#Warn NamedArg, StdOut\n" + source,
-			"named_arg_" + Guid.NewGuid().ToString("N"), execute: true, exeout: false) ?? "";
+			"named_arg_" + Guid.NewGuid().ToString("N"), execute: true, debugInstrumentation: false) ?? "";
 }

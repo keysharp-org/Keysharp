@@ -568,7 +568,12 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// True if the current executing assembly is a compiled script, false otherwise;
 		/// </summary>
-		public static bool A_IsCompiled => !isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && assembly != Assembly.GetEntryAssembly() && string.IsNullOrEmpty(assembly.Location));
+		public static bool A_IsCompiled => Script.TheScript?.Units.IsCompiled
+			?? (!isScriptHost && !(ScriptExecutionState.Assembly is { } assembly && string.IsNullOrEmpty(assembly.Location)));
+
+		// A script that is the process's own program is compiled whatever the file is called.
+		internal static bool IsCompiledHost(Assembly program) =>
+			!isScriptHost || program != null && program == Assembly.GetEntryAssembly();
 
 		// Whether this process runs the scripts it is handed rather than being a compiled script's own executable.
 		private static readonly bool isScriptHost = Assembly.GetEntryAssembly() is { } entry
@@ -1166,7 +1171,7 @@ namespace Keysharp.Builtins
 				var script = Script.TheScript;
 
 				if (A_IsCompiled)
-					return Path.GetDirectoryName(A_AhkPath);
+					return Path.GetDirectoryName(script.Units.ScriptFullPath ?? GetAssembly().Location);
 				else if (script.scriptPath == "*")
 					return A_WorkingDir as string;
 				else
@@ -1177,7 +1182,8 @@ namespace Keysharp.Builtins
 		/// <summary>
 		/// The full path of the script location.
 		/// </summary>
-		public static string A_ScriptFullPath => A_IsCompiled ? A_AhkPath : Script.TheScript.scriptPath;
+		public static string A_ScriptFullPath => A_IsCompiled
+			? Script.TheScript?.Units.ScriptFullPath ?? A_AhkPath : Script.TheScript.scriptPath;
 
 		/// <summary>
 		/// The unique ID (HWND/handle) of the script's hidden main window.
@@ -1540,15 +1546,9 @@ namespace Keysharp.Builtins
 		//if (A_IsCompiled != 0)//  return Path.GetFileName(GetAssembly().Location);//else if (scriptName == "*")//  return "*";//else//  return Path.GetFileName(scriptName);
 
 		/// <summary>
-		/// The assembly a script's own facts are read from.
+		/// The application's artifact assembly, falling back to the current execution or process entry assembly.
 		/// </summary>
-		/// <remarks>
-		/// The compiled script's own assembly whenever the process has one, which covers every normal run: an
-		/// interpreted script, a .cks and a compiled exe all have a <see cref="Script.ProgramType"/>. Otherwise the
-		/// process's entry assembly — for a script launched by the launcher that is Keysharp itself, which is the
-		/// right answer to "what application is this?" when no script has claimed an identity of its own.
-		/// </remarks>
-		internal static Assembly GetAssembly() => Script.TheScript?.ProgramType?.Assembly ?? ScriptExecutionState.Assembly
+		internal static Assembly GetAssembly() => Script.TheScript?.Units.ArtifactOwner ?? ScriptExecutionState.Assembly
 			?? Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
 
 		/// <summary>
@@ -1951,7 +1951,9 @@ namespace Keysharp.Builtins
 		public static string A_DirSeparator => Path.DirectorySeparatorChar.ToString();
 
 		/// <summary>
-		/// The full path of Keysharp.Core.dll, the assembly holding the engine and its built-in library.
+		/// The full path of Keysharp.Core.dll, the assembly holding the engine and its built-in library. A single-file executable
+		/// carries it inside itself, at this path below its own folder, where Keysharp's functions that read resources from an
+		/// assembly find it, though no file is there.
 		/// </summary>
 		public static string A_KsCorePath => DeploymentPaths.CorePath;
 

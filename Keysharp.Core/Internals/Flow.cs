@@ -1,3 +1,4 @@
+using System.Reflection.Metadata.Ecma335;
 using Keysharp.Builtins;
 using Timer1 = System.Timers.Timer;
 
@@ -213,16 +214,124 @@ namespace Keysharp.Internals
 		// which follow, in no particular order. Any other value stays for a __Delete to read. A class object lives on in the
 		// script's registry, so a class's own __Delete is called here. A method of its own, as a frame which read the values
 		// can keep them reachable until it returns.
+		//
+		// Types are visited shallower ones first, each depth in the order of a walk from each module through the public types
+		// nested in it. Only a type with an assignable public static field can hold a variable and only a class in the
+		// registry has a class object, so the walk reads metadata and loads no other type of the thousands a program may declare.
 		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 		private static void ReleaseVariables(Script script)
 		{
-			foreach (var t in Reflections.GetNestedTypes([script.ProgramType]).OrderBy(Reflections.GetInheritanceDepth))
+			var statics = script.Vars.Statics;
+			// Each type's place in the walk by metadata row, and the public types nested in it, for each module.
+			var places = new Dictionary<System.Reflection.Module, int[]>();
+			var nestings = new Dictionary<System.Reflection.Module, List<int>[]>();
+			var placed = 0;
+			var queued = new HashSet<Type>();
+			var order = new List<Released>();
+
+			void Add(Type type, int place, bool fields)
 			{
+				_ = queued.Add(type);
+				order.Add(new(type, Reflections.GetInheritanceDepth(type), place, fields));
+			}
+
+			// Reopened sections have their own storage and classes, even though module lookup presents their owner.
+			foreach (var root in script.Units.LoadedInstances.SelectMany(instance => instance.ModuleTypes))
+			{
+				var module = root.Module;
+
+				if (DeclaredMembers.MetadataOf(root.Assembly) is not { } reader)
+				{
+					foreach (var type in Reflections.GetNestedTypes([root]))
+						if (!queued.Contains(type))
+							Add(type, ++placed, true);
+					continue;
+				}
+
+				if (!places.TryGetValue(module, out var rows))
+				{
+					places[module] = rows = new int[reader.TypeDefinitions.Count + 1];
+					var nesting = nestings[module] = new List<int>[rows.Length];
+					foreach (var handle in reader.TypeDefinitions)
+					{
+						var definition = reader.GetTypeDefinition(handle);
+						if ((definition.Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.NestedPublic)
+							(nesting[MetadataTokens.GetRowNumber(definition.GetDeclaringType())] ??= []).Add(MetadataTokens.GetRowNumber(handle));
+					}
+				}
+
+				var nested = nestings[module];
+				Walk(root.MetadataToken & 0xFFFFFF);
+
+				// A type already reached brought everything nested in it.
+				void Walk(int row)
+				{
+					if (rows[row] != 0)
+						return;
+
+					rows[row] = ++placed;
+					var handle = MetadataTokens.TypeDefinitionHandle(row);
+
+					foreach (var field in reader.GetTypeDefinition(handle).GetFields())
+					{
+						var attributes = reader.GetFieldDefinition(field).Attributes;
+						if ((attributes & (FieldAttributes.Static | FieldAttributes.InitOnly | FieldAttributes.Literal)) == FieldAttributes.Static
+							&& (attributes & FieldAttributes.FieldAccessMask) == FieldAttributes.Public)
+						{
+							Add(module.ResolveType(MetadataTokens.GetToken(handle)), rows[row], true);
+							break;
+						}
+					}
+
+					if (nested[row] is { } children)
+						foreach (var child in children)
+							Walk(child);
+				}
+			}
+
+			// The classes in the registry the walk reached and did not add. Once visits have begun, a class they have passed
+			// is not visited.
+			void AddRegistered(int visited)
+			{
+				foreach (var type in statics.Keys)
+				{
+					if (queued.Contains(type) || !type.IsTypeDefinition || !places.TryGetValue(type.Module, out var rows)
+						|| rows[type.MetadataToken & 0xFFFFFF] is not (> 0 and var place))
+						continue;
+
+					if (visited < 0)
+					{
+						Add(type, place, false);
+						continue;
+					}
+
+					_ = queued.Add(type);
+					var released = new Released(type, Reflections.GetInheritanceDepth(type), place, false);
+
+					if (released.CompareTo(order[visited]) > 0)
+					{
+						var at = visited + 1;
+						while (at < order.Count && order[at].CompareTo(released) < 0)
+							at++;
+						order.Insert(at, released);
+					}
+				}
+			}
+
+			var registered = statics.Count;
+			AddRegistered(-1);
+			order.Sort();
+
+			for (var i = 0; i < order.Count; i++)
+			{
+				var t = order[i].Type;
+
 				// [PublicHiddenFromUser] fields are not part of the script's variable space, and a read-only one holds a
 				// function, which no variable does.
-				foreach (var f in t.GetFields(BindingFlags.Static | BindingFlags.Public))
-					if (!f.IsInitOnly && !f.IsLiteral && !f.IsDefined(typeof(PublicHiddenFromUser), false) && f.GetValue(null) is Any)
-						f.SetValue(null, null);
+				if (order[i].Fields)
+					foreach (var f in t.GetFields(BindingFlags.Static | BindingFlags.Public))
+						if (!f.IsInitOnly && !f.IsLiteral && !f.IsDefined(typeof(PublicHiddenFromUser), false) && f.GetValue(null) is Any)
+							f.SetValue(null, null);
 
 				// Unless a using statement gave the class its __Delete already.
 				if (script.Vars.Statics.IsInitialized(t) && script.Vars.Statics.TryGetValue(t, out Class cls) && cls.HasOwnPropInternal("__Delete")
@@ -237,7 +346,20 @@ namespace Keysharp.Internals
 					}
 					cls.HasFinalizer = false;
 				}
+
+				// A __Delete or a static constructor can bring a class into use. The registry only grows, so its count tells.
+				if (statics.Count != registered)
+				{
+					registered = statics.Count;
+					AddRegistered(i);
+				}
 			}
+		}
+
+		// A type the release visits: shallower ones first, each depth in walk order.
+		private sealed record Released(Type Type, int Depth, int Place, bool Fields) : IComparable<Released>
+		{
+			public int CompareTo(Released other) => Depth != other.Depth ? Depth.CompareTo(other.Depth) : Place.CompareTo(other.Place);
 		}
 
 		internal static void SetMainTimer()

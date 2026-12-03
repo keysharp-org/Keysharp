@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 
 #import Ks { Collect }
 #import "Fast" { * }
@@ -27,6 +28,7 @@ AssertEq(ExplicitOwn(), "fast-local", A_LineNumber)
 AssertEq(nestedOwn(), "fast-local", A_LineNumber)
 AssertEq(Fast.FAST(), "module member", A_LineNumber)
 AssertEq(Own(), "main", A_LineNumber)
+AssertEq(FileNameCollision(), 28, A_LineNumber)
 Assert(!IsSet(Hidden), A_LineNumber)
 Assert(!IsSet(ForeignMarked), A_LineNumber)
 RenamedField := 7
@@ -187,6 +189,9 @@ AssertEq(ownedOwner.Child.Value, 8, A_LineNumber)
 
 #CSharp
 public static object Own() => "main";
+private class KS_File_0 { public long Value => 11; }
+private class KS_File_0_2 { public long Value => 17; }
+public static object FileNameCollision() => new KS_File_0().Value + new KS_File_0_2().Value;
 public static object AcceptWidget(Widget value) => "accepted";
 public static object AcceptQuantity(Quantity value) => "accepted";
 public static object CreateImplicitNumber() =>

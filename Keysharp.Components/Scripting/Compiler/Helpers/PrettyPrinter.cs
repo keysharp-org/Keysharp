@@ -30,11 +30,11 @@ namespace Keysharp.Compilation
 			return printer._sb.ToString();
 		}
 
-		bool Hidden(SyntaxNode node) => !_exact && node.HasAnnotation(Syntax.Lowerer.LocationAnnotation);
+		bool Hidden(SyntaxNode node) => !_exact && Syntax.Lowerer.IsLocationInstrumentation(node);
 
 		public override void VisitAliasQualifiedName(AliasQualifiedNameSyntax node)
 		{
-			if (_exact)
+			if (_exact || node.Alias.Identifier.ValueText != "global")
 				base.VisitAliasQualifiedName(node);
 			else
 				Visit(node.Name);
@@ -118,6 +118,15 @@ namespace Keysharp.Compilation
 
 		public override void VisitCompilationUnit(CompilationUnitSyntax node)
 		{
+			// A compiled unit's dependency slots, then a blank line as Roslyn's normalizer leaves one.
+			foreach (var e in node.Externs)
+			{
+				Visit(e);
+			}
+
+			if (node.Externs.Count > 0)
+				_sb.AppendLine();
+
 			// 1) using‐directives
 			foreach (var u in node.Usings)
 			{
@@ -136,10 +145,12 @@ namespace Keysharp.Compilation
 			}
 
 
-			// 3) top‐level members (namespaces, classes, etc.)
-			foreach (var m in node.Members)
+			// 3) top‐level members (namespaces, classes, etc.), a blank line between each
+			for (var i = 0; i < node.Members.Count; i++)
 			{
-				Visit(m);
+				if (i > 0)
+					_sb.AppendLine();
+				Visit(node.Members[i]);
 			}
 		}
 
@@ -158,13 +169,7 @@ namespace Keysharp.Compilation
 			{
 				_sb.Append(node.Target.Identifier.Text).Append(": ");
 			}
-			bool first = true;
-			foreach (var a in node.Attributes)
-			{
-				if (!first) _sb.Append(", ");
-				first = false;
-				Visit(a);
-			}
+			PrintSeparated(node.Attributes);
 			if (!inline)
 				_sb.AppendLine("]");
 			else
@@ -178,17 +183,7 @@ namespace Keysharp.Compilation
 				Visit(node.ArgumentList);
 		}
 
-		public override void VisitAttributeArgumentList(AttributeArgumentListSyntax node)
-		{
-			_sb.Append("(");
-			for (var i = 0; i < node.Arguments.Count; i++)
-			{
-				if (i > 0)
-					_sb.Append(", ");
-				Visit(node.Arguments[i]);
-			}
-			_sb.Append(")");
-		}
+		public override void VisitAttributeArgumentList(AttributeArgumentListSyntax node) => PrintDelimited(node.Arguments, '(', ')');
 
 		public override void VisitAttributeArgument(AttributeArgumentSyntax node)
 		{
@@ -341,37 +336,15 @@ namespace Keysharp.Compilation
 
 		public override void VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node)
 		{
-			// 1) parameters
 			PrintParameterList(node.ParameterList);
-			_sb.Append(" =>");
-
-			// 2a) block‐body
-			if (node.Body is BlockSyntax)
-				_sb.AppendLine();
-			else
-				_sb.Append(" ");
-
-			Visit(node.Body);
-
-			TrimTrailingNewLine();
+			PrintLambdaBody(node.Body);
 		}
 
 		// Simple lambda: x => x * 2
 		public override void VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)
 		{
-			// 1) single identifier
 			EmitToken(node.Parameter.Identifier.Text);
-			_sb.Append(" =>");
-
-			// 2a) block‐body
-			if (node.Body is BlockSyntax block)
-				_sb.AppendLine();
-			else
-				_sb.Append(" ");
-
-			Visit(node.Body);
-
-			TrimTrailingNewLine();
+			PrintLambdaBody(node.Body);
 		}
 
 		public override void VisitFieldDeclaration(FieldDeclarationSyntax node)
@@ -387,17 +360,7 @@ namespace Keysharp.Compilation
 			Visit(node.Declaration);
 			_sb.AppendLine(";");
 		}
-		public override void VisitReturnStatement(ReturnStatementSyntax node)
-		{
-			WriteIndent();
-			_sb.Append("return");
-			if (node.Expression != null)
-			{
-				_sb.Append(" ");
-				Visit(node.Expression);
-			}
-			_sb.AppendLine(";");
-		}
+		public override void VisitReturnStatement(ReturnStatementSyntax node) => PrintJump("return", node.Expression);
 
 		public override void VisitTryStatement(TryStatementSyntax node)
 		{
@@ -539,30 +502,9 @@ namespace Keysharp.Compilation
 
 		public override void VisitDeclarationExpression(DeclarationExpressionSyntax node)
 		{
-			// e.g. "var ("
-			Visit(node.Type);           // prints "var"
-
-			// the designation can be a parenthesized tuple:
-			if (node.Designation is ParenthesizedVariableDesignationSyntax pvd)
-			{
-				_sb.Append("(");
-				_sb.Append(string.Join(", ",
-					pvd.Variables.OfType<SingleVariableDesignationSyntax>()
-						.Select(v => v.Identifier.Text)));
-				_sb.Append(")");
-			}
-			else if (node.Designation is SingleVariableDesignationSyntax svd)
-			{
-				_sb.Append(" ");
-				// just a single name:
-				_sb.Append(svd.Identifier.Text);
-			}
-			else
-			{
-				_sb.Append(" ");
-				// fallback
-				_sb.Append(node.Designation.ToString());
-			}
+			Visit(node.Type);
+			if (node.Designation is not ParenthesizedVariableDesignationSyntax) _sb.Append(' ');
+			AppendVariableDesignation(node.Designation);
 		}
 
 		public override void VisitVarPattern(VarPatternSyntax node)
@@ -598,13 +540,7 @@ namespace Keysharp.Compilation
 		{
 			Visit(node.Type);
 			_sb.Append(' ');
-			bool first = true;
-			foreach (var v in node.Variables)
-			{
-				if (!first) _sb.Append(", ");
-				first = false;
-				Visit(v);
-			}
+			PrintSeparated(node.Variables);
 		}
 
 		public override void VisitVariableDeclarator(VariableDeclaratorSyntax node)
@@ -666,41 +602,9 @@ namespace Keysharp.Compilation
 			}
 		}
 
-		public override void VisitCollectionExpression(CollectionExpressionSyntax node)
-		{
-			_sb.Append("[");
+		public override void VisitCollectionExpression(CollectionExpressionSyntax node) => PrintDelimited(node.Elements, '[', ']');
 
-			// comma-separated elements
-			bool first = true;
-			foreach (var expr in node.Elements)
-			{
-				if (!first) _sb.Append(", ");
-				first = false;
-				Visit(expr);
-			}
-
-			_sb.Append("]");
-		}
-
-		public override void VisitTupleExpression(TupleExpressionSyntax node)
-		{
-			_sb.Append("(");
-			bool first = true;
-			foreach (var arg in node.Arguments)
-			{
-				if (!first) _sb.Append(", ");
-				first = false;
-
-				// if it’s named like “x: expr”
-				if (arg.NameColon != null)
-				{
-					_sb.Append(arg.NameColon.Name.Identifier.Text).Append(": ");
-				}
-
-				Visit(arg.Expression);
-			}
-			_sb.Append(")");
-		}
+		public override void VisitTupleExpression(TupleExpressionSyntax node) => PrintArguments(node.Arguments, '(', ')', true, false);
 
 		public override void VisitInitializerExpression(InitializerExpressionSyntax node)
 		{
@@ -757,44 +661,22 @@ namespace Keysharp.Compilation
 
 		public override void VisitIfStatement(IfStatementSyntax node)
 		{
-			if (node.Parent is not ElseClauseSyntax)
-				WriteIndent();
-
+			if (node.Parent is not ElseClauseSyntax) WriteIndent();
 			_sb.Append("if (");
 			Visit(node.Condition);
 			_sb.AppendLine(")");
-			if (node.Statement is BlockSyntax)
+			PrintEmbedded(node.Statement);
+			if (node.Else == null) return;
+			WriteIndent();
+			if (node.Else.Statement is IfStatementSyntax)
 			{
-				Visit(node.Statement);
+				_sb.Append("else ");
+				Visit(node.Else.Statement);
 			}
 			else
 			{
-				_indent++;
-				Visit(node.Statement);
-				_indent--;
-			}
-			if (node.Else != null)
-			{
-				WriteIndent();
-				if (node.Else.Statement is IfStatementSyntax)
-				{
-					_sb.Append("else ");
-					Visit(node.Else.Statement);
-				}
-				else
-				{
-					_sb.AppendLine("else");
-					if (node.Else.Statement is BlockSyntax)
-					{
-						Visit(node.Else.Statement);
-					}
-					else
-					{
-						_indent++;
-						Visit(node.Else.Statement);
-						_indent--;
-					}
-				}
+				_sb.AppendLine("else");
+				PrintEmbedded(node.Else.Statement);
 			}
 		}
 
@@ -809,13 +691,7 @@ namespace Keysharp.Compilation
 				Visit(node.Declaration);
 			else
 			{
-				bool firstInit = true;
-				foreach (var init in node.Initializers)
-				{
-					if (!firstInit) _sb.Append(", ");
-					firstInit = false;
-					Visit(init);
-				}
+				PrintSeparated(node.Initializers);
 			}
 			_sb.Append("; ");
 			// condition
@@ -823,13 +699,7 @@ namespace Keysharp.Compilation
 				Visit(node.Condition);
 			_sb.Append(node.Incrementors.Count == 0 ? ";" : "; ");
 			// incrementors
-			bool first = true;
-			foreach (var inc in node.Incrementors)
-			{
-				if (!first) _sb.Append(", ");
-				first = false;
-				Visit(inc);
-			}
+			PrintSeparated(node.Incrementors);
 			_sb.AppendLine(")");
 			if (node.Statement is BlockSyntax)
 				Visit(node.Statement);
@@ -849,37 +719,14 @@ namespace Keysharp.Compilation
 			_sb.Append("while (");
 			Visit(node.Condition);
 			_sb.AppendLine(")");
-
-			if (node.Statement is BlockSyntax)
-			{
-				// block will indent itself
-				Visit(node.Statement);
-			}
-			else
-			{
-				// single stmt: bump indent, visit, then newline
-				_indent++;
-				Visit(node.Statement);
-				_indent--;
-			}
+			PrintEmbedded(node.Statement);
 		}
 
 		public override void VisitDoStatement(DoStatementSyntax node)
 		{
 			WriteIndent();
 			_sb.AppendLine("do");
-
-			if (node.Statement is BlockSyntax)
-			{
-				Visit(node.Statement);
-			}
-			else
-			{
-				_indent++;
-				Visit(node.Statement);
-				_indent--;
-			}
-
+			PrintEmbedded(node.Statement);
 			WriteIndent();
 			_sb.Append("while (");
 			Visit(node.Condition);
@@ -889,104 +736,38 @@ namespace Keysharp.Compilation
 		public override void VisitForEachStatement(ForEachStatementSyntax node)
 		{
 			WriteIndent();
-			_sb.Append("foreach (")
-				.Append(node.Type.ToString()).Append(" ")
-				.Append(node.Identifier.Text)
-				.Append(" in ");
+			_sb.Append("foreach (").Append(node.Type.ToString()).Append(" ").Append(node.Identifier.Text).Append(" in ");
 			Visit(node.Expression);
 			_sb.AppendLine(")");
-
-			if (node.Statement is BlockSyntax)
-			{
-				Visit(node.Statement);
-			}
-			else
-			{
-				_indent++;
-				Visit(node.Statement);
-				_indent--;
-			}
+			PrintEmbedded(node.Statement);
 		}
 
 		public override void VisitForEachVariableStatement(ForEachVariableStatementSyntax node)
 		{
 			WriteIndent();
-			_sb.Append("foreach (var ")
-				.Append(node.Variable.ToString())
-				.Append(" in ");
+			_sb.Append("foreach (var ").Append(node.Variable.ToString()).Append(" in ");
 			Visit(node.Expression);
 			_sb.AppendLine(")");
-
-			if (node.Statement is BlockSyntax)
-			{
-				Visit(node.Statement);
-			}
-			else
-			{
-				_indent++;
-				Visit(node.Statement);
-				_indent--;
-			}
+			PrintEmbedded(node.Statement);
 		}
 
 		public override void VisitUsingStatement(UsingStatementSyntax node)
 		{
 			WriteIndent();
-
-			if (node.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
-				_sb.Append("await ");
-
+			if (node.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword)) _sb.Append("await ");
 			_sb.Append("using (");
-			if (node.Declaration != null)
-				Visit(node.Declaration);
-			else
-				Visit(node.Expression);
+			Visit((SyntaxNode)node.Declaration ?? node.Expression);
 			_sb.AppendLine(")");
-
-			// Stacked using statements share an indent, as Roslyn's normalizer writes them.
-			if (node.Statement is BlockSyntax or UsingStatementSyntax)
-			{
-				Visit(node.Statement);
-			}
-			else
-			{
-				_indent++;
-				Visit(node.Statement);
-				_indent--;
-			}
+			PrintEmbedded(node.Statement, stackedUsing: true);
 		}
 
-		public override void VisitBreakStatement(BreakStatementSyntax node)
-		{
-			WriteIndent();
-			_sb.AppendLine("break;");
-		}
+		public override void VisitBreakStatement(BreakStatementSyntax node) => PrintJump("break", null);
 
-		public override void VisitContinueStatement(ContinueStatementSyntax node)
-		{
-			WriteIndent();
-			_sb.AppendLine("continue;");
-		}
+		public override void VisitContinueStatement(ContinueStatementSyntax node) => PrintJump("continue", null);
 
-		public override void VisitThrowStatement(ThrowStatementSyntax node)
-		{
-			WriteIndent();
-			_sb.Append("throw");
-			if (node.Expression != null)
-			{
-				_sb.Append(" ");
-				Visit(node.Expression);
-			}
-			_sb.AppendLine(";");
-		}
+		public override void VisitThrowStatement(ThrowStatementSyntax node) => PrintJump("throw", node.Expression);
 
-		public override void VisitGotoStatement(GotoStatementSyntax node)
-		{
-			WriteIndent();
-			_sb.Append("goto ");
-			Visit(node.Expression);
-			_sb.AppendLine(";");
-		}
+		public override void VisitGotoStatement(GotoStatementSyntax node) => PrintJump("goto", node.Expression, true);
 
 		public override void VisitLabeledStatement(LabeledStatementSyntax node)
 		{
@@ -998,11 +779,7 @@ namespace Keysharp.Compilation
 			_indent--;
 		}
 
-		public override void VisitEmptyStatement(EmptyStatementSyntax node)
-		{
-			WriteIndent();
-			_sb.AppendLine(";");
-		}
+		public override void VisitEmptyStatement(EmptyStatementSyntax node) => PrintJump("", null);
 
 		public override void VisitSwitchStatement(SwitchStatementSyntax node)
 		{
@@ -1131,31 +908,9 @@ namespace Keysharp.Compilation
 			_sb.Append(" ").Append(node.Designation.ToString());
 		}
 
-		public override void VisitBinaryExpression(BinaryExpressionSyntax node)
-		{
-			// left
-			Visit(node.Left);
-			// operator
-			_sb.Append(' ')
-				.Append(node.OperatorToken.Text)
-				.Append(' ');
-			// right
-			Visit(node.Right);
-		}
+		public override void VisitBinaryExpression(BinaryExpressionSyntax node) => PrintInfix(node.Left, node.OperatorToken, node.Right);
 
-		public override void VisitAssignmentExpression(AssignmentExpressionSyntax node)
-		{
-			// print “b”
-			Visit(node.Left);
-
-			// print “ = ”
-			_sb.Append(" ")
-				.Append(node.OperatorToken.Text)   // “=”, “+=”, “-=”, etc.
-				.Append(" ");
-
-			// print “2L”
-			Visit(node.Right);
-		}
+		public override void VisitAssignmentExpression(AssignmentExpressionSyntax node) => PrintInfix(node.Left, node.OperatorToken, node.Right);
 
 		public override void VisitInvocationExpression(InvocationExpressionSyntax node)
 		{
@@ -1249,38 +1004,17 @@ namespace Keysharp.Compilation
 			// 3a) normal get/set block
 			if (node.AccessorList != null)
 			{
-				// detect "{ get; set; }" with no bodies
 				var accessors = node.AccessorList.Accessors;
-				if (accessors.All(a => a.Body == null && a.ExpressionBody == null))
-				{
-					_sb.Append(" {");
-					foreach (var acc in accessors)
-					{
-						_sb.Append(" ");
-						foreach (var mod in acc.Modifiers)
-							_sb.Append(mod.Text).Append(" ");
-						_sb.Append(acc.Keyword.Text).Append(";");
-					}
-					_sb.Append(" }");
-					PrintPropertyInitializer(node);
-					_sb.AppendLine();
-					return;
-				}
-
-				// expression-bodied accessors: "{ get => ...; set => ...; }"
 				if (accessors.All(a => a.Body == null))
 				{
-					_sb.Append(" { ");
-					for (int i = 0; i < accessors.Count; i++)
+					_sb.Append(" {");
+					foreach (var accessor in accessors)
 					{
-						var acc = accessors[i];
-						foreach (var mod in acc.Modifiers)
-							_sb.Append(mod.Text).Append(" ");
-						_sb.Append(acc.Keyword.Text);
-						Visit(acc.ExpressionBody);
-						_sb.Append(";");
-						if (i < accessors.Count - 1)
-							_sb.Append(" ");
+						_sb.Append(' ');
+						foreach (var modifier in accessor.Modifiers) _sb.Append(modifier.Text).Append(' ');
+						_sb.Append(accessor.Keyword.Text);
+						Visit(accessor.ExpressionBody);
+						_sb.Append(';');
 					}
 					_sb.Append(" }");
 					PrintPropertyInitializer(node);
@@ -1455,76 +1189,20 @@ namespace Keysharp.Compilation
 		private void PrintArgumentList(ArgumentListSyntax argList, bool trimTrailingSpace = true)
 		{
 			if (argList == null) return;
-
-			// if we just wrote a space (e.g. after a method name), drop it:
-			if (trimTrailingSpace)
-				TrimTrailingSpace();
-
-			_sb.Append("(");
-
-			bool first = true;
-			foreach (var arg in argList.Arguments)
-			{
-				if (!first)
-					_sb.Append(", ");
-				first = false;
-
-				if (arg.NameColon != null)
-				{
-					_sb.Append(arg.NameColon.Name.Identifier.Text)
-					   .Append(": ");
-				}
-
-				if (!arg.RefKindKeyword.IsKind(SyntaxKind.None))
-				{
-					_sb.Append(arg.RefKindKeyword.Text)
-					   .Append(" ");
-				}
-
-				// print the expression inside the ArgumentSyntax
-				Visit(arg.Expression);
-			}
-
-			_sb.Append(")");
+			if (trimTrailingSpace) TrimTrailingSpace();
+			PrintArguments(argList.Arguments, '(', ')', true, true);
 		}
 
 		private void PrintBracketedArgumentList(BracketedArgumentListSyntax argList, bool trimTrailingSpace = true)
 		{
 			if (argList == null) return;
-
-			// if we just wrote a space (e.g. after a method name), drop it:
-			if (trimTrailingSpace)
-				TrimTrailingSpace();
-
-			_sb.Append("[");
-
-			bool first = true;
-			foreach (var arg in argList.Arguments)
-			{
-				if (!first)
-					_sb.Append(", ");
-				first = false;
-
-				// print the expression inside the ArgumentSyntax
-				Visit(arg.Expression);
-			}
-
-			_sb.Append("]");
+			if (trimTrailingSpace) TrimTrailingSpace();
+			PrintArguments(argList.Arguments, '[', ']', false, false);
 		}
 
 		private void PrintTypeArgumentList(TypeArgumentListSyntax typeArgs)
 		{
-			if (typeArgs == null) return;
-
-			_sb.Append("<");
-			bool first = true;
-			foreach (var t in typeArgs.Arguments)
-			{
-				if (!first) _sb.Append(", ");
-				first = false;
-				Visit(t);
-			}
-			_sb.Append(">");
+			if (typeArgs != null) PrintDelimited(typeArgs.Arguments, '<', '>');
 		}
 
 		private void AppendVariableDesignation(VariableDesignationSyntax designation)
@@ -1586,6 +1264,69 @@ namespace Keysharp.Compilation
 
 				_ => false
 			};
+		}
+
+		private void PrintSeparated<T>(SeparatedSyntaxList<T> items) where T : SyntaxNode
+		{
+			for (var i = 0; i < items.Count; i++)
+			{
+				if (i > 0) _sb.Append(", ");
+				Visit(items[i]);
+			}
+		}
+
+		private void PrintDelimited<T>(SeparatedSyntaxList<T> items, char open, char close) where T : SyntaxNode
+		{
+			_sb.Append(open);
+			PrintSeparated(items);
+			_sb.Append(close);
+		}
+
+		private void PrintArguments(SeparatedSyntaxList<ArgumentSyntax> arguments, char open, char close, bool names, bool refKinds)
+		{
+			_sb.Append(open);
+			for (var i = 0; i < arguments.Count; i++)
+			{
+				if (i > 0) _sb.Append(", ");
+				var argument = arguments[i];
+				if (names && argument.NameColon != null) _sb.Append(argument.NameColon.Name.Identifier.Text).Append(": ");
+				if (refKinds && !argument.RefKindKeyword.IsKind(SyntaxKind.None)) _sb.Append(argument.RefKindKeyword.Text).Append(' ');
+				Visit(argument.Expression);
+			}
+			_sb.Append(close);
+		}
+
+		private void PrintEmbedded(StatementSyntax statement, bool stackedUsing = false)
+		{
+			var indent = statement is not BlockSyntax && !(stackedUsing && statement is UsingStatementSyntax);
+			if (indent) _indent++;
+			Visit(statement);
+			if (indent) _indent--;
+		}
+
+		private void PrintLambdaBody(CSharpSyntaxNode body)
+		{
+			_sb.Append(" =>");
+			if (body is BlockSyntax) _sb.AppendLine();
+			else _sb.Append(' ');
+			Visit(body);
+			TrimTrailingNewLine();
+		}
+
+		private void PrintInfix(ExpressionSyntax left, SyntaxToken token, ExpressionSyntax right)
+		{
+			Visit(left);
+			_sb.Append(' ').Append(token.Text).Append(' ');
+			Visit(right);
+		}
+
+		private void PrintJump(string keyword, ExpressionSyntax expression, bool space = false)
+		{
+			WriteIndent();
+			_sb.Append(keyword);
+			if (expression != null || space) _sb.Append(' ');
+			Visit(expression);
+			_sb.AppendLine(";");
 		}
 
 		void TrimTrailingNewLine()

@@ -45,11 +45,11 @@ namespace Keysharp.Internals.Os
 		private static readonly Dictionary<string, List<string>> assembliesByPackage = new(StringComparer.OrdinalIgnoreCase);
 
 		/// <summary>
-		/// Package id -> whether it was applied as a directly requested package (loaded) rather than a dependency
+		/// Package id -> its version and whether it was applied as a directly requested package (loaded) rather than a dependency
 		/// (registered only). Re-resolving after a later call replays the same closure; this is what stops it
 		/// re-loading and re-reading metadata for work already done.
 		/// </summary>
-		private static readonly Dictionary<string, bool> applied = new(StringComparer.OrdinalIgnoreCase);
+		private static readonly Dictionary<string, (string Version, bool Direct)> applied = new(StringComparer.OrdinalIgnoreCase);
 		private static readonly Dictionary<string, Assembly[]> loadedByPackage = new(StringComparer.OrdinalIgnoreCase);
 		/// <summary>
 		/// Resets bookkeeping so a test starts from a known state. Package content and already-loaded assemblies are
@@ -70,49 +70,48 @@ namespace Keysharp.Internals.Os
 			}
 		}
 
-		/// <summary>
-		/// Backs the <c>#Package</c> directive, from the manifest the compiler embedded in the running assembly.
-		/// An unavailable package not marked <c>*i</c> stops the script.
-		/// <para>Nothing is resolved and nothing is restored here: the compiler already did that, and the manifest
-		/// records the EXACT versions it type-checked against. That is what makes a built script reproducible — a
-		/// floating <c>#Package Foo</c> resolved once, at build time, instead of resolving again on every machine
-		/// that runs it and drifting into a <c>MissingMethodException</c> at JIT time.</para>
-		/// </summary>
-		/// <param name="scriptAssembly">The generated script's own assembly, which is where the manifest lives.</param>
-		internal static bool Load(Assembly scriptAssembly, ErrorMode failureMode = ErrorMode.ExitApp)
+		internal static bool Load(Stream manifest, Assembly scriptAssembly, ErrorMode failureMode = ErrorMode.ExitApp)
+			=> Load(PackageManifest.FromStream(manifest), scriptAssembly, failureMode);
+
+		internal static bool TryLoad(Stream manifest, Assembly scriptAssembly, out string failure, string errorLabel = "#Package")
+			=> TryLoad(PackageManifest.FromStream(manifest), scriptAssembly, out failure, errorLabel);
+
+		private static bool Load(PackageManifest manifest, Assembly scriptAssembly, ErrorMode failureMode)
+		{
+			if (TryLoad(manifest, scriptAssembly, out var failure)) return true;
+			_ = Errors.ErrorOccurred(failure, null, failureMode);
+			return false;
+		}
+
+		private static bool TryLoad(PackageManifest manifest, Assembly scriptAssembly, out string failure, string errorLabel = "#Package")
 		{
 			lock (sync)
 			{
-				label = "#Package";
-				// The SCRIPT's assembly, which is the one the manifest was embedded in, with the entry assembly as a
-				// fallback for a compiled script whose entry point IS the script.
-				//
-				// The runtime must use the assembly it was handed rather than querying the optional compiler component:
-				// compiled scripts which only consume packages do not need the parser, compiler, or Roslyn installed.
-				var manifest = PackageManifest.FromAssembly(scriptAssembly)
-							   ?? PackageManifest.FromAssembly(Assembly.GetEntryAssembly());
-
+				label = errorLabel;
 				if (manifest == null)
 				{
-					_ = Errors.ErrorOccurred($"{label}: this script declares packages but carries no package manifest "
-											 + "(this is a Keysharp bug, not a script error)", null, failureMode);
+					failure = $"{label}: this script declares packages but carries no package manifest "
+						+ "(this is a Keysharp bug, not a script error)";
 					return false;
 				}
+				foreach (var entry in manifest.Packages)
+					if (VersionConflict(entry.Provider, entry.Id, entry.Resolved) is { } conflict)
+					{
+						failure = conflict;
+						return false;
+					}
 
 				if (!manifest.TryLocate(scriptAssembly, out var resolved, out var missing))
 				{
-					_ = Errors.ErrorOccurred($"{label}: {missing}", null, failureMode);
+					failure = $"{label}: {missing}";
 					return false;
 				}
 
-				// Only the packages the SCRIPT named. The transitive closure is deliberately excluded from both:
-				// from `requested`, because a dependency's exact resolved version is not a constraint the script
-				// wrote and would collide with a later Clr.LoadPackage asking for the same id; and from Apply's
-				// `wanted`, because that is what marks a package "direct" — marking the whole closure direct would
-				// load every dependency eagerly and turn a platform-irrelevant dependency into a fatal startup error.
+				// Pinned transitive versions are not new request constraints. Eagerly load only direct
+				// packages, so an unused platform dependency cannot become a fatal startup error.
 				var direct = manifest.Direct;
 				requested.AddRange(direct);
-				return Apply(resolved, direct, failureMode);
+				return Apply(resolved, direct, out failure);
 			}
 		}
 
@@ -140,7 +139,7 @@ namespace Keysharp.Internals.Os
 					return null;
 				}
 				var key = PackageKey(providerName, id);
-				if (applied.GetValueOrDefault(key) && string.IsNullOrWhiteSpace(version))
+				if (applied.GetValueOrDefault(key).Direct && string.IsNullOrWhiteSpace(version))
 					return GetAppliedAssemblies(key, id, optional, out error);
 
 				if (!PackageProviderRegistry.TryGet(providerName, out var provider, out var providerFailure))
@@ -167,7 +166,7 @@ namespace Keysharp.Internals.Os
 					error = $"{label}: {verr} for package '{id}'";
 					return null;
 				}
-				if (applied.GetValueOrDefault(key) && requested.Any(request =>
+				if (applied.GetValueOrDefault(key).Direct && requested.Any(request =>
 					PackageKey(request.Provider, request.Id).Equals(key, StringComparison.OrdinalIgnoreCase)
 					&& request.Version.Equals(range, StringComparison.OrdinalIgnoreCase)))
 					return GetAppliedAssemblies(key, id, optional, out error);
@@ -263,14 +262,15 @@ namespace Keysharp.Internals.Os
 			// PackageResolver.TryResolve) precisely because a syntax check is not.
 			if (!PackageResolver.TryResolve(packages, allowRestore: true, label, out var resolved, out failure))
 				return false;
+			foreach (var package in resolved)
+				if ((failure = VersionConflict(package.Provider, package.Id, package.Version)) != null) return false;
 
 			// `#Package` itself reports at compile time (the compiler component calls the same method), but
 			// its Direct refs do sit in `requested`, so a later Clr.LoadPackage re-resolves the union INCLUDING them,
 			// and a floating directive version can be reported here at whatever the union resolves to. Apply still
 			// skips reloading anything already applied.
 			PackageResolver.ReportResolved(packages, resolved, label);
-			Apply(resolved, packages);
-			return true;
+			return Apply(resolved, packages, out failure);
 		}
 
 		// ---- loading ----
@@ -283,8 +283,9 @@ namespace Keysharp.Internals.Os
 		/// skipped: reloading is idempotent but re-reading every dependency's metadata is not free.
 		/// </summary>
 		private static bool Apply(List<PackageResolver.ResolvedPackage> resolved, List<PackageResolver.PackageRef> wanted,
-			ErrorMode failureMode = ErrorMode.ExitApp)
+			out string failure)
 		{
+			failure = null;
 			InstallHooks();
 
 			foreach (var path in resolved.SelectMany(package => package.Native)) AddNativeAliases(path);
@@ -296,7 +297,7 @@ namespace Keysharp.Internals.Os
 
 				// Skip what is already done, but a package first seen as a dependency and later named directly still
 				// has to be loaded rather than left deferred, so only a same-or-weaker repeat is skipped.
-				if (applied.TryGetValue(packageKey, out var wasDirect) && (wasDirect || !direct))
+				if (applied.TryGetValue(packageKey, out var done) && (done.Direct || !direct))
 					continue;
 
 				foreach (var path in pkg.Managed.Concat(pkg.Resources))
@@ -321,29 +322,26 @@ namespace Keysharp.Internals.Os
 					}
 					catch (Exception e)
 					{
-						// An assembly whose identity is already loaded from elsewhere (commonly one the shared
-						// framework also ships) is not an error — the existing one is used. Anything else is only
-						// fatal for a package the script named itself; an unloadable dependency may simply be one
-						// this platform never needs, and it stays reachable through the resolving hook if it is.
-						if (e is FileLoadException || !direct)
+						// Reuse an assembly identity already loaded from another path or the shared framework.
+						if (e is FileLoadException)
 							continue;
 
-						_ = Errors.ErrorOccurred($"{label}: failed to load \"{path}\" from package {pkg.Id} {pkg.Version}: {e.Message}",
-												 null, failureMode);
+						failure = $"{label}: failed to load \"{path}\" from package {pkg.Id} {pkg.Version}: {e.Message}";
 						return false;
 					}
 				}
 
-				// Recorded only once the package's assemblies are in hand: an OnError handler can let the error above
-				// through, and marking it applied any earlier would let a later LoadPackage hand back the partial set
-				// as if it had succeeded.
-				applied[packageKey] = direct;
+				// Marking an incomplete package as applied would let a later LoadPackage return a partial set as successful.
+				applied[packageKey] = (pkg.Version, direct);
 				if (direct) loadedByPackage[packageKey] = loaded.ToArray();
 			}
 			return true;
 		}
 
 		private static string PackageKey(string provider, string id) => provider + "\0" + id;
+		private static string VersionConflict(string provider, string id, string version) =>
+			applied.TryGetValue(PackageKey(provider, id), out var done) && !string.Equals(done.Version, version, StringComparison.OrdinalIgnoreCase)
+				? $"{label}: package {id} {version}, which this script uses as {done.Version}." : null;
 
 		/// <summary>
 		/// Registers the spellings a P/Invoke might use for one native file: DllImport("e_sqlite3") and

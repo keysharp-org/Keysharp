@@ -1,5 +1,6 @@
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 #Warn LocalSameAsGlobal, Off
 #NoTrayIcon
 
@@ -456,6 +457,61 @@ val := foclass.stestmemberfunc.Call(foclass)
 
 AssertEq(val, 789, A_LineNumber)
 
+; At exit the variables holding an object are released and each class in use has its own __Delete called, shallower
+; classes first and each depth in the order of a walk from each module through the classes nested in it. Globals, a
+; method's static and an inline C# class's static field are released by then, and a class first used by one of those
+; calls has its own in its place, unless the walk has passed that place.
+#import ExitModule { ExitInModule }
+exitOrder := ""
+exitHeld := {}
+
+class ExitFirst
+{
+	static __Delete() => __Main.exitOrder .= "First" (ExitFirst.Holds() ? "+" : "-") (IsSet(exitHeld) ? "+" : "-") (CsHolds() ? "+" : "-") ","
+
+	static Holds()
+	{
+		static kept := {}
+		return IsSet(kept)
+	}
+
+	class Early
+	{
+		static Touch() => 0
+		static __Delete() => __Main.exitOrder .= "Early,"
+	}
+
+	class Inner
+	{
+		static __Delete() => (__Main.exitOrder .= "Inner,", ExitFirst.Early.Touch(), ExitFirst.Late.Touch(), ExitLateDerived.Touch())
+	}
+
+	class Late
+	{
+		static Touch() => 0
+		static __Delete() => __Main.exitOrder .= "Late,"
+	}
+}
+
+class ExitDerived extends ExitFirst
+{
+	static __Delete() => __Main.exitOrder .= "Derived,"
+}
+
+class ExitLateDerived extends ExitFirst
+{
+	static Touch() => 0
+	static __Delete() => __Main.exitOrder .= "LateDerived,"
+}
+
+#CSharp
+public static class ExitCsHolder { public static object Held; }
+public static object HoldInCs(object value) => ExitCsHolder.Held = value;
+public static object CsHolds() => ExitCsHolder.Held != null ? 1L : 0L;
+#EndCSharp
+
+ExitFirst.Holds(), ExitFirst.Inner, ExitDerived, ExitInModule, HoldInCs({})
+
 ; The final pass comes from __Delete to verify that shutdown invokes the callback defined in static __New.
 staticDeleteObject := {name: "staticDeleteObject"}
 
@@ -465,7 +521,16 @@ class StaticDeleteCallback
 	{
 		staticDeleteObject.DefineProp("__Delete", {Call: (this, *) => (
 			AssertEq(this.name, "staticDeleteObject", A_LineNumber),
+			AssertEq(__Main.exitOrder, "First---,Inner,Late,Module,Derived,LateDerived,", A_LineNumber),
 			FileAppend("pass", "*")
 		)})
 	}
+}
+
+#Module ExitModule
+#import __Main
+
+class ExitInModule
+{
+	static __Delete() => __Main.exitOrder .= "Module,"
 }

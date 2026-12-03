@@ -18,64 +18,24 @@ public static class Program
 	[STAThread]
 	public static int Main(string[] args)
 	{
+		var initialization = LaunchDiagnostics.Start();
 		// Run Script's static constructor eagerly so any error messageboxes render correctly even before a
-		// Script instance exists (e.g. a daemon compile failure reported below).
+		// Script instance exists (e.g. a daemon compile failure).
 		System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Script).TypeHandle);
+		LaunchDiagnostics.End("runtime-initialization", initialization);
 
 #if OSX
 		args = MacHelper.HandleArgs(args);
 #endif
 		ScriptExecutionState.LaunchArgs = args;
-		var start = DateTime.UtcNow;
 		var command = Runner.Parse(args);
+		// Compiles that may start a daemon go through the launcher, which alone can start one. A source run, --validate and
+		// --compile can then offload compilation to the shared daemon, so this lean launcher never loads the parser or Roslyn.
+		CompileService.StartingDaemon = CompileClient.CompileViaServer;
 
 #if OSX
 		MacHelper.HandleCommand(command);
 #endif
-
-		// Daemon fast path: a source run - or --validate, the same compile without the run - can offload
-		// compilation to the shared daemon, so this lean launcher never loads the parser/Roslyn.
-		// KEYSHARP_DAEMON forces it on/off; if unset, release builds use it and debug builds do not.
-		if (command.Kind == CliCommandKind.RunSource
-				&& !command.Transpile
-				&& !command.SyntaxOnly
-				&& CompileDaemonClient.Enabled)
-		{
-			var reply = CompileClient.CompileViaServer(command);
-
-			switch (reply.Status)
-			{
-				case CompileDaemonStatus.Compiled:
-					// The daemon compiled in a process whose stderr goes nowhere, so its #Warning text rides back
-					// with the bytes and is reported here instead.
-					if (!string.IsNullOrEmpty(reply.WarningText))
-						Console.Error.WriteLine(reply.WarningText);
-
-					// The daemon compiled the source but this process runs it: point A_ScriptFullPath/A_ScriptDir at
-					// the source the user launched, not at a path baked in by the daemon, or leave them to the
-					// compiled "*" marker for stdin.
-					ScriptExecutionState.SourcePath = command.FromStdin ? null : command.ScriptName;
-					ScriptExecutionState.LaunchContext = ProgramLaunchContext.From(command.CreateCompileRequest());
-					ScriptExecutionState.KeysharpArgs = command.KeysharpArgs;
-					ScriptExecutionState.DebugAddress = command.Validate ? null : command.DebugAddress;
-
-					if (command.Validate)
-					{
-						Console.WriteLine($"Compilation succeeded in {(DateTime.UtcNow - start).TotalSeconds:N3}s.");
-						return LoadCompiledBytes(reply.AssemblyBytes, command);
-					}
-					else
-						return RunCompiledBytes(reply.AssemblyBytes, command.ScriptArgs);
-
-				// Elevated Windows callers retry locally because source and package lookup can hide access denial.
-				// Ordinary runs with unrestored packages also retry, allowing restoration.
-				case CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded
-					when !CompileDaemonClient.ShouldRetryLocally(reply, !command.Validate):
-					return Runner.ReportCompileFailure(command, reply.ErrorText, reply.ErrorStdOut);
-
-					// Anything else, a run with unrestored packages or no daemon to answer, compiles in-process below.
-			}
-		}
 
 		return command.Kind switch
 		{
@@ -97,7 +57,6 @@ public static class Program
 	{
 		var launcher = typeof(Program).Assembly.GetName().Name;
 		var runtimeConfig = Path.Combine(AppContext.BaseDirectory, launcher + ".runtimeconfig.json");
-		if (r.DestPath == "*") return Runner.Message("--dest * is only valid with --compile.", true);
 		var sdk = SdkHost.Find();
 		if (sdk == null) return Runner.Message($"Building an executable needs a .NET {Script.dotNetMajorVersion} SDK for {RuntimeInformation.RuntimeIdentifier}.", true);
 		var (outputDir, name) = r.DestPath.Length == 0 ? (r.ScriptDir, r.NameNoExt) : ResolveCompileExeOutput(r.DestPath, r.NameNoExt);
@@ -110,42 +69,38 @@ public static class Program
 		if (!r.FromStdin && string.Equals(Path.GetFullPath(r.ScriptName), finalPath,
 			OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
 			return Runner.Message("The executable would replace its source script. Name another output with --dest.", true);
-		IScriptCompiler compiler;
-		IScriptCompilationResult compilation;
-		using (Runner.NewCompileScript(r))
+		var compilation = Runner.CompileArtifact(r, new ScriptCompileRequest
 		{
-			if (!ScriptingComponentRegistry.TryGetCompiler(out compiler, out var failure)) return Runner.Message(failure, true);
-			compilation = compiler.Compile(new ScriptCompileRequest
-			{
-				SourceText = r.FromStdin ? r.ScriptName : null, ScriptPath = r.FromStdin ? null : r.ScriptName,
-				CompilationName = name, RuntimeDirectory = AppContext.BaseDirectory, OutputDirectory = outputDir,
-				Defines = r.Defines, AdditionalComponents = r.IncludeComponents, ExcludedComponents = r.ExcludeComponents,
-				CodePage = r.CodePage, IncludeFile = r.IncludeFile, Output = ScriptCompilationOutput.Executable,
-			});
-		}
-		if (!compilation.Success) return Runner.ReportCompileFailure(r, compilation.ErrorText, compilation.ErrorStdOut);
+			SourceText = r.FromStdin ? r.ScriptName : null, ScriptPath = r.FromStdin ? null : r.ScriptName,
+			CompilationName = name, RuntimeDirectory = AppContext.BaseDirectory, OutputDirectory = outputDir,
+			Defines = r.Defines, AdditionalComponents = r.IncludeComponents, ExcludedComponents = r.ExcludeComponents,
+			CodePage = r.CodePage, IncludeFile = r.IncludeFile, Output = ScriptCompilationOutput.Executable,
+			ReportUnitReuse = r.ReportUnitReuse,
+		});
+		if (compilation.Bytes == null) return Runner.ReportArtifactFailure(r, r.FromStdin ? null : r.ScriptName, compilation.ErrorText, compilation.ErrorStdOut);
+		Runner.WriteUnitReuse(compilation.UnitReuseJson);
 #if OSX
 		if (compilation.ConsoleApp && Path.TrimEndingDirectorySeparator(r.DestPath).EndsWith(".app", StringComparison.OrdinalIgnoreCase))
-			return Runner.Message("--dest names an application bundle, but #App { ConsoleApp: true } builds a bare executable.", true);
+			return Runner.Message("--dest names an application bundle, but #App { ConsoleApp: true } builds a bare executable.", true, compilation.ErrorStdOut);
 #endif
 		if (!string.IsNullOrEmpty(compilation.WarningText)) Console.Error.WriteLine(compilation.WarningText);
 		string staging = null;
 		try
 		{
 			if (IsSelfContained(File.ReadAllText(runtimeConfig)))
-				return Runner.Message("Building a framework-dependent executable needs a framework-dependent Keysharp installation.", true);
+				return Runner.Message("Building a framework-dependent executable needs a framework-dependent Keysharp installation.", true, compilation.ErrorStdOut);
 			_ = Directory.CreateDirectory(outputDir);
 			staging = Directory.CreateDirectory(Path.Combine(outputDir, ".keysharp-exe-" + Guid.NewGuid().ToString("N"))).FullName;
-			if (compiler.DeploySupportFiles(compilation, staging) is { } deploymentError) return Runner.Message(deploymentError, true);
+			if (CompiledScriptDeployment.Copy(() => compilation.SupportFiles, staging) is { } deploymentError) return Runner.Message(deploymentError, true, compilation.ErrorStdOut);
 			var support = Directory.GetFiles(staging, "*", SearchOption.AllDirectories)
 				.Select(path => new ScriptSupportFile(path, Path.GetRelativePath(staging, path))).ToArray();
 			var dll = Path.Combine(staging, name + ".dll");
-			File.WriteAllBytes(dll, compilation.AssemblyBytes);
+			File.WriteAllBytes(dll, compilation.Bytes);
 			var programName = AssemblyName.GetAssemblyName(dll).Name;
 			if (support.Any(file => file.RelativePath.Equals(name + ".dll", StringComparison.OrdinalIgnoreCase)
 				|| Path.GetExtension(file.Source).Equals(".dll", StringComparison.OrdinalIgnoreCase)
 				&& Path.GetFileNameWithoutExtension(file.Source).Equals(programName, StringComparison.OrdinalIgnoreCase)))
-				return Runner.Message($"The script's name {programName} conflicts with an assembly its executable needs.", true);
+				return Runner.Message($"The script's name {programName} conflicts with an assembly its executable needs.", true, compilation.ErrorStdOut);
 			var carried = support.Where(file => DeploymentPaths.IsPayloadFile(file.RelativePath, file.Source)).ToHashSet();
 			var payload = Path.Combine(staging, DeploymentPaths.PayloadName + ".dll");
 			var payloadFiles = compilation.RequiredComponents.Contains(ScriptingComponentIds.Compiler, StringComparer.OrdinalIgnoreCase)
@@ -162,15 +117,15 @@ public static class Program
 			sdk.CreateAppHost(host, name + ".dll", OperatingSystem.IsWindows() && !compilation.ConsoleApp, dll);
 #if OSX
 			if (!compilation.ConsoleApp)
-				return MacAppBundle.Build(sdk, host, name, Path.Combine(outputDir, name + ".app"), compilation.AssemblyBytes, files) is { } bundleError
-					? Runner.Message(bundleError, true) : 0;
+				return MacAppBundle.Build(sdk, host, name, Path.Combine(outputDir, name + ".app"), compilation.Bytes, files) is { } bundleError
+					? Runner.Message(bundleError, true, compilation.ErrorStdOut) : 0;
 #endif
 			var finished = Directory.CreateDirectory(Path.Combine(staging, "output")).FullName;
 			sdk.Bundle(host, hostName, name, finished, files);
 			File.Move(Path.Combine(finished, hostName), finalPath, overwrite: true);
 			return 0;
 		}
-		catch (Exception error) { return Runner.Message($"Writing executable to {finalPath} failed: {error.Message}", true); }
+		catch (Exception error) { return Runner.Message($"Writing executable to {finalPath} failed: {error.Message}", true, compilation.ErrorStdOut); }
 		finally
 		{
 			if (staging != null)
@@ -264,15 +219,16 @@ public static class Program
 			if (daemonArgs.Length < 3 || string.IsNullOrWhiteSpace(daemonArgs[2]))
 				return DaemonUsageError("--daemon ping requires a script path.");
 
-			var reply = CompileClient.TryCompile(new CliCommand { ScriptName = daemonArgs[2] }) ?? DaemonReply.Unavailable;
+			var reply = CompileClient.TryCompile(new CliCommand { ScriptName = daemonArgs[2] }.CreateCompileRequest(), 1000) ?? CompileOutcome.Unavailable;
 			Console.WriteLine(reply.Status switch
 			{
-				CompileDaemonStatus.Compiled => $"daemon ping: OK, {reply.AssemblyBytes.Length} bytes"
+				CompileDaemonStatus.Compiled => $"daemon ping: OK, {reply.Received.CodeBytes} code bytes"
 					+ (string.IsNullOrEmpty(reply.WarningText) ? "" : $"\n{reply.WarningText}"),
 				CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded => $"daemon ping: COMPILE ERROR\n{reply.ErrorText}",
 				_ when reply.ErrorText != null => $"daemon ping: FAIL, the daemon could not compile\n{reply.ErrorText}",
 				_ => "daemon ping: FAIL, no daemon reachable",
 			});
+			Runner.WriteUnitReuse(reply.UnitReuseJson);
 			return reply.Status == CompileDaemonStatus.Compiled ? 0 : 1;
 		}
 
@@ -333,64 +289,5 @@ public static class Program
 			console.Error.WriteLine($"package command failed: {reported.GetType().Name}: {reported.Message}");
 			return 1;
 		}
-	}
-
-	/// <summary>
-	/// Validate stops here. The load stays part of the check - bytes the runtime refuses are still a failed
-	/// compile - as it is in Runner.CompileAndMaybeRun.
-	/// </summary>
-	/// <param name="arr"></param>
-	/// <param name="command"></param>
-	/// <returns></returns>
-	private static int LoadCompiledBytes(byte[] arr, CliCommand command)
-	{
-		try
-		{
-			ScriptExecutionState.AssemblyImage = arr;
-			ScriptExecutionState.Assembly = Assembly.Load(arr);
-			return 0;
-		}
-		catch (Exception ex)
-		{
-			return Runner.ReportCompileFailure(command, $"Loading the compiled script failed.\n\n{ex.GetType().Name}: {ex.Message}", false);
-		}
-	}
-
-	/// <summary>
-	/// Loads a precompiled script assembly (bytes returned by the compile server) and invokes its entry
-	/// point in this process. No compile-context Script is created here: the compiled assembly's own Main
-	/// creates its runtime Script.
-	/// </summary>
-	/// <param name="arr"></param>
-	/// <param name="scriptArgs"></param>
-	/// <returns></returns>
-	private static int RunCompiledBytes(byte[] arr, string[] scriptArgs)
-	{
-		try
-		{
-			ScriptExecutionState.AssemblyImage = arr;
-			ScriptExecutionState.Assembly = Assembly.Load(arr);
-			var program = ScriptExecutionState.Assembly.GetType($"{Keywords.MainNamespaceName}.{Keywords.MainClassName}");
-			var main = program.GetMethod("Main");
-#if DEBUG
-			_ = Keysharp.Internals.Diagnostics.Debug.WriteLine("Running compiled code (daemon).");
-#endif
-			_ = main.Invoke(null, [scriptArgs]).TryCoerceInt(out var exitCode);
-			Environment.ExitCode = exitCode;
-		}
-		catch (Exception ex)
-		{
-			if (ex is TargetInvocationException)
-				ex = ex.InnerException;
-
-			var error = new StringBuilder();
-			_ = error.AppendLine("Execution error:\n");
-			_ = error.AppendLine($"{ex.GetType().Name}: {ex.Message}");
-			_ = error.AppendLine();
-			_ = error.AppendLine(ex.StackTrace);
-			Environment.ExitCode = Runner.Message(error.ToString(), true);
-		}
-
-		return Environment.ExitCode;
 	}
 }

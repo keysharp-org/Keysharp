@@ -36,6 +36,9 @@ namespace Keysharp.Builtins
 
 		public static object ModuleObject(Type owner) => Script.TheScript.Vars.ModuleObject(owner);
 
+		/// <summary>The AHK module object captured by the code of <paramref name="module"/>.</summary>
+		public static object AhkModuleObject(Type module) => Script.TheScript.Vars.AhkObjectOf(module);
+
 		public static object MemberSet(Type owner, string member, ModuleBindingKind kind, object value)
 		{
 			var target = Variables.ResolveMember(owner, member, kind);

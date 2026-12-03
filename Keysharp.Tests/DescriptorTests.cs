@@ -10,7 +10,7 @@ public class DescriptorTests
 	public void ReadContract(bool component)
 	{
 		var json = component
-			? """{"schemaVersion":1,"contractVersion":1,"build":"1.2.3+fixture","id":"compiler","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","capabilities":["Compilation"],"files":["unit.dll","data.txt"]}"""
+			? $$"""{"schemaVersion":1,"build":"{{ScriptingComponentRegistry.CoreBuild}}","id":"compiler","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","capabilities":["Compilation"],"files":["unit.dll","data.txt"]}"""
 			: """{"name":"nuget","version":"1.2.3","assembly":"unit.dll","type":"Example.Unit","files":["unit.dll","data.txt"]}""";
 		var path = Path.GetTempFileName();
 		object Read() => component
@@ -27,7 +27,9 @@ public class DescriptorTests
 			Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse(json), actual), actual.ToJsonString());
 			if (component)
 			{
-				File.WriteAllText(path, json.Replace("\"build\":\"1.2.3+fixture\",", ""));
+				var withoutBuild = JsonNode.Parse(json).AsObject();
+				withoutBuild.Remove("build");
+				File.WriteAllText(path, withoutBuild.ToJsonString());
 				Assert.That(ScriptingComponentRegistry.Descriptor.Read(path).Build, Is.Null);
 			}
 

@@ -2,7 +2,7 @@ namespace Keysharp.Tests;
 
 public partial class ModuleTests
 {
-	[Test, Category("Module")]
+	[Test, Category("Module"), Category("Internal")]
 	public void WarnModuleDefaults()
 	{
 		const string source = """
@@ -19,13 +19,14 @@ public partial class ModuleTests
 			#Module Fresh
 			ReadFresh() => freshUnset
 			""";
-		var (bytes, code, _) = new CompilerHelper().CompileCodeToByteArray(source, "module-warning-defaults", emitCode: true);
+		var (bytes, code, disabled) = new CompilerHelper().CompileCodeToByteArray(source, "module-warning-defaults", emitCode: true);
 		Assert.That(bytes, Is.Not.Null, code);
-		Assert.That(code, Does.Not.Contain("appears to never be assigned"));
-		var (enabled, warningCode, _) = new CompilerHelper().CompileCodeToByteArray(
+		Assert.That(disabled.SourceMetadata.Warnings.Select(warning => warning.Message), Has.None.Contains("appears to never be assigned"));
+		var (enabled, warningCode, warned) = new CompilerHelper().CompileCodeToByteArray(
 			"#ErrorStdOut\n#Warn StdOut\n#Module Other\nRead() => missingValue\n", "module-warning-mode", emitCode: true);
 		Assert.That(enabled, Is.Not.Null, warningCode);
-		Assert.That(warningCode, Does.Contain("Warning:"));
+		Assert.That(warned.SourceMetadata.Warnings.Select(warning => warning.Message), Has.Some.Contains("appears to never be assigned"));
+		Assert.That(warned.CompiledGraph.Application.WarningMode, Is.EqualTo("StdOut"));
 		Assert.That(warningCode, Does.Not.Contain("Errors.ShowWarning"));
 	}
 
@@ -52,16 +53,19 @@ public partial class ModuleTests
 			F4::return
 			""";
 		var compiler = new CompilerHelper();
-		var (bytes, diagnostics, _) = compiler.CompileCodeToByteArray(source, "module-declaration-registration");
+		var (bytes, diagnostics, compilation) = compiler.CompileCodeToByteArray(source, "module-declaration-registration");
 		Assert.That(bytes, Is.Not.Null, diagnostics);
-		ScriptExecutionState.Assembly = Assembly.Load(bytes);
-		var program = ScriptExecutionState.Assembly.GetType("Keysharp.CompiledMain.Program");
+		ScriptExecutionState.Assembly = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
+		var program = CompiledUnitLoader.EntryProgram(ScriptExecutionState.Assembly);
 		InvokeCompiledScript(() =>
 		{
-			_ = program.GetField("MainScript", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
-			foreach (var name in new[] { "__Main", "Other" })
+			_ = new Script(program);
+			var units = CompiledUnitLoader.ForProgram(program);
+			foreach (var section in compilation.CompiledGraph.Schedule.Declarations)
 			{
-				var module = program.GetNestedType(name);
+				var instance = units.LoadedInstances[section.InstanceIndex];
+				var index = System.Array.FindIndex(instance.Descriptor.Modules.ToArray(), module => module.Address.ModuleSlot == section.ModuleSlot);
+				var module = instance.ModuleTypes[index];
 				var register = module.GetMethod("RegisterDeclarations");
 				CallStack.RunModuleDeclarations(module, () => register.Invoke(null, null));
 			}

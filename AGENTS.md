@@ -18,7 +18,6 @@ Keysharp.sln
 │   └── Runtime/Script/     # Script singleton, Call helpers, event scheduler
 ├── Keysharp.Components/    # Independently deployable first-party components
 │   ├── Scripting/
-│   │   ├── Contracts/      # Small Roslyn-free component contract
 │   │   ├── Parser/         # Lexer/parser and syntax validation; no Roslyn
 │   │   └── Compiler/       # Lowerer and Roslyn compiler
 │   └── Packages/
@@ -68,19 +67,21 @@ Build output lands in `bin/Debug/net10.0-windows/` (or the appropriate TFM subfo
 ./bin/Debug/net10.0-windows/Keysharp.exe myscript.ahk
 
 # Useful flags
---transpile          # export the script as a buildable C# project (<name>-csharp) and exit
+--transpile          # transpile the script to a buildable C# project (<name>-csharp) and exit
 --validate           # compile-check only, do not run
 --compile            # emit a .cks assembly beside the script and exit; several scripts may follow,
                      #   each compiled beside its own source, sharing one warm compiler
 --compile:exe        # emit one executable file (a .app for a GUI script on macOS) and exit
---dest <path>        # send --compile's output to <path> (or * for stdout); one output, so one script
+--dest <path>        # send the output of --compile (a file, folder or * for stdout), --compile:exe (a file
+                     #   or folder) or --transpile (the project folder) to <path>; one output, so one script
 ```
 
 > **Important**: a script an agent runs must never be able to block on a dialog unless the user has explicitly opted in. A load-time warning or an uncaught runtime error opens a modal window on the user's desktop that nothing in this environment can dismiss, and it leaves an orphaned `Keysharp.exe` behind. Before running a script:
 >
 > - Put `#ErrorStdOut` at the top of it. The directive sends any syntax error that prevents the script from launching — and any uncaught runtime error — to the standard error stream (stderr) rather than displaying a dialog.
 > - The `--errorstdout` / `/ErrorStdOut` command-line switch does the same for load-time errors only; it does **not** suppress runtime error dialogs, so it is not a substitute for the directive.
-> - `#Warn` warnings show their own dialog, which `#ErrorStdOut` does not suppress, and `VarUnset`/`Unreachable` are on by default. Add `#Warn All, StdOut` to keep them visible without a dialog.
+> - `#Warn` warnings show their own dialog, which `#ErrorStdOut` does not suppress, and `VarUnset`/`Unreachable` are on by default. Add both `#Warn StdOut` and `#Warn All, StdOut` to keep them visible without a dialog: the first sets the mode for the whole program, imported files included, while the second covers only its own module.
+> - A second copy of a running script asks whether to replace the first, as AutoHotkey does by default. Add `#SingleInstance Off` to a script that is started more than once at a time.
 > - The same applies to whatever the script itself blocks on: `MsgBox`, `InputBox`, `FileSelect`, a modal `Gui`. Use `--validate` when a compile check is all that is needed.
 
 ## Tests
@@ -129,14 +130,16 @@ See `Keysharp.Tests/TESTING.md` for the test-boundary, naming, and category conv
 
 ## Architecture: how a script runs
 
-1. Core discovers the fixed first-party `parser` or `compiler` unit below `components/scripting` when its capability is requested.
-2. `Lexing.Lexer` in `Keysharp.Components.Scripting.Parser` tokenizes the source; `Syntax.Parser.ParseWithDiagnostics()` builds the strongly-typed AST (`ProgramNode`).
-3. `Syntax.Lowerer.Build()` in `Keysharp.Components.Scripting.Compiler` walks the AST and emits a Roslyn `CompilationUnitSyntax` (the generated C#).
-4. `CompilerHelper.Compile()` in the compiler unit wraps the syntax tree in a `CSharpCompilation` and emits a `MemoryStream`.
-5. The compiled assembly is loaded and its entry point is invoked.
-6. At runtime, AHK built-ins dispatch to the static methods in `Keysharp.Core/Builtins/`.
+1. For a source run, `Runner.TryLaunchRecorded` in Core first looks for the script's launch record (`LaunchRecord`); when every recorded input is unchanged, the recorded graph is loaded without the daemon or the compiler (step 7).
+2. Otherwise the compile daemon or, when none is used, the fixed first-party `parser` and `compiler` units, which Core discovers below `components/scripting`, compile the script.
+3. `Lexing.Lexer` in `Keysharp.Components.Scripting.Parser` tokenizes the source; `Syntax.Parser.ParseWithDiagnostics()` builds the strongly-typed AST (`ProgramNode`).
+4. `Syntax.Lowerer.Build()` (`Lowerer.Program.cs`) binds the modules, plans the units (`Lowerer.UnitPlan.cs`: one per source file for a run, one for all files in `.cks`, exe and C# project output) and returns the lowered top-level module classes; `ModuleLowerer*.cs` lowers each module.
+5. `CompilerHelper.CompileCodeToByteArray()` builds the unit graph (`CompilerHelper.Units.cs`): each unit's image is taken from `CompiledStore` when its key matches, or emitted with Roslyn and kept there. On Windows, a run's units without inline C# are then merged into one assembly by `UnitMerger` (`CompilerHelper.Merge.cs`), and the launch record is written (`CompilerHelper.Store.cs`).
+6. `--compile`, `--compile:exe` and `--transpile` write the single program unit to a file or project instead of running it.
+7. `CompiledUnitLoader` (`Keysharp.Core/Runtime/Script/`) loads the graph's images, connects their imports and runs the entry module.
+8. At runtime, AHK built-ins dispatch to the static methods in `Keysharp.Core/Builtins/`.
 
-To debug lowering, read the C# that step 3 produces in Keyview, which shows each unit as a normal run splits them, also when the C# fails to compile. Its default view leaves out the per-statement location stamps (`KS_frame.Location = N;`) and the `global::` that roots framework names; Full code shows both. `--transpile` exports a script that compiles as a project you can build, run and debug with `dotnet`, with every source file lowered into one unit.
+To debug lowering, read the C# that step 4 produces in Keyview, which shows each unit as a normal run splits them, also when the C# fails to compile. Its default view leaves out the per-statement location stamps (`KS_frame.Location = N;`) and the `global::` that roots framework names; Full code shows both. `--transpile` transpiles a script that compiles to a C# project you can build, run and debug with `dotnet`, with every source file lowered into one unit.
 
 ## Platform-specific code
 
@@ -181,7 +184,7 @@ These decide whether a script-visible API exists at all and what shape it takes;
 - The `Ks` module is a one-way surface layer: **the runtime does not read Ks state and does not call Ks utilities.** A new setting a script changes through a `Ks.A_*` accessor is backed by `Script.AccessorData` (or the owning subsystem) with the accessor as a wrapper; internal diagnostics go to `Diagnostics.Debug.WriteLine`. The known exceptions are type identities (`Ks.NamedArgs`, `Ks.StringBuffer`, `Ks.RealThread`, `Ks.Task`, `Ks.Clr`, `Ks.Boolean`, and `Ks.Timer`, which `A_EventInfo` returns in a timer thread), `ToolTips.cs`, and `Menu.cs`; see `docs/design-ks-component.md`.
 - AHK `long`/`double`/`string` map to C# `object` at the scripting boundary. Two families convert them, each taking a default and leaving it in the out value on failure. A built-in's parameter uses `Coerce*` (`CoerceLong`, `CoerceInt`, `CoerceDouble`, `CoerceString`): no value gives the default, and anything else that does not convert raises a `TypeError`, returning false when the script continues it, so the built-in returns at once, as an AutoHotkey built-in does: `if (!name.CoerceString(out var s)) return DefaultObject;`. Internal values use `TryCoerce*`, which never raises (what a `ToString()` raises is contained). Truthiness is `Ab()`. Diagnostics use `Errors.Describe()` without invoking conversion hooks.
 - Unavailable metadata on Keysharp-specific objects returns `Script.DefaultObject` when read: an empty string in v2.0 mode and unset in v2.1 mode. Keep absence distinct internally from reported zero, false or meaningful empty text, and apply the caller's mode in the getter rather than when creating the object. AHK-defined results retain their specified contracts.
-- The `Script.TheScript` singleton is the single source of truth for all runtime state. It is set once at startup (`Script.cs:369`) and is never null during execution.
+- The `Script.TheScript` singleton is the single source of truth for all runtime state. It is set once at startup, by the `Script` constructor, and is never null during execution.
 - Test scripts signal pass/fail by outputting a line containing `PASS` or `FAIL`.
 - Suppress warnings 1701, 1702, 8981, 0164, 8974 project-wide (already in `.csproj`). Do not add new `#pragma warning disable` without a comment explaining why.
 - Use comments sparingly, and keep the ones that earn their place as short as they can be. A comment should explain why the code is the way it is — including why an obvious alternative was rejected — not restate what it does.
@@ -197,7 +200,8 @@ These decide whether a script-visible API exists at all and what shape it takes;
 |------|-----------|
 | Add/fix a built-in function | `Keysharp.Core/Builtins/<Category>.cs` |
 | Fix a parse/syntax error | `Keysharp.Components/Scripting/Parser/Lexing/Lexer.cs`, `Parser/Syntax/Parser.cs` |
-| Fix code generation (lowering) | `Keysharp.Components/Scripting/Compiler/Syntax/Lowerer.cs` |
+| Fix code generation (lowering) | `Keysharp.Components/Scripting/Compiler/Syntax/`: `Lowerer*.cs` (program, modules, unit plan), `ModuleLowerer*.cs` (per-module lowering), `LoweringSyntax*.cs` (shared syntax helpers) |
+| Fix unit emission, store reuse or merging | `Keysharp.Components/Scripting/Compiler/CompilerHelper*.cs`, `UnitMerger.cs`; `Keysharp.Core/Internals/Scripting/CompiledStore.cs`, `LaunchRecord.cs` |
 | Fix hotkey/hook behavior | `Internals/Input/Hooks/HookThread.cs`, `Internals/Input/Keyboard/HotkeyDefinition.cs` |
 | Fix timer behavior | `Internals/Threading/ScriptTimerManager.cs` |
 | Fix GUI | `Builtins/Gui/Gui.cs`, platform-specific `Windows/` or `Unix/` subfolder |

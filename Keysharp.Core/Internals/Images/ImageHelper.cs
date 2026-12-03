@@ -181,35 +181,26 @@ namespace Keysharp.Internals.Images
 		internal static bool IsIconSource(string filename, object loaded)
 			=> loaded is Icon or Cursor || filename.StartsWith("HICON:", StringComparison.OrdinalIgnoreCase);
 
-		internal static Icon LoadIconFromAssembly(string path, string iconName)
+		internal static Icon LoadIconFromAssembly(string path, string iconName) =>
+			LoadIconResource(path, iconName, IconFromByteArray);
+
+		private static T LoadIconResource<T>(string path, string iconName, Func<byte[], T> decode) where T : class
 		{
-			Icon icon = null;
-
-			if (DeploymentPaths.BundledAssembly(path) is { } bundled) return LoadIconHelper(bundled, iconName);
-			if (Script.TheScript.ReflectionsData.loadedAssemblies.TryGetValue(path, out var assembly))
+			if (DeploymentPaths.BundledAssembly(path) is { } bundled) return LoadIconResource(bundled, iconName, decode);
+			if (Script.TheScript?.ReflectionsData.loadedAssemblies.TryGetValue(path, out var assembly) == true)
+				return LoadIconResource(assembly, iconName, decode);
+			UnloadableAssemblyLoadContext context = null;
+			try
 			{
-				icon = LoadIconHelper(assembly, iconName);
+				context = new(path);
+				return LoadIconResource(context.LoadFromAssemblyPath(path), iconName, decode);
 			}
-			else//Hasn't been loaded, so temporarily load it.
-			{
-				try
-				{
-					var ac = new UnloadableAssemblyLoadContext(path);
-					assembly = ac.LoadFromAssemblyPath(path);
-					icon = LoadIconHelper(assembly, iconName);
-					ac.Unload();
-				}
-				catch
-				{
-				}
-			}
-
-			return icon;
+			catch { return null; }
+			finally { context?.Unload(); }
 		}
 
-		internal static Icon LoadIconHelper(Assembly assembly, string iconName)
+		private static T LoadIconResource<T>(Assembly assembly, string iconName, Func<byte[], T> decode) where T : class
 		{
-			Icon icon = null;
 			var resourceNames = assembly.GetManifestResourceNames();
 			var trim = ".resources";
 
@@ -220,22 +211,13 @@ namespace Keysharp.Internals.Images
 
 				try
 				{
-					if (resource.GetObject(iconName) is byte[] bytes)
-					{
-#if WINDOWS
-						using (var ms = new MemoryStream(bytes))
-							icon = new Icon(ms);
-#else
-						icon = IconFromByteArray(bytes);
-#endif
-					}
-					if (icon != null)
-						break;
+					if (resource.GetObject(iconName) is byte[] bytes && decode(bytes) is { } icon)
+						return icon;
 				}
 				catch { }
 			}
 
-			return icon;
+			return null;
 		}
 
 		/// <summary>
@@ -1387,14 +1369,49 @@ namespace Keysharp.Internals.Images
 		{
 			try
 			{
+#if LINUX
+				if (Path.GetExtension(filename).Equals(".dll", StringComparison.OrdinalIgnoreCase))
+					return PrepareIconNumber(iconNumber) is string name ? LoadIconResource(filename, name, EncodeIconSource) : null;
+				return EncodeIconSource(File.ReadAllBytes(filename));
+#else
 				using var icon = LoadIconSet(filename, PrepareIconNumber(iconNumber));
 				return IconToByteArray(icon);
+#endif
 			}
 			catch
 			{
 				return null;
 			}
 		}
+
+#if LINUX
+		// GdkPixbuf decodes without an Eto application or a display; icon directory splitting keeps every frame.
+		private static byte[] EncodeIconSource(byte[] bytes)
+		{
+			using var input = new MemoryStream(bytes, writable: false);
+			using var decoder = new Eto.GtkSharp.Drawing.IconHandler();
+			Gdk.Pixbuf[] frames = bytes.Length >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] is 1 or 2 && bytes[3] == 0
+				? decoder.SplitIcon(input) : [new Gdk.Pixbuf(input)];
+			try
+			{
+				var encoded = new List<(byte[] Bytes, int Width, int Height)>(frames.Length);
+				foreach (var frame in frames)
+				{
+					var (width, height) = (frame.Width, frame.Height);
+					var scale = Math.Min(1d, 256d / Math.Max(width, height));
+					using var resized = scale < 1d ? frame.ScaleSimple(
+						width = Math.Max(1, (int)Math.Round(width * scale)),
+						height = Math.Max(1, (int)Math.Round(height * scale)), Gdk.InterpType.Bilinear) : null;
+					encoded.Add(((resized ?? frame).SaveToBuffer("png"), width, height));
+				}
+				return BuildIconFile(encoded);
+			}
+			finally
+			{
+				foreach (var frame in frames) frame.Dispose();
+			}
+		}
+#endif
 
 		internal static object IconNumberForDisplay(object iconNumber) =>
 			iconNumber == null ? 1L : iconNumber.TryCoerceLong(out var number) ? number : iconNumber;

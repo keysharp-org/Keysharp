@@ -29,4 +29,5 @@ global using static Keysharp.Runtime.Script;
 
 //Aliases
 global using String = System.String;
+global using TokenKind = Keysharp.Components.Scripting.ScriptTokenKind;
 

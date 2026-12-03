@@ -12,7 +12,8 @@ public class StartupRoutingTests : TestRunner
 		var lowerer = new Keysharp.Compilation.Syntax.Lowerer();
 		var tree = lowerer.Build(program, "package-routing");
 		Assert.That(tree, Is.Not.Null, string.Join(Environment.NewLine, lowerer.Diagnostics));
-		Assert.That(tree.ToFullString(), Does.Contain("MainScript.LoadPackages(" + (enabled ? "true" : "false") + ")"));
+		Assert.That(lowerer.Application.LoadPackages, Is.True);
+		Assert.That(lowerer.Application.ErrorStdOut, Is.EqualTo(enabled));
 	}
 
 	[Test]
@@ -28,31 +29,45 @@ public class StartupRoutingTests : TestRunner
 		finally { Environment.SetEnvironmentVariable("KEYSHARP_FORCE_HEADLESS", previous); }
 	}
 
-	[TestCase(false), TestCase(true)]
-	public void PackageStartupRestoresErrorRouting(bool previous)
+	// The switch routes a failing #DllLoad, a load-time error, but not an error the script raises once it runs.
+	[TestCase("#DllLoad \"keysharp-routing-missing.dll\"\n", false, null)]
+	[TestCase("#DllLoad \"keysharp-routing-missing.dll\"\n", true, "Failed to load DLL")]
+	[TestCase("#DllLoad \"*i keysharp-routing-missing.dll\"\nthrow Error(\"runtime-routing\")\n", true, null)]
+	public void SwitchRoutesLoadErrorsOnly(string body, bool withSwitch, string expected)
 	{
-		var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("EmptyPackageManifest",
-			[Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("public class Program { }")],
-			[MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
-			new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-		using var image = new MemoryStream();
-		var result = compilation.Emit(image, manifestResources:
-			[new ResourceDescription(Keysharp.Internals.Os.PackageManifest.ResourceName, () => new MemoryStream("{}"u8.ToArray()), true)]);
-		Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-		var program = Assembly.Load(image.ToArray()).GetType("Program");
-		var savedProgram = s.ProgramType;
-		var savedRouting = s.ErrorStdOut;
+		var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+		{
+			SourceText = "#NoTrayIcon\n#Warn StdOut\n#Warn All, StdOut\n" + body,
+			CompilationName = "switch-routing",
+			Output = ScriptCompilationOutput.InMemory,
+		});
+		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+		var previousArgs = ScriptExecutionState.KeysharpArgs;
+		var previousError = Console.Error;
+		using var error = new StringWriter();
 		try
 		{
-			s.ProgramType = program;
-			s.ErrorStdOut = previous;
-			s.LoadPackages(true);
-			Assert.That(s.ErrorStdOut, Is.EqualTo(previous));
+			ScriptExecutionState.KeysharpArgs = withSwitch ? ["--errorstdout"] : [];
+			var entry = CompiledUnitLoader.Load(compilation.CompiledGraph, isCompiled: false);
+			Console.SetError(error);
+			InvokeCompiledScript(() =>
+			{
+#if WINDOWS
+				_ = StaTask.RunSync(() => CompiledUnitLoader.Execute(entry, []));
+#else
+				try { _ = CompiledUnitLoader.Execute(entry, []); }
+				catch (Keysharp.Builtins.Flow.UserRequestedExitException) { }
+#endif
+			});
 		}
 		finally
 		{
-			s.ProgramType = savedProgram;
-			s.ErrorStdOut = savedRouting;
+			Console.SetError(previousError);
+			ScriptExecutionState.KeysharpArgs = previousArgs;
 		}
+		if (expected == null)
+			Assert.That(error.ToString(), Does.Not.Contain("Failed to load DLL").And.Not.Contain("runtime-routing"));
+		else
+			Assert.That(error.ToString(), Does.Contain(expected));
 	}
 }

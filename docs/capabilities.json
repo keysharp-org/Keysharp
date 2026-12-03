@@ -153,8 +153,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode.",
-                     "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; ProviderDeploymentTests.InlineNamesFromPackageConstants"
+                     "notes":  "Embeds C# at module or class scope; public module members support imports and dynamic lookup. Library files use the shared include directories and AhkLibPath, with a .cs suffix and underscore fallback in either compatibility mode. Module and generated script-class declarations cannot shadow compiler helpers, including KS_Program, KS_Sites, KS_Operators, KS_Checkpoints and names starting with KS_Module_.",
+                     "tested-by":  "directive-csharp.ahk; directive-csharp-clr.ahk; directive-csharp-errors.ahk; directive-csharp-class.ahk; directive-csharp-modules.ahk; directive-csharp-module-scopes.ahk; directive-csharp-symbols.ahk; module-object-members.ahk; DirectiveTests.CSharpLibraryFile; DirectiveTests.CSharpFileScopes; DirectiveTests.CSharpModuleErrors; ProviderDeploymentTests.InlineNamesFromPackageConstants"
                  },
                  {
                      "category":  "Environment/System",
@@ -305,8 +305,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Imports modules or names with shared variable storage. Function imports are lexical and reject the Export modifier and conflicting declarations in the same scope, including locals and parameters; class and block imports are Keysharp extensions. Imported files load recursively, preserving load-time hotkey and hotstring directive order. Lookup searches the directive file directory, module directory and main script directory, then AhkLibPath or the default library directories. Relative AhkLibPath entries and A_LineFile use the module root file. A:B names a nested module, quoted or not, a Keysharp extension.",
-                     "tested-by":  "module-export.ahk; module-basic.ahk; module-import.ahk; module-scoped-import.ahk; module-object-members.ahk; module-extends.ahk; module-wildcard-own-vars.ahk; ModuleTests.FileIdentity; ModuleTests.SearchPaths; ModuleTests.ImportDiagnostics; ModuleTests.ImportDirectiveOrder; directive-csharp-modules.ahk; ParserTests.DistinctCaseModuleSearchDirectories"
+                     "notes":  "Imports modules or names with shared variable storage. Function imports are lexical and reject the Export modifier and conflicting declarations in the same scope, including locals and parameters; class and block imports are Keysharp extensions. Imported files load recursively, preserving load-time hotkey and hotstring directive order. Lookup searches the directive file directory, module directory and main script directory, then AhkLibPath or the default library directories. Relative AhkLibPath entries and A_LineFile use the module root file. A:B names a nested module, quoted or not, a Keysharp extension. Accepts compiled Keysharp .cks artifacts and explicitly named .dll artifacts, with matching creator version and compiled-program format; .cks fallback follows source lookup across all directories. Each artifact path keeps its own closed dependency graph. Binary imports cannot be transpiled to an editable C# project.",
+                     "tested-by":  "module-export.ahk; module-basic.ahk; module-import.ahk; module-scoped-import.ahk; module-object-members.ahk; module-extends.ahk; module-wildcard-own-vars.ahk; ModuleTests.FileIdentity; ModuleTests.SearchPaths; ModuleTests.ImportDiagnostics; ModuleTests.ImportDirectiveOrder; directive-csharp-modules.ahk; ParserTests.DistinctCaseModuleSearchDirectories; CompiledUnitGraphTests"
                  },
                  {
                      "category":  "Environment/System",
@@ -392,8 +392,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension. Each module and file has independent declaration settings; reopening in the same file resumes them.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
+                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension. Each module and file has independent declaration settings; reopening in the same file resumes them. A source library can supply the application's AHK module.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners"
                  },
                  {
                      "category":  "Environment/System",
@@ -403,8 +403,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Loads source modules at runtime and returns their shared module object. Uses the same names and source search order as #Import; already loaded files preserve class identity and state even if edited or deleted. New modules may reopen __Main and AHK. Requires the compiler for new source; compiled .cks module inputs are not supported.",
-                     "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests"
+                     "notes":  "Loads source modules or compiled Keysharp .cks/.dll artifacts at runtime and returns their shared module object. Uses the same names and file search order as #Import; already loaded files preserve class identity and state even if edited or deleted. Compiled artifacts require a matching creator version and compiled-program format, and each artifact path keeps its own closed dependency graph. New source modules may reopen __Main and AHK; existing application AHK aliases see the added names. Initial --define symbols are retained in compiled artifacts and combined with symbols supplied at launch; caller-local #define directives do not propagate. Package dependencies are checked before loading new script assemblies. A load failure retries compilation once with cached images bypassed. Requires the compiler to load a new source or compiled module.",
+                     "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests; RuntimeImportLifecycleTests"
                  },
                  {
                      "category":  "Environment/System",
@@ -1414,7 +1414,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The running application as a class: Name, Title, Description, Configuration, Company, Product, Copyright, Trademark and Version report the assembly metadata the matching #App key sets, CommandLine reports the process command line, and ExitReason/ExitCode report an exit in progress to code that is not an OnExit callback. Every member is read-only. Undeclared optional attributes and an unavailable ExitReason follow reference.md's compatibility-mode rule. Explicit empty attributes remain empty strings; Name remains required identity and ExitCode retains the armed integer. Replaces the removed A_Assembly*, A_CommandLine and A_HasExited variables.",
+                     "notes":  "The running application as a class. Name reports the recorded application name, falling back to assembly identity. Optional metadata reads the running script's #App manifest; assembly attributes are used only for a host without a manifest. Version reads the manifest Version or AssemblyFileVersionAttribute, not the assembly identity's version. CommandLine reports the process command line, and ExitReason/ExitCode report an exit in progress to code that is not an OnExit callback. Every member is read-only. Undeclared optional metadata and an unavailable ExitReason follow reference.md's compatibility-mode rule. Explicit empty attributes remain empty strings; Name remains required identity and ExitCode retains the armed integer. Replaces the removed A_Assembly*, A_CommandLine and A_HasExited variables.",
                      "tested-by":  "MiscTests.OptionalMetadata"
                  },
                  {
@@ -9365,8 +9365,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Script execution is provided by Keysharp.Core. Source parsing is an optional Roslyn-free component; lowering and C# compilation are supplied by the optional compiler component.",
-                     "tested-by":  "misc-pass.ahk; DirectiveTests.CompiledCSharp; PackageDirectiveTests.CompiledPackages"
+                     "notes":  "Script execution is provided by Keysharp.Core. Source parsing is an optional Roslyn-free component; lowering and C# compilation are supplied by the optional compiler component. Source modules compile separately and reuse validated unchanged images. Outside literals and inline C#, edits to comments, blank lines, indentation, line endings and encoding reuse code with fresh error and warning locations. The compiler and Keyview can reuse eligible library frontend results after main-script edits. --transpile transpiles the script to a buildable C# project and reports an error for identifiers that C# source cannot preserve, such as emoji and currency symbols. Compiled output and project names must be valid assembly names distinct from their references.",
+                     "tested-by":  "misc-pass.ahk; DirectiveTests.CompiledCSharp; PackageDirectiveTests.CompiledPackages; ProjectCompilationCacheTests; LoweringSurfaceTests.FormattingKeepsTheCode; UnitStoreTests.FormattingReusesCodeWithFreshSites; UnitStoreTests.EachEditCompilesOnlyWhatItMayAndEqualsACleanCompile; CSharpProjectExportTests; CSharpProjectExportTests.RejectsUnsupportedIdentifiers; CSharpProjectExportTests.KeepsUnicodeLettersAndEscapedKeywords"
                  },
                  {
                      "category":  "Keysharp Module (Ks)",
@@ -12265,7 +12265,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "unknown",
-                     "notes":  "A running script bound to its original process, never a later process reusing its PID. Discovery and messages use the current user\u0027s socket folder, separated by logon session on Windows. Every script opens its socket as the auto-execute section starts. RunScript\u0027s ScriptProcess is one too. Messages and Script.Exit requests check the original process\u0027s identity. On Linux and macOS, socket discovery and connections require the same effective user and a verified private folder; no discovery is available when that folder cannot be used.",
+                     "notes":  "A running script bound to its original process, never a later process reusing its PID. Discovery and messages use the current user\u0027s socket folder, separated by logon session on Windows. Windows connections require the same user at the receiving script\u0027s integrity level or above; unreadable peer identity or integrity is refused. Every script opens its socket as the auto-execute section starts. RunScript\u0027s ScriptProcess is one too. Messages and Script.Exit requests check the original process\u0027s identity. On Linux and macOS, socket discovery and connections require the same effective user and a verified private folder; no discovery is available when that folder cannot be used.",
                      "tested-by":  "ProcessTests.ProcessRunScript; process-runscript.ahk; ProcessTests.ScriptMessages; process-script-messages.ahk"
                  },
                  {

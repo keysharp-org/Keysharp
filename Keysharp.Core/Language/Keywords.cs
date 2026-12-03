@@ -77,35 +77,47 @@ namespace Keysharp.Language
 
 		public const string MainNamespaceName = "Keysharp.CompiledMain";
 		public const string MainClassName = "Program";
+
+		/// <summary>
+		/// Whether types of <paramref name="ns"/> are compiled script code: each unit's code is in a namespace of its own
+		/// (see UnitNames), and a program written in C# outside Keysharp uses its program type's, usually
+		/// <see cref="MainNamespaceName"/>.
+		/// </summary>
+		public static bool IsProgramNamespace(string ns)
+		{
+			if (ns == null) return false;
+			if (ns == MainNamespaceName || ns == Keysharp.Runtime.Script.TheScript?.ProgramType?.Namespace) return true;
+			if (ns.Length != Keysharp.Internals.Scripting.UnitNames.Width)
+				return false;
+			if (ns[0] is not ('N' or 'K')) return false;
+			foreach (var c in ns.AsSpan(1))
+				if (c is < '0' or > '9') return false;
+			return true;
+		}
 		public const string MainModuleName = "__Main";
 		public const string UserDeclaredClassesContainerName = "UserDeclaredClasses";
 		public const string AutoExecSectionName = "AutoExecSection";
-		public const string CheckpointsClassName = "__KSCheckpoints";
+		public const string CheckpointsClassName = InternalPrefix + "Checkpoints";
 		public const string CheckpointsFieldName = "Locations";
+		// The other generated phase methods of a module class, and a unit's operator manifest field, which the runtime's
+		// schedule calls and reads by name.
+		public const string StartupSectionName = "StartupSection";
+		public const string DeclarationsSectionName = "RegisterDeclarations";
+		public const string OperatorManifestFieldName = "CompiledOperators";
 
 		public const string MainScriptVariableName = "MainScript";
 
 		/// <summary>
-		/// Fixed names the lowerer generates into a MODULE class, which a module-scoped `#CSharp` block therefore
-		/// cannot reuse: the two partial declarations merge, so a clash is a duplicate-definition error naming a
-		/// generated type the script author never wrote. Reported against the block instead (see
-		/// Lowerer.CheckInlineNameCollision).
-		/// <para>Only the FIXED names. A generated member whose name derives from the script — an `FN_&lt;TitleCase&gt;`
-		/// function implementation, a lambda, a static-local backing field — cannot be listed here. Those are covered
-		/// separately: a collision with a script function is reported when the export is registered
-		/// (RegisterInlineExportsFor), and one with a module global by the `_moduleGlobals` test alongside this set.</para>
-		/// <para>Case-INSENSITIVE, matching the variable store these names ultimately land in. `Program`, `MainScript`
-		/// and `Main` are deliberately absent: they are members of the outer <c>Program</c> class, not of a module
-		/// class, so rejecting them here would be a false positive. The module's OWN class name is not listed either
-		/// — it varies per module (including `__Main`), so it is tested directly at the use site.</para>
+		/// Fixed names generated into a module class. Module-scoped inline C# shares its partial declaration, so these
+		/// names are checked before Roslyn reports a duplicate on generated code.
+		/// <para>Names derived from script declarations are checked against declarations and globals separately. The outer
+		/// program's members and the module class's own name are excluded; the latter is checked where the block is lowered.</para>
 		/// </summary>
 		internal static readonly FrozenSet<string> InlineReservedModuleNames = FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-				AutoExecSectionName);
+				AutoExecSectionName, DeclarationsSectionName);
 
 		/// <summary>
-		/// The same idea for a CLASS-scoped block: names the lowerer generates into every user class. Kept apart from
-		/// the module set because the two do not overlap, and checking a class member against `MainScript` would
-		/// reject it with a message ("a name Keysharp generates into this class") that is simply untrue.
+		/// Fixed members of a generated script class, separate from module names so each check applies where the member exists.
 		/// </summary>
 		internal static readonly FrozenSet<string> InlineReservedClassNames = FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
 				"__Init", "__New", ClassStaticPrefix + "__Init");   // NameMangler.StaticInit() -- "static__Init", not "__StaticInit"

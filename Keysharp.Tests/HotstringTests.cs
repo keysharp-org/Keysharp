@@ -623,7 +623,7 @@ public partial class HotstringTests : TestRunner
 	{
 		var (prog, diags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(line);
 		Assert.IsEmpty(diags, "unexpected parse diagnostics: " + string.Join("; ", diags));
-		var call = new Keysharp.Compilation.Syntax.Lowerer().Build(prog, "Test").DescendantNodes()
+		var call = new Keysharp.Compilation.Syntax.Lowerer().Build(prog, "Test").Tree().DescendantNodes()
 			.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
 			.Single(i => i.Expression.ToString() == "global::Keysharp.Runtime.Keyboard.HotkeyDefinition.AddRemap");
 		object Argument(int index) => ((Microsoft.CodeAnalysis.CSharp.Syntax.LiteralExpressionSyntax)call.ArgumentList.Arguments[index].Expression).Token.Value;
@@ -643,7 +643,7 @@ public partial class HotstringTests : TestRunner
 		})
 		{
 			var lexer = new Lexer(source);
-			var token = lexer.Tokenize().Single(t => t.Kind == TokenKind.RemapTargetKey);
+			var token = lexer.Tokenize().Single(t => t.Kind == ScriptTokenKind.RemapTargetKey);
 			Assert.IsEmpty(lexer.Diagnostics);
 			var offset = source.IndexOf(target, StringComparison.Ordinal);
 			Assert.That((token.Text, token.Offset, token.Column, token.Length, token.LeadingWhitespace),
@@ -659,7 +659,7 @@ public partial class HotstringTests : TestRunner
 			Assert.IsEmpty(diagnostics);
 			var hotkey = program.Body.OfType<Keysharp.Parsing.Syntax.HotkeyDef>().Single();
 			Assert.That(string.Join(",", hotkey.Triggers), Is.EqualTo(triggers));
-			var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test");
+			var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").Tree();
 			Assert.That(generated.ToFullString(), Does.Contain("Keysharp.Builtins.Flow.Pause"));
 		}
 
@@ -669,7 +669,7 @@ public partial class HotstringTests : TestRunner
 		{
 			var (program, diagnostics) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(source);
 			Assert.IsEmpty(diagnostics);
-			var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").ToFullString();
+			var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(program, "Test").Tree().ToFullString();
 			Assert.That(generated, Does.Contain("HotkeyDefinition.AddHotkey").And.Not.Contain("HotkeyDefinition.AddRemap"));
 		}
 
@@ -735,7 +735,7 @@ public partial class HotstringTests : TestRunner
 			""";
 		var (prog, diags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics(script);
 		Assert.IsEmpty(diags, "unexpected parse diagnostics: " + string.Join("; ", diags));
-		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(prog, "Test").ToFullString();
+		var generated = new Keysharp.Compilation.Syntax.Lowerer().Build(prog, "Test").Tree().ToFullString();
 		Assert.IsTrue(generated.Contains("\"<#<+F23\""), generated);
 		Assert.IsTrue(generated.Contains("\"<#<+F23 Up\""), generated);
 		Assert.IsTrue(generated.Contains("\"<#<+F23 & x\""), generated);
@@ -751,7 +751,7 @@ public partial class HotstringTests : TestRunner
 		// an identifier in the target position remains a one-line hotkey body rather than becoming a remap.
 		(prog, diags) = Keysharp.Parsing.Syntax.Parser.ParseWithDiagnostics("a::Office");
 		Assert.IsEmpty(diags, "unexpected parse diagnostics: " + string.Join("; ", diags));
-		generated = new Keysharp.Compilation.Syntax.Lowerer().Build(prog, "Test").ToFullString();
+		generated = new Keysharp.Compilation.Syntax.Lowerer().Build(prog, "Test").Tree().ToFullString();
 		Assert.That(generated.Contains("AddRemap"), Is.False, generated);
 	}
 

@@ -424,6 +424,21 @@ public class DebuggerTests : TestRunner
 		Assert.That(output, Is.EqualTo("2"));
 	}
 
+	// Every function's scope under a debugger lists what its module's { * } imports supply, of a script module and of a
+	// custom AHK module alike.
+	[Test]
+	public void WildcardImports()
+	{
+		var output = Debug("wildcard", ide =>
+		{
+			ide.Command($"breakpoint_set -t line -f {VsCodeUri(Fixture("wildcard"))} -n 7");
+			ide.Command("run");
+			Assert.That(ide.Stack(), Is.EqualTo(new[] { "Show():7", "Auto-execute thread:9" }));
+			ide.Command("run");
+		});
+		Assert.That(output, Is.EqualTo("6!"));
+	}
+
 	[Test]
 	public void RuntimeImportLocationsAndVariables()
 	{
@@ -568,16 +583,7 @@ public class DebuggerTests : TestRunner
 				failure = ex;
 			}
 		});
-		ScriptExecutionState.DebugAddress = closedAddress;
-
-		try
-		{
-			_ = RunScript(Fixture("attach"), "debugger_attach", true, false, debugInstrumentation: true);
-		}
-		finally
-		{
-			ScriptExecutionState.DebugAddress = null;
-		}
+		_ = RunScript(Fixture("attach"), "debugger_attach", true, debugInstrumentation: true, debugAddress: closedAddress);
 
 		Assert.That(task.Wait(TimeoutMs), Is.True, "the IDE conversation did not finish");
 
@@ -605,7 +611,6 @@ public class DebuggerTests : TestRunner
 
 		using var ide = new Ide();
 		Exception failure = null;
-		ScriptExecutionState.DebugAddress = "127.0.0.1:" + ide.Port;
 		var task = Task.Run(() =>
 		{
 			try
@@ -620,16 +625,7 @@ public class DebuggerTests : TestRunner
 				ide.Close();
 			}
 		});
-		string output;
-
-		try
-		{
-			output = RunScript(Fixture(fixture), "debugger_" + fixture, true, false, debugInstrumentation: true);
-		}
-		finally
-		{
-			ScriptExecutionState.DebugAddress = null;
-		}
+		var output = RunScript(Fixture(fixture), "debugger_" + fixture, true, debugInstrumentation: true, debugAddress: "127.0.0.1:" + ide.Port);
 
 		Assert.That(task.Wait(TimeoutMs), Is.True, "the IDE conversation did not finish");
 

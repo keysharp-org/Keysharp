@@ -100,7 +100,6 @@ namespace Keysharp.Internals.Scripting
 #if WINDOWS
 		// The folder is in the user's profile, which other ordinary users cannot write.
 		private static bool CanUseFolder => true;
-		private static bool IsUsersPeer(Socket socket) => true;
 #else
 		private static bool CanUseFolder => CompileDaemonSecurity.IsPrivateFolder(Folder);
 		private static bool IsUsersPeer(Socket socket) => CompileDaemonSecurity.IsOwnPeer(socket);
@@ -128,7 +127,9 @@ namespace Keysharp.Internals.Scripting
 				socket.Bind(new ListeningEndPoint(path));
 				socket.Listen();
 				var endpoint = new ScriptEndpoint(script, socket, path);
-				_ = endpoint.AcceptAsync();
+				// A blocking accept on a thread of its own needs none of the asynchronous socket machinery, which takes about 9 ms
+				// to start; connections wait in the listen backlog until it takes them.
+				new Thread(endpoint.Accept) { IsBackground = true, Name = "Keysharp script endpoint" }.Start();
 				return endpoint;
 			}
 			catch (Exception ex) when (ex is IOException or SocketException or UnauthorizedAccessException or ArgumentException)
@@ -142,6 +143,18 @@ namespace Keysharp.Internals.Scripting
 		public void Dispose()
 		{
 			stopping.Cancel();
+#if !WINDOWS
+			// Closing a listening socket need not wake a thread blocked accepting on it, as on macOS, so a connection does,
+			// which the accept loop closes unserved. It does not wait: a full backlog already holds one that wakes it.
+			try
+			{
+				using var wake = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified) { Blocking = false };
+				wake.Connect(new UnixDomainSocketEndPoint(socketPath));
+			}
+			catch
+			{
+			}
+#endif
 			listener.Dispose();
 
 			try
@@ -156,14 +169,24 @@ namespace Keysharp.Internals.Scripting
 
 		// ---- serving ---------------------------------------------------------------------------------------
 
-		private async Task AcceptAsync()
+		private void Accept()
 		{
 			try
 			{
-				while (true)
-					_ = ServeAsync(await listener.AcceptAsync(stopping.Token).ConfigureAwait(false));
+				while (!stopping.IsCancellationRequested)
+				{
+					var client = listener.Accept();
+
+					if (stopping.IsCancellationRequested)
+					{
+						client.Dispose();
+						break;
+					}
+
+					_ = ServeAsync(client);
+				}
 			}
-			catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException)
+			catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
 			{
 				// Disposed: this script is exiting.
 			}
@@ -282,7 +305,7 @@ namespace Keysharp.Internals.Scripting
 				}
 			}
 			catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException
-										   or FormatException)
+										   or FormatException or InvalidDataException)
 			{
 				// A client that gave up or sent nonsense, or this script exiting.
 			}
@@ -469,8 +492,10 @@ namespace Keysharp.Internals.Scripting
 			using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 			await socket.ConnectAsync(new UnixDomainSocketEndPoint(PathFor(pid)), token).ConfigureAwait(false);
 
+#if !WINDOWS
 			if (!IsUsersPeer(socket))
 				throw new IOException($"The socket of PID {pid} is another user's.");
+#endif
 
 			await using var stream = new NetworkStream(socket, ownsSocket: false);
 			await WriteFrameAsync(stream, request, token).ConfigureAwait(false);

@@ -98,12 +98,10 @@ namespace Keysharp.Runtime
 			|| !HasAvailableDisplay();
 
 		/// <summary>
-		/// True when this host must not attempt Eto UI initialization.
+		/// True when this host must not attempt UI initialization: the compile daemon, which shows no UI, and the
+		/// macOS test host, which does not run on the OS main thread that the AppKit event loop requires.
 		/// </summary>
-		// On macOS, the AppKit event loop must run on the OS main thread (thread 1).
-		// The NUnit test adapter does not run on thread 1, so we cannot drive the
-		// Cocoa event loop from within testhost. Keep macOS tests headless.
-		internal static bool IsUiInitializationBlocked =>
+		internal static bool IsUiInitializationBlocked { get; set; } =
 #if OSX
 			IsTestHost;
 #else
@@ -184,7 +182,6 @@ namespace Keysharp.Runtime
 		internal const int maxThreadsLimit = 0xFF;
 		internal const int SLEEP_INTERVAL = 10;
 		internal const int SLEEP_INTERVAL_HALF = SLEEP_INTERVAL / 2;
-		internal static readonly Semver.SemVersion DefaultCompatibilityVersion = new(2, 0, 0);
 		[ThreadStatic]
 		internal static int currentCompatibilityLevel;
 		internal CallbackRegistry ClipFunctions = new(threadName: "OnClipboardChange", captureQueuedCallbacks: true);
@@ -273,7 +270,7 @@ namespace Keysharp.Runtime
 		{
 			try
 			{
-				using var stream = ProgramType?.Assembly.GetManifestResourceStream(resourceName);
+				using var stream = Units.OpenApplicationResource(resourceName);
 
 				if (stream != null)
 				{
@@ -392,7 +389,7 @@ namespace Keysharp.Runtime
 		public static Keysharp.Runtime.Script TheScript { get; internal set; }
 
 		public Type ProgramType;
-		public string ProgramNamespace = Keywords.MainNamespaceName;
+		public ScriptUnits Units { get; }
 		internal HotstringManager HotstringManager => hotstringManager ?? (hotstringManager = new (this));
 		public Threads Threads => threads.Value;
 		public Variables Vars { get; private set; }
@@ -575,13 +572,6 @@ namespace Keysharp.Runtime
 #endif
 			SetInitialFloatFormat();//This must be done intially and not just when A_FormatFloat is referenced for the first time.
 
-#if WINDOWS
-			// Temporary patch to override the GdiPlus initialization settings used by WinForms
-			// (or more specifically System.Drawing). If StartupParameters is not 4 then external
-			// codecs such as webp cannot be used.
-			EnsureGdiPlus();
-#endif
-
 #if LINUX
 			// Initialize Xlib threading before GTK creates its own GUI connections.
 			_ = Keysharp.Internals.Window.Linux.X11.Xlib.XInitThreads();
@@ -599,27 +589,39 @@ namespace Keysharp.Runtime
 
 #if WINDOWS
 		static nint _gdiToken;
+		private static readonly Lock gdiStartupLock = new();
 		public static void EnsureGdiPlus()
 		{
-			if (_gdiToken != 0) return;
-			var si = new WindowsAPI.GdiplusStartupInputEx
+			lock (gdiStartupLock)
 			{
-				GdiplusVersion = 2,
-				SuppressBackgroundThread = false,
-				SuppressExternalCodecs = false,
-				StartupParameters = 4
-			};
-			int s = WindowsAPI.GdiplusStartup(out _gdiToken, ref si, IntPtr.Zero);
-			if (s != 0) throw new ExternalException($"GdiplusStartup failed: {s}");
+				if (_gdiToken != 0) return;
+				var si = new WindowsAPI.GdiplusStartupInputEx
+				{
+					GdiplusVersion = 2,
+					SuppressBackgroundThread = false,
+					SuppressExternalCodecs = false,
+					StartupParameters = 4
+				};
+				int status = WindowsAPI.GdiplusStartup(out var token, ref si, IntPtr.Zero);
+				if (status != 0) throw new ExternalException($"GdiplusStartup failed: {status}");
+				_gdiToken = token;
+			}
 		}
 #endif
 
 		public Script(Type program = null, string hookMutexName = null)
 		{
+#if WINDOWS
+			// Set external-codec support before script/UI construction can start System.Drawing.
+			if (!IsUiInitializationBlocked)
+				EnsureGdiPlus();
+#endif
 			// A present manifest is part of the program assembly's load contract. Read and validate it before
 			// constructing or publishing this Script so a bad artifact leaves the current process-wide engine intact.
 			var programType = program ?? GetCallingType();
-			var manifest = Keysharp.Internals.Scripting.AppManifest.FromAssembly(programType?.Assembly);
+			Units = CompiledUnitLoader.ForScript(programType);
+			var manifest = Keysharp.Internals.Scripting.AppManifest.FromBinary(Units.Application.Manifest, Units.OpenApplicationResource,
+				$"The #App manifest of {Units.ApplicationName}");
 			KeyState = new(this);
 			SenderProvider = new(this, "sender provider");
 
@@ -656,8 +658,7 @@ namespace Keysharp.Runtime
 			ManagedMainThreadID = Environment.CurrentManagedThreadId;
 
 			ProgramType = programType;
-			ProgramNamespace = ProgramType.Namespace;
-			// The application startup handoff rides inside the script assembly itself, so it is available here — before the
+			// The application startup handoff rides inside the compiled graph, so it is available here — before the
 			// hook thread, tray chrome, main window or any dialog exists — in every execution mode (interpreted,
 			// .cks, exe). Null for a non-script Script (compile context, tests, embedding hosts).
 			Manifest = manifest;
@@ -675,9 +676,7 @@ namespace Keysharp.Runtime
 			//Init the API classes, passing in this which will be used to access their respective data objects.
 			Reflections = new Reflections(this);
 			Vars = new Variables(this);
-			//Immediately after Vars: TheScript is already published above, and Any.InitializeBase SILENTLY leaves a
-			//null base when Prototypes is still empty, so any object built on another thread before this runs is
-			//quietly malformed rather than failing.
+			// Objects created through the published script need their prototypes immediately.
 			Vars.InitClasses();
 			Threads.EnsureCurrentThreadVariables();
 			mainEventScheduler = ThreadScheduler;
@@ -685,7 +684,8 @@ namespace Keysharp.Runtime
 			SetInitialFloatFormat();
 
 #if WINDOWS
-			InitializeScreenSystemEventsOnNeutralContext();
+			if (!IsUiInitializationBlocked)
+				InitializeScreenSystemEventsOnNeutralContext();
 #endif
 
 			// Initial GUI theme, applied before runtime chrome and the auto-exec section so script-startup errors
@@ -771,28 +771,10 @@ namespace Keysharp.Runtime
 		internal void RecordMessageCheck() => Threads.CurrentThread.lastPeekTick = Environment.TickCount;
 
 		/// <summary>
-		/// Backs the <c>#Package</c> directive: a generated, argument-less call at the position of the script's first
-		/// <c>#Package</c> line. The packages were resolved when the script was COMPILED and the exact resolution is
-		/// embedded in the script's own assembly, so this only has to find that manifest and load what it names —
-		/// hence <see cref="ProgramType"/>, which is the generated <c>Program</c> type and therefore identifies the
-		/// assembly the manifest lives in, whether the script was run from source or precompiled.
+		/// Loads the application's pinned packages before startup, from its compiled manifest.
 		/// </summary>
-		public void LoadPackages() => LoadPackages(false);
-
-		/// <summary>Loads declared packages with load-time error routing, restoring the runtime setting afterwards.</summary>
-		public void LoadPackages(bool errorStdOut)
-		{
-			var previous = ErrorStdOut;
-			ErrorStdOut = previous || errorStdOut || Env.FindCommandLineArg("errorstdout") != null;
-			try
-			{
-				NuGetPackageLoader.Load(ProgramType?.Assembly);
-			}
-			finally
-			{
-				ErrorStdOut = previous;
-			}
-		}
+		public void LoadPackages() =>
+			_ = NuGetPackageLoader.Load(Units.OpenApplicationResource(PackageManifest.ResourceName), Units.ArtifactOwner);
 
 		/// <summary>Registers one key-state provider; disposing the returned handle restores native queries.</summary>
 		public IDisposable RegisterKeyStateProvider(IKeyStateProvider Provider) => KeyState.Register(Provider);
@@ -910,6 +892,7 @@ namespace Keysharp.Runtime
 
 		[PublicHiddenFromUser]
 		public static bool CheckCapabilities(params object[] capabilities) => CheckRequiredCapabilities(capabilities, ErrorMode.Return);
+		internal static bool RequireCapabilities(ErrorMode mode, object[] capabilities) => CheckRequiredCapabilities(capabilities, mode);
 
 		private static bool CheckRequiredCapabilities(object[] capabilities, ErrorMode mode)
 		{
@@ -992,37 +975,16 @@ namespace Keysharp.Runtime
 
 		public ModuleData ModuleData => CallStack.Current.ModuleOrDefault(this);
 		private ModuleImports imports;
-		internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(this));
-		internal Type CanonicalModule(Type type) => imports?.Canonical(type) ?? type;
-		internal bool IsProgramType(Type type) => type == ProgramType || imports?.ProgramTypes.Contains(type) == true;
-		internal bool IsScriptAssembly(Type type) => type?.Assembly == ProgramType?.Assembly || imports?.Owns(type) == true;
-
-		private string[] sourceFiles;
-		private string[] sourcePaths;
-		private string[][] sourceLines;
+		internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(Units));
+		internal Type CanonicalModule(Type type) => Units.CanonicalModule(type);
+		internal bool IsProgramType(Type type) => type == ProgramType || Units.IsProgramType(type);
+		internal bool IsScriptAssembly(Type type) => type?.Assembly == ProgramType?.Assembly || Units.Owns(type);
 
 		/// <summary>The files a call stack location's file index names, the main script first.</summary>
-		internal string[] SourceFiles => sourceFiles ??= ProgramType?.GetCustomAttribute<SourceFilesAttribute>()?.Files ?? [];
-		internal string[] SourcePaths => sourcePaths ??= ProgramType?.GetCustomAttribute<SourceFilesAttribute>()?.Paths ?? SourceFiles;
+		internal string[] SourceFiles => Units.SourceFiles;
 
 		/// <summary>The lines of each of those files, when the script was compiled to run from its source.</summary>
-		internal string[][] SourceLines => sourceLines ??= SourceText.Lines(ProgramType?.Assembly);
-
-		internal void AppendSources(Type program)
-		{
-			var currentFiles = SourceFiles;
-			var currentPaths = SourcePaths;
-			var currentLines = SourceLines;
-			var sources = program.GetCustomAttribute<SourceFilesAttribute>();
-			var addedFiles = sources?.Files ?? [];
-			var addedLines = SourceText.Lines(program.Assembly);
-			var lines = new string[currentFiles.Length + addedFiles.Length][];
-			for (var i = 0; i < currentFiles.Length; i++) lines[i] = i < currentLines.Length ? currentLines[i] : [];
-			for (var i = 0; i < addedFiles.Length; i++) lines[currentFiles.Length + i] = i < addedLines.Length ? addedLines[i] : [];
-			sourceLines = lines;
-			sourcePaths = [.. currentPaths, .. (sources?.Paths ?? addedFiles)];
-			sourceFiles = [.. currentFiles, .. addedFiles];
-		}
+		internal string[][] SourceLines => Units.SourceLines;
 
 		public Type CurrentModuleType => ModuleData?.ModuleType;
 
@@ -1632,19 +1594,13 @@ namespace Keysharp.Runtime
 			if (Interlocked.Exchange(ref disposeStarted, 1) != 0)
 				return;
 
-			//Everything below is managed teardown that can block on, or marshal to, another thread:
-			//HookThread.Stop() joins the hook's STA thread, and WinEventManager/flowData post to the UI
-			//thread. None of it may run on the GC finalizer thread -- joining there stalls the whole
-			//finalizer queue, which is precisely what ExitAppInternal's GC.WaitForPendingFinalizers()
-			//then waits on. A Script that reaches its finalizer was never disposed (i.e. it leaked); its
-			//hook thread is a background thread that dies with the process, so skipping this on that path
-			//leaks nothing that matters.
+			// Managed teardown can join or marshal to other threads, stalling the finalizer queue
+			// that ExitAppInternal waits for.
 			if (!disposing)
 				return;
 
-			// Every step runs even if an earlier one throws, and none of them propagates: callers unwind through
-			// Dispose on the exit path (ExitAppInternal quits the Eto loop AFTER this returns), so throwing here
-			// would strand the app loop and swallow the UserRequestedExitException the caller is filtering for.
+			// ExitAppInternal quits the event loop after Dispose. Teardown failures must not
+			// strand that loop or replace UserRequestedExitException during unwinding.
 			static void Teardown(Action action)
 			{
 				try
@@ -1653,22 +1609,18 @@ namespace Keysharp.Runtime
 				}
 				catch (Exception ex)
 				{
-					//Trace, not Diagnostics.Debug: the latter is [Conditional("DEBUG")] on one half and posts to a
-					//UI thread this script no longer has on the other, so a Release failure would vanish entirely.
+					// Trace remains available in Release and needs no surviving UI thread.
 					System.Diagnostics.Trace.WriteLine($"Script teardown step failed: {ex}");
 				}
 			}
 
-			// The publication is deliberately left pointing at this script for everything below. Static built-ins
-			// resolve through it and plenty of them run after teardown (an ExitApp unwind, a __Delete, a late UI
-			// callback); handing those null makes every one a NullReferenceException. They already guard on
-			// hasExited/IsDisposed, so a retired script is the right answer, and a replacement overwrites it anyway.
+			// Late destructors and callbacks still use built-ins through the retired script.
+			// A replacement script overwrites this publication.
 
 			// First, so the IDE hears that the script stopped before anything below can hang.
 			Teardown(() => debugger?.Close());
 
-			// Also done by ExitAppInternal, but a Script can be disposed directly (tests, embedding) and the
-			// dialog registries are process-static -- an abandoned entry there would outlive this engine.
+			// Direct disposal must clear the process-wide dialog registry too.
 			Teardown(() => Dialogs.CloseDialogs(this));
 			Teardown(() => ToolTips.DestroyAll(this));
 #if !WINDOWS
@@ -1929,7 +1881,7 @@ namespace Keysharp.Runtime
 		internal Type GetNativeType(Any obj)
 		{
 			for (; obj != null; obj = obj._base)
-				if (!string.Equals(obj.type.Namespace, ProgramNamespace, StringComparison.OrdinalIgnoreCase))
+				if (!Keywords.IsProgramNamespace(obj.type.Namespace))
 					return NativeKind(obj.type);
 
 			return typeof(Any);

@@ -1,5 +1,6 @@
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 #NoTrayIcon
 #Include <assert>
 

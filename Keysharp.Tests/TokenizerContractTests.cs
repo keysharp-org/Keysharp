@@ -50,8 +50,11 @@ public class TokenizerContractTests : TestRunner
 			var covered = new bool[src.Length];
 
 			foreach (var t in Tokenizer.Tokenize(src))
+			{
+				Assert.That(Enum.IsDefined(t.Kind), Is.True, $"unpublished kind {t.Kind} in <{src}>");
 				for (var k = t.Offset; k < t.Offset + t.Length; k++)
 					covered[k] = true;
+			}
 
 			for (var k = 0; k < src.Length; k++)
 			{
@@ -155,7 +158,7 @@ public class TokenizerContractTests : TestRunner
 		{
 			foreach (var t in ParserComponent.TokenizeSource(src))
 			{
-				if (t.Kind == TokenKind.EOF)
+				if (t.Kind == ScriptTokenKind.EndOfFile)
 					continue;
 
 				int line = 1, col = 1;
@@ -172,30 +175,6 @@ public class TokenizerContractTests : TestRunner
 				Assert.That(t.Column, Is.EqualTo(col), $"column of {t.Kind} at offset {t.Offset} in <{src}>");
 			}
 		}
-	}
-
-	/// <summary>Without this, a kind added to the lexer would silently publish as <c>Unknown</c>.</summary>
-	[Test, Category("Parser")]
-	public void MapsEveryKind()
-	{
-		var unmapped = new List<string>();
-
-		// The mapping is private, so check by name instead: every internal kind needs a contract counterpart.
-		foreach (var kind in Enum.GetValues<TokenKind>())
-		{
-			if (kind is TokenKind.Unknown or TokenKind.HotstringBody)
-				continue;
-
-			var expected = kind == TokenKind.EOF ? nameof(ScriptTokenKind.EndOfFile) : kind.ToString();
-
-			if (!Enum.TryParse<ScriptTokenKind>(expected, out _))
-				unmapped.Add(kind.ToString());
-		}
-
-		Assert.That(unmapped,
-			Is.Empty,
-			"internal TokenKind members with no ScriptTokenKind counterpart — add them to ScriptTokenKind and ParserComponent.ToKind: "
-			+ string.Join(", ", unmapped));
 	}
 
 	/// <summary>

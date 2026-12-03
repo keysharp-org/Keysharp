@@ -3,6 +3,7 @@
 #Warn All, StdOut
 #Warn Unreachable, Off ; OnError can resume a bare throw outside a catch.
 #import KS { A_Thread }
+#Requires AutoHotkey v2.0
 #Include <assert>
 
 OnError(LogError1)
@@ -184,11 +185,12 @@ AssertEq(modes, "ReturnReturn", A_LineNumber)
 
 ; So is `??=`, which evaluates no value for it, in either compatibility mode.
 coalesced := 0
+#Requires AutoHotkey v2.1-alpha
 CoalescesMissing() {
-	#Requires AutoHotkey v2.1-alpha
 	global coalesced
 	%"C3D38B48-no-such-variable"% ??= (coalesced += 1)
 }
+#Requires AutoHotkey v2.0
 modes := ""
 %"C3D38B48-no-such-variable"% ??= (coalesced += 1)
 CoalescesMissing()

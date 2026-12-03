@@ -4,7 +4,7 @@ using Keysharp.Internals.ExtensionMethods;
 
 namespace Keysharp.Compilation.Syntax
 {
-	internal sealed partial class Lowerer
+	internal sealed partial class ModuleLowerer
 	{
 		private int _boxCounter;
 		private static readonly TypeSyntax BoxType = Ty("Keysharp.Builtins.VarRef");
@@ -16,9 +16,9 @@ namespace Keysharp.Compilation.Syntax
 		{
 			public string Box;
 			private ExpressionSyntax value, boxedValue;
-			public ExpressionSyntax Read(Lowerer lowerer, string name) => Box != null
+			public ExpressionSyntax Read(ModuleLowerer lowerer, string name) => Box != null
 				? boxedValue ??= Member(Id(Box), "__Value")
-				: value ??= lowerer.Unsettled(Id(NameMangler.Escape(name)), () => Box != null, _ => Member(Id(Box), "__Value"));
+				: value ??= lowerer.Unsettled(Id(NameMangler.Local(name)), () => Box != null, _ => Member(Id(Box), "__Value"));
 		}
 
 		private LocalStorage Storage(ScopeVar variable) => variable.Owner.Variables.GetOrAdd(variable.Key);
@@ -39,7 +39,7 @@ namespace Keysharp.Compilation.Syntax
 			var storage = Storage(variable);
 			if (storage.Box != null)
 				return LocalDeclVar(storage.Box, NewBox(value));
-			var declaration = LocalDecl(ObjType, NameMangler.Escape(variable.Key), value);
+			var declaration = LocalDecl(ObjType, NameMangler.Local(variable.Key), value);
 			return Unsettled(declaration, () => storage.Box != null, node => LocalDeclVar(storage.Box,
 				NewBox(((LocalDeclarationStatementSyntax)node).Declaration.Variables[0].Initializer.Value)));
 		}
@@ -48,10 +48,10 @@ namespace Keysharp.Compilation.Syntax
 		{
 			foreach (var parameter in parameters)
 				if (parameter.Owner.Variables.TryGetValue(parameter.Key, out var storage) && storage.Box != null)
-					body.Insert(0, LocalDeclVar(storage.Box, NewBox(Id(NameMangler.Escape(parameter.Key)))));
+					body.Insert(0, LocalDeclVar(storage.Box, NewBox(Id(NameMangler.Local(parameter.Key)))));
 		}
 
 		private static ExpressionSyntax LifetimeRoot(ScopeVar variable) =>
-			Id(variable.Owner.Variables.GetValueOrDefault(variable.Key)?.Box ?? NameMangler.Escape(variable.Key));
+			Id(variable.Owner.Variables.GetValueOrDefault(variable.Key)?.Box ?? NameMangler.Local(variable.Key));
 	}
 }

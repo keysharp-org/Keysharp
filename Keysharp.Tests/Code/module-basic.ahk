@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 
 ; =========================
 ; module-basic.ahk
@@ -113,7 +114,7 @@ Assert(reopened.__Ref("cOuNt") == &ReopenedCount, A_LineNumber)
 #Import õ as UnicodeModule { ς as SigmaValue }
 #Import ς as SigmaModule { Value as ÕAlias }
 #Import 🙂 as SymbolModule
-#Import __KSPath_D83D_DE42 as LiteralPrefixModule
+#Import KS_Path_D83D_DE42 as LiteralPrefixModule
 
 õ := 1
 Õ += 1
@@ -167,7 +168,7 @@ class 🚀 {
     public object InlineValue() => 41L;
     #EndCSharp
 }
-class __KSType_D83D_DE80 {
+class KS_Type_D83D_DE80 {
     Value => 43
 }
 class X‍Y {
@@ -177,13 +178,22 @@ class X‍Y {
 }
 AssertEq(🚀().InlineValue(), 41, A_LineNumber)
 AssertEq(Type(🚀()), "🚀", A_LineNumber)
-AssertEq(__KSType_D83D_DE80().Value, 43, A_LineNumber)
+AssertEq(KS_Type_D83D_DE80().Value, 43, A_LineNumber)
 AssertEq(X‍Y().InlineValue(), 45, A_LineNumber)
 AssertEq(SigmaValue "," õAlias, "35,37", A_LineNumber)
 Assert(UnicodeModule.__Ref("σ") == &SigmaValue, A_LineNumber)
 Assert(SigmaModule.__Ref("vALuE") == &%"õAlias"%, A_LineNumber)
 AssertEq(SymbolModule.InlineValue(), 42, A_LineNumber)
 AssertEq(LiteralPrefixModule.Value, 44, A_LineNumber)
+
+; A local or parameter spelled like the compiler's names for module classes hides none of them, and a parameter keeps
+; its name for a named argument.
+AliasParameters(KS_Module_Other, KS_Module_0 := 0) => Other.ShowVar() + KS_Module_Other + KS_Module_0
+AliasLocal() {
+	KS_Module_Other := 3
+	return Other.ShowVar() + KS_Module_Other
+}
+AssertEq(AliasParameters(1, KS_Module_0: 2) "," AliasLocal(), "5,5", A_LineNumber)
 FileAppend "pass", "*"
 
 #Module Õ
@@ -196,5 +206,5 @@ Value += 1
 #CSharp
 public static object InlineValue() => 42L;
 #EndCSharp
-#Module __KSPath_D83D_DE42
+#Module KS_Path_D83D_DE42
 Value := 44

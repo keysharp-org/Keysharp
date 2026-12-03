@@ -229,10 +229,10 @@ namespace Keysharp.Internals.Mapper.Windows
 		private static partial bool SetVolumeLabel(string root, string label);
 
 		/// <summary>
-		/// Makes an empty removable drive report a failure rather than show an insert-media dialog, keeping the
-		/// thread's other error-mode flags.
+		/// Makes an empty removable drive or a damaged library report a failure rather than show a system dialog,
+		/// keeping the thread's other error-mode flags.
 		/// </summary>
-		private readonly struct CriticalErrorsFail : IDisposable
+		internal readonly struct CriticalErrorsFail : IDisposable
 		{
 			private readonly bool changed;
 			private readonly uint previousMode;

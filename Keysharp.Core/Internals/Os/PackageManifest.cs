@@ -120,6 +120,45 @@ namespace Keysharp.Internals.Os
 
 		internal string Write() => JsonSerializer.Serialize(this);
 
+		internal string WriteDeployed()
+		{
+			var copy = Read(Write());
+			foreach (var asset in copy.Assets) asset.Source = null;
+			return copy.Write();
+		}
+
+		internal string Join(PackageManifest imported, string directory)
+		{
+			var copy = Read(imported.Write());
+			foreach (var entry in copy.Packages)
+			{
+				foreach (var asset in entry.Managed.Concat(entry.Resources).Concat(entry.Native))
+					if (!string.IsNullOrEmpty(directory))
+					{
+						var deployed = SafePath(directory, asset.Deployed);
+						if (Exists(deployed)) asset.Source = deployed;
+					}
+				var existing = Packages.FirstOrDefault(package => package.Provider.Equals(entry.Provider, StringComparison.OrdinalIgnoreCase)
+					&& package.Id.Equals(entry.Id, StringComparison.OrdinalIgnoreCase));
+				if (existing == null) Packages.Add(entry);
+				else if (!string.Equals(existing.Resolved, entry.Resolved, StringComparison.OrdinalIgnoreCase))
+					return $"package {entry.Id} {entry.Resolved}, which this script uses as {existing.Resolved}";
+				else
+				{
+					existing.Direct |= entry.Direct;
+					existing.Optional &= entry.Optional;
+				}
+			}
+			return null;
+		}
+
+		internal static PackageManifest FromStream(Stream stream)
+		{
+			if (stream == null) return null;
+			using var reader = new StreamReader(stream, leaveOpen: true);
+			return Read(reader.ReadToEnd());
+		}
+
 		internal static PackageManifest FromAssembly(Assembly asm)
 		{
 			if (asm == null)
@@ -129,11 +168,7 @@ namespace Keysharp.Internals.Os
 			{
 				using var stream = asm.GetManifestResourceStream(ResourceName);
 
-				if (stream == null)
-					return null;
-
-				using var reader = new StreamReader(stream);
-				return Read(reader.ReadToEnd());
+				return FromStream(stream);
 			}
 			catch (Exception) { return null; }
 		}
@@ -194,7 +229,9 @@ namespace Keysharp.Internals.Os
 					if (entry.Optional)
 						continue;
 
-					missing = $"package '{entry.Id} {entry.Resolved}' is incomplete. Rebuild the artifact, or restore it by running the source script.";
+					missing = PackageResolver.Elevated
+						? $"package '{entry.Id} {entry.Resolved}' is not deployed beside the script. {PackageResolver.ElevatedRoute}"
+						: $"package '{entry.Id} {entry.Resolved}' is incomplete. Rebuild the artifact, or restore it by running the source script.";
 					return false;
 				}
 
@@ -215,6 +252,7 @@ namespace Keysharp.Internals.Os
 				if (TryFindDeployed(besides, asset, out var path)
 						|| !PackageResolver.Elevated && File.Exists(asset.Source) && Set(asset.Source, out path))
 				{
+					asset.Source = path;
 					into.Add(path);
 					if (managedKeys != null && asset.AssemblyName != null)
 						managedKeys[path] = asset.AssemblyName + "\0" + (asset.Culture ?? "");

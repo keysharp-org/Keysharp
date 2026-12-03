@@ -11,40 +11,6 @@ internal class MacHelper
 	private static readonly DocumentOpenFilter macOsDocuments = new(AppContext.BaseDirectory);
 
 	/// <summary>
-	/// Stamping the script's path into the apphost invalidates the signature the template arrived with, and
-	/// macOS on arm64 refuses to exec a binary whose signature does not verify: the kernel sends SIGKILL
-	/// before any managed code runs, so the exe would die with exit 137 and no diagnostic. An ad-hoc
-	/// signature carries no identity but satisfies that check. HostModel cannot do this itself - the public
-	/// package is the .NET Core 3.1 one, which predates Mach-O signing entirely - so sign out of process.
-	/// /usr/bin/codesign is part of the base system, not the Command Line Tools.
-	/// </summary>
-	internal static string AdHocSign(string path)
-	{
-		try
-		{
-			using var proc = Process.Start(new ProcessStartInfo("/usr/bin/codesign")
-			{
-				ArgumentList = { "--force", "--sign", "-", path },
-				RedirectStandardError = true,
-				RedirectStandardOutput = true,
-				UseShellExecute = false,
-			});
-
-			if (proc == null)
-				return $"Could not start /usr/bin/codesign to sign {path}.";
-
-			var stderr = proc.StandardError.ReadToEnd();
-			_ = proc.StandardOutput.ReadToEnd();
-			proc.WaitForExit();
-			return proc.ExitCode == 0 ? null : $"Signing {path} failed: codesign exited with {proc.ExitCode}. {stderr.Trim()}";
-		}
-		catch (Exception ex)
-		{
-			return $"Signing {path} failed: {ex.Message}";
-		}
-	}
-
-	/// <summary>
 	/// On macOS, double-clicking a .ks/.ahk file sends an Apple Event rather than a command-line
 	/// argument. Receive it via Eto's AppDelegate before the normal arg-parsing pipeline.
 	/// </summary>

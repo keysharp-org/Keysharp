@@ -53,6 +53,9 @@ internal readonly struct DeclaredMembers
 	internal Type[] GetNestedTypes() =>
 		image != null && !image.Encloses(handle) ? [] : type.GetNestedTypes(BindingFlags.Public);
 
+	/// <summary>The metadata of an assembly, or null where none can be read.</summary>
+	internal static MetadataReader MetadataOf(Assembly assembly) => images.GetValue(assembly, Image.Read)?.Reader;
+
 	private sealed class Image(MetadataReader reader)
 	{
 		internal readonly MetadataReader Reader = reader;

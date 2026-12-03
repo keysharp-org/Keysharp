@@ -174,7 +174,12 @@ internal static class CompileDaemonSecurity
 	{
 		if (!IsPrivateFolder(Path.GetDirectoryName(path)))
 			return null;
+		return OpenOwnFile(path);
+	}
 
+	/// <summary>Opens this user's regular file without following a link, after its private parent was checked.</summary>
+	internal static SafeFileHandle OpenOwnFile(string path)
+	{
 		var file = new SafeFileHandle(Open(path, ReadOnly | NoFollow | NonBlocking | CloseOnExec), ownsHandle: true);
 
 		if (!file.IsInvalid && TryGetStatus(file, out var status)

@@ -4,6 +4,31 @@ namespace Keysharp.Tests;
 public class NativeDeploymentTests : TestRunner
 {
 	[Test]
+	public void FailedNativeLoadsReleaseCheckedFiles()
+	{
+#if !WINDOWS
+		Assert.Ignore("Windows retains checked files through open handles.");
+#else
+		var root = Directory.CreateTempSubdirectory("keysharp-failed-native-").FullName;
+		var previousFolder = Keysharp.Internals.Os.NativeLibraryStore.Folder;
+		try
+		{
+			Keysharp.Internals.Os.NativeLibraryStore.Folder = root;
+			var name = "invalid-" + Guid.NewGuid().ToString("N") + ".dll";
+			Assert.Throws<DllNotFoundException>(() => Keysharp.Internals.Os.NativeLibraryStore.LoadNative([(name, new byte[] { 0 })], name));
+			var files = Directory.GetFiles(root, name, SearchOption.AllDirectories);
+			Assert.That(files, Has.Length.EqualTo(1), "the failed load checked a stored file");
+			Assert.DoesNotThrow(() => File.Delete(files[0]), "a failed load leaves no checked file pinned");
+		}
+		finally
+		{
+			Keysharp.Internals.Os.NativeLibraryStore.Folder = previousFolder;
+			try { Directory.Delete(root, true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+		}
+#endif
+	}
+
+	[Test]
 	public void PackageResolverBoundary()
 	{
 		var root = Directory.CreateTempSubdirectory("keysharp-resolver-").FullName;

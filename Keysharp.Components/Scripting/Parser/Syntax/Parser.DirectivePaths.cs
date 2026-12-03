@@ -15,16 +15,13 @@ namespace Keysharp.Parsing.Syntax
 				? Keysharp.Runtime.CompatibilityVersions.MeetsRequirement("2.0.x", words.AsSpan(1)) : null;
 		}
 
-		internal static List<string> DirectiveSearchPath(bool include, string scriptDir, string moduleFile, string mainScriptPath) =>
-			Keysharp.Internals.Scripting.ModulePaths.SearchDirectories(include, scriptDir, moduleFile, mainScriptPath);
-
 		// Exact names precede suffixes within each directory. Only v2.0 includes truncate underscore names.
 		internal static string FindLibraryFile(string name, string scriptDir, IReadOnlyList<string> extensions,
 			string localDir = null, string moduleFile = null, string mainScriptPath = null, bool compatible = true)
 		{
 			if (string.IsNullOrEmpty(name)) return null;
-			name = NormalizeDirectiveSeparators(name);
-			var dirs = DirectiveSearchPath(true, scriptDir, moduleFile, mainScriptPath);
+			name = Keysharp.Internals.Scripting.ModulePaths.NormalizeSeparators(name);
+			var dirs = Keysharp.Internals.Scripting.ModulePaths.SearchDirectories(true, scriptDir, moduleFile, mainScriptPath);
 			if (!compatible && !string.IsNullOrEmpty(localDir)) dirs.Insert(0, localDir);
 			while (true)
 			{
@@ -34,9 +31,9 @@ namespace Keysharp.Parsing.Syntax
 					try { path = Path.GetFullPath(Path.Combine(dir, name)); }
 					catch { continue; }
 					if (path.IsNamedPipe()) continue;
-					if (!compatible && File.Exists(path)) return path;
+					if (!compatible && Keysharp.Internals.Scripting.CompileInputs.FileExists(path)) return path;
 					foreach (var extension in extensions)
-						if (File.Exists(path + extension)) return path + extension;
+						if (Keysharp.Internals.Scripting.CompileInputs.FileExists(path + extension)) return path + extension;
 				}
 				var underscore = name.LastIndexOf('_');
 				if (!compatible || underscore < 0) return null;

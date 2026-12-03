@@ -2,6 +2,42 @@ namespace Keysharp.Tests;
 
 public partial class ModuleTests : TestRunner
 {
+	[Test, Category("Module"), Category("Internal")]
+	public void RuntimeImportRepairsRefusedStoredImage()
+	{
+		var directory = Directory.CreateTempSubdirectory("ks-import-cache-repair-").FullName;
+		using var cleanup = new TestDirectory(directory);
+		const string header = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
+		var main = Path.Combine(directory, "main.ahk");
+		File.WriteAllText(main, header + "lib := Module.Import(\"Lib\")\nFileAppend(lib.Value(), \"*\")\n");
+		File.WriteAllText(Path.Combine(directory, "Lib.ahk"), header + "Value() => 42\n");
+		var compiler = new Keysharp.Components.Scripting.Compiler.CompilerComponent();
+		var application = compiler.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest { ScriptPath = main });
+		Assert.That(application.Success, Is.True, application.ErrorText);
+		var graph = application.CompiledGraph;
+		var imported = compiler.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest
+		{
+			IncludeDirectory = directory,
+			Import = new() { ModuleName = "Lib", Importer = main, ScriptPath = main, Host = graph, Ahk = graph.Schedule.Ahk },
+		});
+		Assert.That(imported.Success, Is.True, imported.ErrorText);
+		var key = imported.CompiledGraph.EntryUnit.Descriptor.Key;
+		var original = CompiledStore.Read(key);
+		Assert.That(original, Is.Not.Null);
+		var broken = (byte[])original.Clone();
+		broken[8] = broken[9] = 0;
+		CompiledStore.Write(key, broken, replace: true);
+		CompiledStore.ClearMemory();
+		var daemon = Environment.GetEnvironmentVariable("KEYSHARP_DAEMON");
+		try
+		{
+			Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", "0");
+			Assert.That(RunGraph(graph), Is.EqualTo("42"));
+			Assert.That(CompiledStore.Read(key), Is.EqualTo(original), "the refused image is replaced with freshly emitted code");
+		}
+		finally { Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", daemon); }
+	}
+
 	[Test, Category("Module")]
 	public void Basic() => Assert.IsTrue(TestScript("module-basic", false));
 
@@ -26,7 +62,7 @@ public partial class ModuleTests : TestRunner
 		Assert.That(s.Vars.GetVariable(type, "SecondAlias"), Is.EqualTo(22L));
 		Assert.That(s.Vars.GetVariable(type, "PropertyAlias"), Is.EqualTo(33L));
 		Assert.IsTrue(s.Vars.HasVariable(type, "ClassAlias"));
-		Assert.That(s.Vars.DeclaredNames(type), Is.EqualTo(new[] { "DeclaredAlias" }));
+		Assert.That(s.Vars.DeclaredNames(type), Is.EqualTo(new[] { "ClassAlias", "DeclaredAlias", "FirstAlias", "PropertyAlias", "SecondAlias" }));
 
 		s.Vars.SetVariable(type, "FirstAlias", 44L);
 		Assert.That(BindingMetadataSource.first, Is.EqualTo(44L));
@@ -41,11 +77,11 @@ public partial class ModuleTests : TestRunner
 		public static object Value { get; set; }
 	}
 
-	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field, false,
+	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field,
 		"FirstAlias", nameof(BindingMetadataSource.first), "SecondAlias", nameof(BindingMetadataSource.second))]
-	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Property, false, "PropertyAlias", nameof(BindingMetadataSource.Value))]
-	[ModuleBindings(typeof(Array), ModuleBindingKind.Class, false, "ClassAlias", null)]
-	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field, true, "DeclaredAlias", nameof(BindingMetadataSource.second))]
+	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Property, "PropertyAlias", nameof(BindingMetadataSource.Value))]
+	[ModuleBindings(typeof(Array), ModuleBindingKind.Class, "ClassAlias", null)]
+	[ModuleBindings(typeof(BindingMetadataSource), ModuleBindingKind.Field, "DeclaredAlias", nameof(BindingMetadataSource.second))]
 	private sealed class BindingMetadataModule : Keysharp.Runtime.Module { }
 
 	[Test, Category("Module")]
@@ -134,6 +170,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 
 				#Import "Left/Outer" as Left
@@ -380,6 +417,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Requires AutoHotkey v2.1-alpha
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 				#Import "Lib"
@@ -469,6 +507,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 				#Import 7zip as Seven
 				#Import 7zip
@@ -498,6 +537,7 @@ public partial class ModuleTests : TestRunner
 				#NoTrayIcon
 				#ErrorStdOut
 				#Warn All, StdOut
+				#Warn StdOut
 				#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
 				#Import "Package/Outer" as Outer
 				#Import "Package/Outer:Named" as Named
@@ -576,7 +616,7 @@ public partial class ModuleTests : TestRunner
 			{
 				var file = Path.Combine(root, name);
 				_ = Directory.CreateDirectory(Path.GetDirectoryName(file));
-				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n" + source);
+				File.WriteAllText(file, "#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n" + source);
 			}
 			Environment.SetEnvironmentVariable("AhkLibPath", "Missing;Libraries;MissingAgain;Libraries;%A_LineFile%\\..\\LineLibraries");
 			var output = RunScript(Path.Combine(root, "main.ahk"), "module_search_paths", true, false);
@@ -773,6 +813,225 @@ public partial class ModuleTests : TestRunner
 	public void ImportFile() => Assert.IsTrue(TestScript("module-import-file", false));
 
 	[Test, Category("Module")]
+	public void ImportIntoCustomAhk() => RunFiles(TempRoot("run-time-import-ahk"), "module_import_custom_ahk",
+	[
+		("main.ahk", $$"""
+			#NoTrayIcon
+			#ErrorStdOut
+			#Warn All, StdOut
+			#Warn StdOut
+			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
+			lib := Module.Import("Lib")
+			AssertEq(lib.Six(), 6, A_LineNumber)
+			AssertEq(%"Half"%(8), 4, A_LineNumber)
+			AssertEq(Module.Import("Later").Both(), 7, A_LineNumber)
+			FileAppend "pass", "*"
+
+			#Module AHK
+			#Warn All, StdOut
+			#Warn StdOut
+			Double(n) => n * 2
+			"""),
+		("Lib.ahk", "#Warn All, StdOut\n#Warn StdOut\nSix() => Double(3)\n#Module AHK\n#Warn All, StdOut\n#Warn StdOut\nHalf(n) => n // 2\n"),
+		("Later.ahk", "#Warn All, StdOut\n#Warn StdOut\nBoth() => Double(Half(6)) + 1\n"),
+	]);
+
+	[Test, Category("Module")]
+	public void ImportLoadedWithoutSource() => RunFiles(TempRoot("loaded-import"), "module_loaded_import",
+	[
+		("main.ahk", $$"""
+			#NoTrayIcon
+			#ErrorStdOut
+			#Warn All, StdOut
+			#Warn StdOut
+			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
+			#Import "mods/Lib.ahk" as Alias
+			#Import "mods/Lib.ahk:Inner" as Nested
+			#Import "mods/Changed.ahk" as Changed
+
+			FileDelete A_ScriptDir "/mods/Lib.ahk"
+			FileDelete A_ScriptDir "/mods/Changed.ahk"
+			FileAppend "Value := (", A_ScriptDir "/mods/Changed.ahk"
+			Assert(Module.Import("mods/Lib") == Alias, A_LineNumber)
+			Assert(Module.Import("./mods/Lib.ahk") == Alias, A_LineNumber)
+			Assert(Module.Import(A_ScriptDir "/mods/Lib.ahk") == Alias, A_LineNumber)
+			Assert(Module.Import("mods/Lib:Inner") == Nested, A_LineNumber)
+			Assert(Module.Import("mods/Changed") == Changed, A_LineNumber)
+			Assert(Alias.Self() == Alias, A_LineNumber)
+			Assert(Alias.InnerModule() == Nested, A_LineNumber)
+			Assert(Module.Import("__Main") == Module.Import("__Init"), A_LineNumber)
+
+			previous := EnvGet("AhkLibPath")
+			try {
+				EnvSet "AhkLibPath", A_ScriptDir "/mods"
+				Assert(Module.Import("Lib") == Alias, A_LineNumber)
+			} finally {
+				EnvSet "AhkLibPath", previous
+			}
+			FileAppend "pass", "*"
+			"""),
+		("mods/Lib.ahk", "Self() => Module.Import(\"__Init\")\nInnerModule() => Module.Import(\"Inner\")\n#Module Inner\nValue := 9\n"),
+		("mods/Changed.ahk", "Value := 1\n"),
+	]);
+
+	[Test, Category("Module")]
+	public void ImportOwnNamedModule() => RunFiles(TempRoot("loaded-named-import"), "module_loaded_named_import",
+	[
+		("main.ahk", $$"""
+			#NoTrayIcon
+			#ErrorStdOut
+			#Warn All, StdOut
+			#Warn StdOut
+			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
+			#Import Ks as OwnKs
+			#Import Parent:Child as Nested
+			#Import Child as Top
+			#Import Other
+			Assert(Module.Import("Ks") == OwnKs, A_LineNumber)
+			AssertEq(Module.Import("Ks").Value(), "own", A_LineNumber)
+			Assert(Module.Import("Parent:Child") == Nested, A_LineNumber)
+			Assert(Module.Import("Child") == Top, A_LineNumber)
+			AssertEq(Other.LocalChild().Value(), "other", A_LineNumber)
+			Assert(Other.MainChild() == Top, A_LineNumber)
+			Assert(OwnKs.Initial() == Module.Import("__Main"), A_LineNumber)
+			FileAppend "pass", "*"
+
+			#Module Ks
+			Value() => "own"
+			Initial() => Module.Import("__Init")
+			#Module Parent:Child
+			Value() => "nested"
+			#Module Child
+			Value() => "top"
+			"""),
+		("Other.ahk", "LocalChild() => Module.Import(\"Child\")\nMainChild() => Module.Import(\"__Main:Child\")\n#Module Child\nValue() => \"other\"\n"),
+	]);
+
+	[Test, Category("Module")]
+	public void ImportAtRunTime() => RunFiles(TempRoot("run-time-import"), "module_import_run_time",
+	[
+		("main.ahk", $$"""
+			#NoTrayIcon
+			#ErrorStdOut
+			#Warn All, StdOut
+			#Warn StdOut
+			#Include "{{Path.Combine(path, "Lib", "assert.ahk")}}"
+			#Import Shared
+
+			MainValue := 3
+			ImportError(name) {
+				try Module.Import(name)
+				catch Error as e
+					return e.Message
+				return "none"
+			}
+
+			lib := Module.Import("mods/Lib")
+			AssertEq(Shared.Log.Length, 2, A_LineNumber)
+			AssertEq(Shared.Log[1] " " Shared.Log[2], "Dep Lib", A_LineNumber)
+			AssertEq(lib.Value, 42, A_LineNumber)
+			AssertEq(lib.Twice(4), 8, A_LineNumber)
+			AssertEq(lib.ReadMain(), 3, A_LineNumber)
+			Assert(InStr(lib.File, "Lib.ahk"), A_LineNumber)
+			; The module's body ran as a thread of its own, so its settings ended with it.
+			AssertEq(A_TitleMatchMode, 2, A_LineNumber)
+			; It shares the modules the script loaded.
+			Shared.Counter := 5
+			AssertEq(lib.ReadShared(), 5, A_LineNumber)
+
+			; A loaded module is returned as it is, however it is named.
+			Assert(Module.Import("mods/Lib") == lib, A_LineNumber)
+			Assert(Module.Import("./mods/Lib.ahk") == lib, A_LineNumber)
+			Assert(Module.Import("Shared") == Shared, A_LineNumber)
+			AssertEq(Module.Import("mods/Lib:Inner").Value, 9, A_LineNumber)
+			AssertEq(Shared.Log.Length, 2, A_LineNumber)
+			AssertEq(Module.Import("AHK").Abs(-1), 1, A_LineNumber)
+
+			; A name is resolved from the calling code's file, as its own #Import would be.
+			AssertEq(lib.LoadSibling().Value, 11, A_LineNumber)
+			Assert(InStr(ImportError("Sibling"), "not found"), A_LineNumber)
+
+			; A module imported at run time is shared by later imports.
+			other := Module.Import("Other")
+			AssertEq(other.ReadLib(), 42, A_LineNumber)
+			lib.Value := 43
+			AssertEq(other.ReadLib(), 43, A_LineNumber)
+
+			; Exit ends only the module's own thread.
+			Module.Import("Exits")
+			AssertEq(Shared.Log[-1], "before exit", A_LineNumber)
+
+			; An error in a body reaches the importer, unreported where it is caught, and the module is not started again.
+			reported := 0
+			Count(*) {
+				global reported += 1
+			}
+			OnError(Count)
+			Throws(() => Module.Import("Throws"), A_LineNumber, ValueError)
+			OnError(Count, 0)
+			AssertEq(reported, 0, A_LineNumber)
+			AssertEq(Module.Import("Throws").Reached, "start", A_LineNumber)
+			AssertEq(Shared.Log[-1], "throws", A_LineNumber)
+			AssertEq(Shared.Log[-2], "before exit", A_LineNumber)
+
+			Assert(InStr(ImportError("Missing"), "not found"), A_LineNumber)
+			Assert(InStr(ImportError("Broken"), "Broken.ahk"), A_LineNumber)
+			Assert(InStr(ImportError("Duplicates"), "Duplicate declaration"), A_LineNumber)
+			Module.Import("NewChild")
+			AssertEq(Module.Import("__Main:Brand").Value, 1, A_LineNumber)
+
+			; A reopened module's sections assign its variables and add their declarations to its names.
+			Module.Import("Reopens")
+			AssertEq(MainValue, 10, A_LineNumber)
+			AssertEq(Shared.Log[-1], "reopened", A_LineNumber)
+			AssertEq(%"Added"%(), 15, A_LineNumber)
+			AssertEq(Module.Import("__Main").Added(), 15, A_LineNumber)
+			AssertEq(Module.Import("UsesAdded").Twice(), 30, A_LineNumber)
+
+			; AHK's names are every module's, so what an import adds to it reaches the script's code by name.
+			Module.Import("AhkFirst")
+			AssertEq(%"Triple"%(2), 6, A_LineNumber)
+			AssertEq(Module.Import("AHK").Triple(3), 9, A_LineNumber)
+			AssertEq(Module.Import("UsesTriple").Nine(), 9, A_LineNumber)
+			Module.Import("AhkSecond")
+			AssertEq(%"Quad"%(2), 8, A_LineNumber)
+			FileAppend "pass", "*"
+			"""),
+		("Shared.ahk", "Log := []\nCounter := 0\n"),
+		("mods/Lib.ahk", """
+			#Warn All, StdOut
+			#Warn StdOut
+			#Import Shared
+			#Import Dep
+			#Import __Main as Main
+			Value := 42
+			File := A_LineFile
+			SetTitleMatchMode 3
+			Shared.Log.Push("Lib")
+			Twice(n) => n * 2
+			ReadMain() => Main.MainValue
+			ReadShared() => Shared.Counter
+			LoadSibling() => Module.Import("Sibling")
+
+			#Module Inner
+			Value := 9
+			"""),
+		("mods/Dep.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nShared.Log.Push(\"Dep\")\n"),
+		("mods/Sibling.ahk", "Value := 11\n"),
+		("Other.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import \"mods/Lib\" as Lib\nReadLib() => Lib.Value\n"),
+		("Exits.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nStop() {\n\tExit\n}\nShared.Log.Push(\"before exit\")\nStop()\nShared.Log.Push(\"after exit\")\n"),
+		("Throws.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nReached := \"start\"\nShared.Log.Push(\"throws\")\nthrow ValueError(\"boom\")\n"),
+		("Reopens.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Module __Main\n#Warn All, StdOut\n#Warn StdOut\nMainValue := 10\nAdded() => MainValue + Shared.Counter\nShared.Log.Push(\"reopened\")\n"),
+		("UsesAdded.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import __Main { Added }\nTwice() => Added() * 2\n"),
+		("Duplicates.ahk", "#Module __Main\nImportError(name) => name\n"),
+		("NewChild.ahk", "#Module __Main:Brand\nValue := 1\n"),
+		("AhkFirst.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Module AHK\n#Warn All, StdOut\n#Warn StdOut\nTriple(n) => n * 3\n"),
+		("UsesTriple.ahk", "#Warn All, StdOut\n#Warn StdOut\nNine() => Triple(3)\n"),
+		("AhkSecond.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Module AHK\n#Warn All, StdOut\n#Warn StdOut\nQuad(n) => n * 4\n"),
+		("Broken.ahk", "x := (\n"),
+	]);
+
+	[Test, Category("Module")]
 	public void ImportUnknownMember()
 	{
 		// Real Ks members still compile cleanly (the fix must not over-reject) — both a method (Cosh) and a
@@ -820,14 +1079,19 @@ public partial class ModuleTests : TestRunner
 	// Only compile takes the code through Roslyn, for a case where what C# accepts is the point, as a compile costs far more.
 	private static string GeneratedCode(string source, string[] contains = null, string[] absent = null, bool compile = false)
 	{
-		var code = PrettyPrinter.Print(Lowered(source).Unit);
+		// Each module class with the module class each of its aliases stands for.
+		var lowered = Lowered(source);
+		var aliasNames = lowered.LoweringInputs.SelectMany(input => input.Code.Scopes.Select(scope => (Top: input.Tops[scope.Key], scope.Value.AliasNames)))
+			.ToDictionary(scope => scope.Top, scope => scope.AliasNames);
+		var code = string.Join("\n", lowered.ModuleClasses.Select(module => string.Concat(lowered.ScopeAliases.GetValueOrDefault(module.Key, [])
+			.Select((target, index) => $"using {aliasNames[module.Key][index]} = {target};\n")) + PrettyPrinter.Print(module.Value)));
 		if (compile)
 		{
 			var (bytes, text, _) = new CompilerHelper().CompileCodeToByteArray(source, "module_generated", null, true, ScriptCompilationOutput.InMemory, sourceIsFile: false);
 			Assert.That(bytes, Is.Not.Null, text);
 		}
 		foreach (var line in code.Split('\n'))
-			if (line.Contains("Functions.Func((System.Delegate)Keysharp.Builtins.") || line.Contains("Misc.ModuleObject("))
+			if (line.Contains("Functions.Func((System.Delegate)Keysharp.Builtins.") || line.Contains("Misc.ModuleObject(") || line.Contains("Misc.AhkModuleObject("))
 				Assert.That(line.Trim(), Does.Match(@"^(public|private) static (readonly )?object @?\w+ = "), source);
 		foreach (var text in contains ?? [])
 			Assert.That(code, Does.Contain(text), source);
@@ -847,8 +1111,11 @@ public partial class ModuleTests : TestRunner
 	private const string Invoke = "Keysharp.Runtime.Script.Invoke(";
 	private const string InvokeOrNull = "Keysharp.Runtime.Script.InvokeOrNull(";
 	private const string InvokeAs = "Keysharp.Runtime.Script.InvokeAs(";
-	private const string MainModule = "Keysharp.CompiledMain.Program.__Main.";
-	private const string OtherF = "Keysharp.CompiledMain.Program.Other.f";
+	// A module class names the module classes it uses, its own included, through aliases named for an import of the whole
+	// module, or numbered by first use where none names it.
+	private const string MainModule = "KS_Module_0.";
+	// A main-file #Module is declared by the file's module, as an imported file's is, so its alias is the file's.
+	private static string OtherF(string alias) => $"KS_Module_{alias}.Other.f";
 
 	private static string CachedFunc(string field, string target) => $"private static readonly object {field} = {BuiltinFunc}{target});";
 
@@ -903,19 +1170,20 @@ public partial class ModuleTests : TestRunner
 
 		// An exported function has the module's own field, reached however the module holds it.
 		GeneratedCode("#Import Other\nx := Other.F()\ny := Other.Nested.F()\nOther.F()\n#Module Other\n#Import Other:Nested\nF() => 1\n#Module Other:Nested\nF() => 2\n",
-			[$"{Invoke}{OtherF}, null)", $"{InvokeOrNull}{OtherF}, null);",
-				$"{Invoke}Keysharp.CompiledMain.Program.Other.Nested.f, null)"], [", \"F\")", ", \"Nested\")"]);
+			[$"{Invoke}{OtherF("Other")}, null)", $"{InvokeOrNull}{OtherF("Other")}, null);",
+				$"{Invoke}KS_Module_Other.Other.Nested.f, null)"], [", \"F\")", ", \"Nested\")"]);
 		GeneratedCode("#Import Relay\nx := Relay.F()\ny := Relay.G()\nz := Relay.H()\n#Module Relay\n#Import Export Other { * }\n#Import Other { F as G }\n#Import Other { F as H }\n#Module Other\nF() => 1\n",
-			[$"{Invoke}{OtherF}, null)"], ["relay, \"F\"", "relay, \"G\"", "relay, \"H\""]);
-		GeneratedCode("#Import __Main\nx := __Main.F()\nF() => 1\n", [$"{Invoke}{MainModule}f, null)"], [", \"F\")"]);
+			[$"{Invoke}{OtherF("Relay")}, null)"], ["relay, \"F\"", "relay, \"G\"", "relay, \"H\""]);
+		GeneratedCode("#Import __Main\nx := __Main.F()\nF() => 1\n", [$"{Invoke}KS_Module___Main.f, null)"], [", \"F\")"]);
 
 		// Another spelling of its name takes the same field, and says how it was written only where a no-value error can name it.
 		GeneratedCode("#Import Relay\nx := Relay.G()\nRelay.G()\ny := (Relay.G()?)\nz := Relay.G() ?? 1\nArrow() => Relay.G()\n#Module Relay\n#Import Other { F as G }\n#Module Other\nF() => 1\n",
-			[$"\tx = {InvokeAs}{OtherF}, \"G\");", $"\t{InvokeOrNull}{OtherF}, null);", $"\ty = ({InvokeOrNull}{OtherF}, null));", $"{InvokeOrNull}{OtherF}, null)) ?? 1L", $"return {InvokeOrNull}{OtherF}, null);"], ["relay, \"G\""]);
+			[$"\tx = {InvokeAs}{OtherF("Relay")}, \"G\");", $"\t{InvokeOrNull}{OtherF("Relay")}, null);", $"\ty = ({InvokeOrNull}{OtherF("Relay")}, null));",
+				$"{InvokeOrNull}{OtherF("Relay")}, null)) ?? 1L", $"return {InvokeOrNull}{OtherF("Relay")}, null);"], ["relay, \"G\""]);
 		GeneratedCode("#Import Ks\nx := Ks.COSH(1)\n", [CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), $"{InvokeAs}KS_Ks_Cosh, \"COSH\", 1L)"]);
 
 		// The AHK module's functions are the global built-ins, which a script's own #Module AHK can replace.
-		GeneratedCode("#Import AHK\nx := AHK.StrLen(\"a\")\n#Module AHK\nStrLen(s) => 1\n", [$"{Invoke}Keysharp.CompiledMain.Program.AHK.strlen, null, \"a\")"], [BuiltinFunc + "Strings.StrLen"]);
+		GeneratedCode("#Import AHK\nx := AHK.StrLen(\"a\")\n#Module AHK\nStrLen(s) => 1\n", ["using KS_Module_AHK = AHK;", $"{Invoke}KS_Module_AHK.strlen, null, \"a\")"], [BuiltinFunc + "Strings.StrLen"]);
 
 		// The arguments take the path a named import's do.
 		GeneratedCode("#Import Ks:DotNet\nf := [1]\nx := DotNet.Format(f*)\ny := DotNet.RegExMatch(\"a\", NeedleRegEx: \"b\")\nz := DotNet.RegExMatch(\"a\", \"b\", &m)\n",
@@ -927,9 +1195,9 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void NestedModuleClass()
 	{
-		GeneratedCode("#Import other:nested\nx := nested.F()\n#Module other:nested\nF() => 2\n", ["Program.Other.Nested.f, null)"]);
+		GeneratedCode("#Import other:nested\nx := nested.F()\n#Module other:nested\nF() => 2\n", ["KS_Module_nested.Other.Nested.f, null)"]);
 		GeneratedCode("#Import Other:Nested\nx := Nested.F()\n#Module Other\nclass Nested {\n}\n#Module Other:Nested\nF() => 2\n",
-			["Program.Other.__KSPath_004E_0065_0073_0074_0065_0064.f, null)"], compile: true);
+			["KS_Module_Nested.Other.KS_Path_004E_0065_0073_0074_0065_0064.f, null)"], compile: true);
 	}
 
 	// A reference with no module-level name goes by its target, and one with a name reaches the field past a local or member.
@@ -942,10 +1210,10 @@ public partial class ModuleTests : TestRunner
 		GeneratedCode("Foo() {\n#Import Ks { Cosh as Shared }\nreturn Shared(1)\n}\nBar() {\n#Import Ks { Sinh as Shared }\nreturn Shared(1)\n}\n",
 			[CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), CachedFunc("KS_Ks_Sinh", "Ks.Sinh"), $"return {InvokeAs}KS_Ks_Cosh, \"Shared\", 1L);", $"return {InvokeAs}KS_Ks_Sinh, \"Shared\", 1L);"]);
 		GeneratedCode("#Import Ks { Cosh }\nFoo() {\n#Import Ks { Cosh as Scoped }\nreturn Scoped(1)\n}\n", [CachedFunc("cosh", "Ks.Cosh"), $"return {InvokeAs}cosh, \"Scoped\", 1L);"], ["KS_Ks_Cosh"]);
-		GeneratedCode("Foo() {\n#Import Other { F }\nreturn F()\n}\n#Module Other\nF() => 1\n", [$"return {Invoke}{OtherF}, null);"]);
+		GeneratedCode("Foo() {\n#Import Other { F }\nreturn F()\n}\n#Module Other\nF() => 1\n", [$"return {Invoke}{OtherF("0")}, null);"]);
 
-		// A C# local of the field's name would capture a simple name, the enclosing function's too.
-		GeneratedCode("#Import Ks\nFoo(KS_Ks_Cosh) {\nreturn Ks.Cosh(KS_Ks_Cosh)\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, KS_Ks_Cosh);"]);
+		// A local sharing the cached field's script spelling must not capture the import.
+		GeneratedCode("#Import Ks\nFoo(KS_Ks_Cosh) {\nreturn Ks.Cosh(KS_Ks_Cosh)\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, {Keysharp.Compilation.Syntax.NameMangler.Local("KS_Ks_Cosh")});"]);
 		GeneratedCode("#Import Ks\nFoo() {\nlocal KS_Ks_Cosh := 1\nNested() {\nreturn Ks.Cosh(1)\n}\nreturn Nested() KS_Ks_Cosh\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, 1L);"]);
 		// A class member of that name would too, and a method's name is no field's.
 		GeneratedCode("#Import Ks { Cosh as op }\nclass C {\nstatic G() {\nreturn op(1)\n}\n}\n", [$"return {InvokeAs}{MainModule}op, \"op\", 1L);"]);
@@ -969,7 +1237,7 @@ public partial class ModuleTests : TestRunner
 		GeneratedCode("#Import Ks\nx := Ks.DotNet\n", [CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "\tx = KS_Ks_DotNet;"]);
 		foreach (var source in new[] { "Foo() {\n#Import Ks:DotNet\nreturn DotNet\n}\n", "Foo() {\n#Import Ks { DotNet as Scoped }\nreturn Scoped\n}\n" })
 			GeneratedCode(source, [CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "return KS_Ks_DotNet;"]);
-		GeneratedCode("Foo() {\n#Import AHK\nreturn AHK\n}\n", ["private static readonly object KS_Keysharp_Runtime_Ahk = Keysharp.Builtins.Misc.ModuleObject(typeof(Keysharp.Runtime.Ahk));", "return KS_Keysharp_Runtime_Ahk;"]);
+		GeneratedCode("Foo() {\n#Import AHK\nreturn AHK\n}\n", ["private static readonly object KS_Keysharp_Runtime_Ahk = Keysharp.Builtins.Misc.AhkModuleObject(typeof(KS_Module_0));", "return KS_Keysharp_Runtime_Ahk;"]);
 		GeneratedCode("#Import Ks\n#Import Ks { DotNet }\n#Import Ks:DotNet as Whole\nx := Ks.DotNet\ny := DotNet\nFoo() {\n#Import Ks:DotNet\nreturn DotNet\n}\n",
 			["\tx = whole;", "\ty = whole;", "return whole;"], ["KS_Ks_DotNet", "object dotnet ="]);
 		GeneratedCode("#Import Ks:DotNet\nx := DotNet\nFoo(DotNet) {\n#Import Ks { DotNet as Other }\nreturn Other\n}\n", ["\tx = " + MainModule + "dotnet;", $"return {MainModule}dotnet;"]);
@@ -1000,7 +1268,7 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void MemberCallStaysDynamic()
 	{
-		const string OtherObject = MainModule + "other";
+		const string OtherObject = "KS_Module_Other.other";
 
 		foreach (var (source, dynamicCall) in new[]
 		{
@@ -1061,8 +1329,21 @@ public partial class ModuleTests : TestRunner
 			"#Import Relay\nRelay.RunScript(\"x := 1\")\n#Module Relay\n#Import Export Ks { RunScript }\n",
 			"#Import Ks { * }\nFoo(Name) => %Name%\n",
 			"#Import Ks { * }\n#CSharp\npublic static object Through() => runscript;\n#EndCSharp\n",
+			"Load() => Module.Import(\"Lib\")\n",
+			"Load := Module.Import\nLoad(\"Lib\")\n",
+			"Load := (Module).Import\n",
+			"#Import AHK { Module as Modules }\nModules.Import(\"Lib\")\n",
+			"#Import AHK { Module as Modules }\nLoad := Modules.Import\n",
+			"#Import AHK as Runtime\nLoad := Runtime.Module.Import\n",
 		})
 			Assert.That(Lowered(source).RequiredComponents, Has.Member("compiler"), source);
+		foreach (var source in new[]
+		{
+			"Load(Module) => Module.Import(\"Lib\")\n",
+			"Module := {Import: (Name) => Name}\nModule.Import(\"Lib\")\n",
+			"class Module {\nstatic Import(Name) => Name\n}\nModule.Import(\"Lib\")\nLoad := Module.Import\n",
+		})
+			Assert.That(Lowered(source).RequiredComponents, Does.Not.Contain("compiler"), source);
 	}
 
 	// A field takes a method group, which an overload or a generic method could not be, so a member call depends on this.
@@ -1082,7 +1363,7 @@ public partial class ModuleTests : TestRunner
 	[Category("Module")]
 	public void OwnKsModule(string modules)
 	{
-		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Include <assert>\n#Import Ks\n#Import Ks:DotNet\n"
+		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Include <assert>\n#Import Ks\n#Import Ks:DotNet\n"
 			+ "AssertEq(Ks.Value, \"parent\", A_LineNumber)\nAssertEq(DotNet.Value, \"child\", A_LineNumber)\n"
 			+ "Throws(() => Ks.Cosh, A_LineNumber, PropertyError)\nFileAppend \"pass\", \"*\"\n" + modules, "module_own_ks", true, false);
 		Assert.That(output.Trim(), Is.EqualTo("pass"), output);
@@ -1092,7 +1373,7 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void ListVarsNamesModules()
 	{
-		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import AHK\n#Import Ks:DotNet\n#Import Other:Nested\nFileAppend \"pass\", \"*\"\n#Module Other:Nested\n",
+		var output = RunScript("#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n#Import AHK\n#Import Ks:DotNet\n#Import Other:Nested\nFileAppend \"pass\", \"*\"\n#Module Other:Nested\n",
 			"module_listvars", true, false);
 		Assert.That(output.Trim(), Is.EqualTo("pass"), output);
 		var listed = Keysharp.Builtins.Debug.GetVars(false);
@@ -1117,6 +1398,9 @@ public partial class ModuleTests : TestRunner
 
 	[Test, Category("Module")]
 	public void DeclarationDefaults() => Assert.IsTrue(TestScript("module-declaration-defaults", false));
+
+	[Test, Category("Module")]
+	public void StartupState() => Assert.IsTrue(TestScript("module-startup-state", false));
 
 	[Test, Category("Module")]
 	public void ScopedImport() => Assert.IsTrue(TestScript("module-scoped-import", false));

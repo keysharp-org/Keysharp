@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 #Import Members
 #Import Members { StrReplace as MembersStrReplace }
 #Import Members { Count as MembersCount }
@@ -26,6 +27,7 @@
 #Import Parent:Typed
 #Import Listed
 #Import OwnEnum
+#Import Scanned
 #Import Ks { A_Modules }
 #Include <assert>
 
@@ -336,6 +338,10 @@ AssertEq(Enumerated(Listed), "Count,Fn,Thing,Unassigned,", A_LineNumber)
 AssertEq(Enumerated(Listed, true), "Count=Integer,Fn=Func,Thing=Class,Unassigned=unset,", A_LineNumber)
 ; What inline C# declares is among the names.
 AssertEq(Enumerated(Typed), "Number,Twice,", A_LineNumber)
+AssertEq(Enumerated(Scanned), "ArrowHolder,CatchName,ForName,NamedArrow,", A_LineNumber)
+AssertEq(Enumerated(Scanned, true), "ArrowHolder=Func,CatchName=unset,ForName=unset,NamedArrow=Func,", A_LineNumber)
+Assert(Scanned.NamedArrow == Scanned.ArrowHolder, A_LineNumber)
+AssertEq(Scanned.NamedArrow(4), 5, A_LineNumber)
 
 ; A built-in module lists its members, and AHK what a script's #Module AHK declares as well.
 Assert(InStr(Enumerated(AHK), ",MsgBox,"), A_LineNumber)
@@ -353,8 +359,14 @@ AssertEq(A_Modules[Child], "Parent:Child", A_LineNumber)
 AssertEq(A_Modules[AHK], "AHK", A_LineNumber)
 AssertEq(A_Modules[__Main], "__Main", A_LineNumber)
 moduleNames := ","
+ahkModules := 0
 for moduleObject, moduleName in A_Modules
+{
 	moduleNames .= moduleName ","
+	if moduleName == "AHK"
+		ahkModules += 1
+}
+AssertEq(ahkModules, 1, A_LineNumber)
 Assert(InStr(moduleNames, ",Ks,") && InStr(moduleNames, ",Ks:DotNet,"), A_LineNumber)
 
 ; A class extending Module is a class with its own members, not a module, and has no constructor either. Its methods
@@ -526,3 +538,13 @@ class Thing {
 #Module OwnEnum
 Kept := 1
 __Enum(n) => ["mine"].__Enum(n)
+
+#Module Scanned
+if IsSet(FORNAME) {
+    for ForName in [] {
+    }
+}
+try IsSet(CATCHNAME)
+catch as CatchName {
+}
+ArrowHolder := NamedArrow(Value) => Value + 1

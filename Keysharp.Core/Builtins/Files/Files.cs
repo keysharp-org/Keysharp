@@ -906,20 +906,22 @@ namespace Keysharp.Builtins
 			if (!source.CoerceString(out var src) || !dest.CoerceString(out var destText))
 				return DefaultObject;
 
+			var script = Script.TheScript;
+			var units = script.Units;
 			var stack = CallStack.Current;
-			var asm = stack.ScriptFrame(stack.Depth - 1, inline: true)?.Function?.memberInfo?.DeclaringType?.Assembly ?? Accessors.GetAssembly();
+			var caller = stack.ScriptFrame(stack.Depth - 1, inline: true)?.Function?.moduleType ?? script.CurrentModuleType;
 			var resourceKey = AppResourcePath.Normalize(src);
 			var wanted = resourceKey != null ? AppManifest.FileResourceName(resourceKey) : null;
-			var stream = wanted != null ? asm?.GetManifestResourceStream(wanted) : null;
+			var stream = wanted != null ? units.OpenAsset(caller, wanted) : null;
 
-			if (stream == null && asm != null && wanted != null)
+			if (stream == null && wanted != null)
 			{
-				var match = asm.GetManifestResourceNames().FirstOrDefault(n =>
+				var match = units.AssetNames(caller).FirstOrDefault(n =>
 								n.StartsWith(AppManifest.FileResourcePrefix, StringComparison.Ordinal)
 								&& n.Equals(wanted, StringComparison.OrdinalIgnoreCase));
 
 				if (match != null)
-					stream = asm.GetManifestResourceStream(match);
+					stream = units.OpenAsset(caller, match);
 			}
 
 			if (stream == null)

@@ -2,47 +2,38 @@ namespace Keysharp.Main;
 
 /// <summary>
 /// Thin client for the compile server. Connects to (and, on request, spawns) a daemon with a matching
-/// build fingerprint, and returns compiled assembly bytes so the caller can run them via the lean path.
+/// build fingerprint, and returns a compiled graph so the caller can run it via the lean path.
 /// </summary>
 internal static class CompileClient
 {
-#if WINDOWS
-	private const int HANDLE_FLAG_INHERIT = 1;
-
-	private const int STD_ERROR_HANDLE = -12;
-
-	private const int STD_INPUT_HANDLE = -10;
-
-	private const int STD_OUTPUT_HANDLE = -11;
-#endif
-
 	// A daemon that cannot start promptly leaves compilation to the caller.
 	private static readonly TimeSpan SpawnWaitTimeout = TimeSpan.FromSeconds(10);
 
 	/// <summary>
 	/// Compiles through the shared daemon, starting one if needed. Waiting lets concurrent launches share one
 	/// compiler; DaemonCoordinator resolves racing spawns. Unavailable leaves compilation to the caller.
+	/// <see cref="CompileService"/> calls it when a compile may start a daemon.
 	/// </summary>
-	internal static DaemonReply CompileViaServer(CliCommand command)
+	internal static CompileOutcome CompileViaServer(ScriptCompileRequest request)
 	{
 		// Wait for an existing owner before spawning; do not retry a request that exhausted its deadline.
 		var sw = Stopwatch.StartNew();
 
-		if (TryCompile(command, 0) is { } reply)
+		if (TryCompile(request, 0) is { } reply)
 			return reply;
 
 		if (sw.Elapsed >= CompileDaemonProtocol.RequestDeadline || (!DaemonCoordinator.HasLiveOwner(CompileServer.PipeName) && !TrySpawnServer()))
-			return DaemonReply.Unavailable;
+			return CompileOutcome.Unavailable;
 
 		// Another attempt follows only when a daemon went away mid-request, such as one replaced by a different build.
 		sw.Restart();
 
 		do
-			if (TryCompile(command, (int)Math.Max(1, (SpawnWaitTimeout - sw.Elapsed).TotalMilliseconds)) is { } answer)
+			if (TryCompile(request, (int)Math.Max(1, (SpawnWaitTimeout - sw.Elapsed).TotalMilliseconds)) is { } answer)
 				return answer;
 		while (sw.Elapsed < SpawnWaitTimeout);
 
-		return DaemonReply.Unavailable;
+		return CompileOutcome.Unavailable;
 	}
 
 	/// <summary>
@@ -50,18 +41,17 @@ internal static class CompileClient
 	/// answered: none is listening, or it went away mid-request. A build without a pipe, and a daemon which
 	/// itself failed, answer <see cref="CompileDaemonStatus.Unavailable"/>.
 	/// </summary>
-	internal static DaemonReply TryCompile(CliCommand command, int connectTimeoutMs = 1000) =>
-		CompileDaemonClient.TryCompile(command.CreateCompileRequest(),
+	internal static CompileOutcome TryCompile(ScriptCompileRequest request, int connectTimeoutMs) =>
+		CompileDaemonClient.TryCompile(request,
 			new CompileDaemonEndpoint(CompileServer.PipeName, Assembly.GetEntryAssembly()?.Location, Environment.ProcessPath, CompileDaemonClient.FindDotnetHost()),
-			connectTimeoutMs, command.FromStdin ? command.ScriptDir : null);
+			connectTimeoutMs);
 
 	/// <summary>
 	/// Launches "<this host> --daemon" detached so it outlives the current process. The spawned daemon runs
-	/// DaemonCoordinator.TryBecomeOwner at startup, which kills any different-build daemon and defers to an
+	/// DaemonCoordinator.TryBecomeOwner at startup, which replaces a different-build daemon and defers to an
 	/// identical one, so racing spawns converge on a single owner.
 	/// A daemon which cannot be spawned only means compiling in-process, so the reason is not reported.
 	/// </summary>
-	/// <returns></returns>
 	internal static bool TrySpawnServer()
 	{
 		if (!CompileDaemonClient.IsPermitted) return false;
@@ -104,26 +94,20 @@ internal static class CompileClient
 			if (Environment.ProcessorCount > 1)
 				psi.Environment.TryAdd("DOTNET_TC_CallCountingDelayMs", "0");
 
-			// Windows copies inheritable handles even when the child's streams are redirected. Clear inheritance
-			// on our standard handles so the daemon cannot keep pipelines and files open after the caller exits.
-			// This runs before script loading; other handles are not covered, and Process.Start must not run
-			// concurrently while these process-wide flags are changed.
-#if !WINDOWS
+#if WINDOWS
+			return StartWithoutHandles(psi);
+#else
 			psi.RedirectStandardInput = psi.RedirectStandardOutput = psi.RedirectStandardError = true;
-#endif
-			using (SuppressStandardHandleInheritance())
-			{
-				using var daemon = Process.Start(psi);
+			using var daemon = Process.Start(psi);
 
-				if (daemon == null)
-					return false;
-#if !WINDOWS
-				daemon.StandardInput.Close();
-				daemon.StandardOutput.Close();
-				daemon.StandardError.Close();
+			if (daemon == null)
+				return false;
+
+			daemon.StandardInput.Close();
+			daemon.StandardOutput.Close();
+			daemon.StandardError.Close();
+			return true;
 #endif
-				return true;
-			}
 		}
 		catch (Exception)
 		{
@@ -132,54 +116,54 @@ internal static class CompileClient
 	}
 
 #if WINDOWS
+	private const int CREATE_NO_WINDOW = 0x08000000;
 
-	[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-	private static extern bool GetHandleInformation(nint hObject, out int lpdwFlags);
+	private const int CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 
-	[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-	private static extern nint GetStdHandle(int nStdHandle);
+	[StructLayout(LayoutKind.Sequential)]
+	private struct StartupInfo
+	{
+		public int Size;
+		public nint Reserved, Desktop, Title;
+		public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+		public short ShowWindow, Reserved2Size;
+		public nint Reserved2, StdInput, StdOutput, StdError;
+	}
 
-	[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-	private static extern bool SetHandleInformation(nint hObject, int dwMask, int dwFlags);
+	private struct ProcessInformation
+	{
+		public nint Process, Thread;
+		public int ProcessId, ThreadId;
+	}
+
+	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+	private static extern bool CreateProcessW(string applicationName, char[] commandLine, nint processAttributes, nint threadAttributes,
+		bool inheritHandles, int creationFlags, string environment, string currentDirectory, ref StartupInfo startupInfo,
+		out ProcessInformation processInformation);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool CloseHandle(nint handle);
 
 	/// <summary>
-	/// Clears the inheritable flag on this process's standard handles, restoring it on dispose. Scoped as
-	/// tightly as possible around the spawn, since it is process-global state.
+	/// Starts the daemon without inheriting any handle: Process.Start always passes this process's inheritable handles on,
+	/// and a launcher can hold one its caller waits on, such as the write end of a pipe, which a daemon would keep open for
+	/// as long as it runs.
 	/// </summary>
-	private static IDisposable SuppressStandardHandleInheritance()
+	private static bool StartWithoutHandles(ProcessStartInfo psi)
 	{
-		var restore = new List<(nint Handle, int Flags)>(3);
+		var commandLine = string.Join(' ', psi.ArgumentList.Prepend(psi.FileName).Select(argument => $"\"{argument}\"")) + '\0';
+		var environment = string.Concat(psi.Environment.Where(variable => variable.Value != null)
+			.OrderBy(variable => variable.Key, StringComparer.OrdinalIgnoreCase)
+			.Select(variable => $"{variable.Key}={variable.Value}\0")) + '\0';
+		var startupInfo = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
 
-		foreach (var id in new[] { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE })
-		{
-			var handle = GetStdHandle(id);
+		if (!CreateProcessW(psi.FileName, commandLine.ToCharArray(), 0, 0, false, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+				environment, psi.WorkingDirectory, ref startupInfo, out var process))
+			return false;
 
-			// A GUI process launched from Explorer has no standard handles at all; nothing to do.
-			if (handle is 0 or -1)
-				continue;
-
-			if (GetHandleInformation(handle, out var flags) && (flags & HANDLE_FLAG_INHERIT) != 0)
-				if (SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0))
-					restore.Add((handle, flags));
-		}
-
-		return new HandleInheritanceScope(restore);
+		_ = CloseHandle(process.Thread);
+		_ = CloseHandle(process.Process);
+		return true;
 	}
-
-	private sealed class HandleInheritanceScope(List<(nint Handle, int Flags)> restore) : IDisposable
-	{
-		public void Dispose()
-		{
-			foreach (var (handle, flags) in restore)
-				_ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flags & HANDLE_FLAG_INHERIT);
-		}
-	}
-
-#else
-
-	// Only Windows needs this. On Unix, .NET opens its own descriptors close-on-exec, and TrySpawnServer replaces the
-	// three standard ones with pipes of the daemon's own.
-	private static IDisposable SuppressStandardHandleInheritance() => null;
-
 #endif
 }

@@ -1,6 +1,4 @@
 using Keysharp.Internals.Os;
-using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
 using System.Xml.Linq;
 
 namespace Keysharp.Main;
@@ -11,24 +9,15 @@ internal static class MacAppBundle
 	/// <summary>The #App manifest of an executable's compiled <paramref name="image"/> and its icon, each null without one.</summary>
 	internal static (AppManifest Manifest, byte[] Icon) ReadApplication(byte[] image)
 	{
-		using var pe = new PEReader(System.Collections.Immutable.ImmutableArray.Create(image));
-		var metadata = pe.GetMetadataReader();
-		var resources = pe.GetSectionData(pe.PEHeaders.CorHeader.ResourcesDirectory.RelativeVirtualAddress).GetContent();
-		AppManifest manifest = null;
-		byte[] icon = null;
-		foreach (var handle in metadata.ManifestResources)
-		{
-			var resource = metadata.GetManifestResource(handle);
-			if (!resource.Implementation.IsNil) continue;
-			var resourceName = metadata.GetString(resource.Name);
-			if (resourceName is not (AppManifest.ResourceName or AppManifest.IconResourceName)) continue;
-			var offset = checked((int)resource.Offset);
-			var count = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(resources.AsSpan(offset, 4));
-			var content = resources.AsSpan(offset + 4, count);
-			if (resourceName == AppManifest.ResourceName) manifest = AppManifest.Read(Encoding.UTF8.GetString(content));
-			else icon = content.ToArray();
-		}
-		return (manifest, icon);
+		var artifact = CompiledArtifactReader.Read(image, "compiled program.dll",
+			resource => resource is AppManifest.IconResourceName or AppManifest.TrayIconResourceName)
+			?? throw new InvalidDataException("The compiled program has no Keysharp metadata.");
+		using var payload = new MemoryStream(artifact.Payload, writable: false);
+		var graph = CompiledUnitFormat.Read(payload, skipInterfaces: true);
+		var manifest = AppManifest.FromBinary(graph.Application.Manifest,
+			resource => artifact.Resources.TryGetValue(resource, out var bytes) ? new MemoryStream(bytes, writable: false) : null,
+			"The compiled program's #App manifest");
+		return (manifest, artifact.Resources.GetValueOrDefault(AppManifest.IconResourceName));
 	}
 	/// <summary>
 	/// Writes <paramref name="appPath"/> as an application bundle around the single-file executable

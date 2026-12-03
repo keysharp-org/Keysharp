@@ -6,10 +6,12 @@ Tests exercise the highest stable boundary that can deterministically prove the 
 
 AHK syntax, built-ins, classes, directives, and runtime behavior belong in `Code/*.ahk`. A small NUnit method should invoke the script through `TestScript(...)`. This path covers lexing, parsing, lowering, compilation, dynamic dispatch, and runtime behavior together.
 
-New test scripts must include both directives below so failures cannot open a modal dialog:
+New test scripts must include the directives below so failures cannot open a modal dialog. `#Warn All, StdOut` covers
+only its own module, and `#Warn StdOut` sets the mode of the whole program, imported files included:
 
 ```ahk
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 ```
 
@@ -39,7 +41,7 @@ run to find out what was actually produced. `Assert` is for everything else — 
 tests, inequalities — where there is no single pair of values to show. `AssertEq` compares with `==`, so a
 check that genuinely depends on `=`'s case-insensitive string match must stay an `Assert`.
 
-`A_LineNumber` folds to a literal at compile time, so the tag costs nothing and can never go stale. Omit it and
+`A_LineNumber` uses the current source metadata, so the assertion tag follows its source line. Omit it and
 the failure is tagged with the assertion's ordinal instead. For "this must not throw", use a plain `try`/`catch`
 with `Assert(false, A_LineNumber)` in the catch.
 
@@ -76,6 +78,8 @@ Do not assert token sequences, AST printer output, generated C# text, reflected 
 For nested Wayland tests, point both Keysharp and keysharp-desktop at the nested display. Verify with `keysharp-desktop probe`, then restore the outer desktop's service afterwards.
 
 The full suite includes interactive and permission-sensitive fixtures. Run the curated filter from the repository `AGENTS.md`, a narrower category, or a specific test. Never add `[Parallelizable]`; the suite shares `Script.TheScript` state.
+
+Windows compile-daemon integration cases exclude processes above medium integrity; integrity ownership fixtures require exactly medium. The hosted Windows [curated run on 2026-11-18](https://github.com/keysharp-org/Keysharp/actions/runs/44402103478/job/135147691113) skipped `ExistingDaemonAndLocalFallback` because it ran elevated. A successful elevated CI run therefore does not establish coverage of daemon ownership, handle inheritance or serving requests. Run those contracts separately from a normal, unelevated shell. The linked results cover only the tests present at that commit.
 
 On macOS, `MacFinderTests` launches isolated copies of `Keysharp.app` through LaunchServices to check Finder reopening and reload. It requires a desktop session and runs the UI in those child processes. The normal macOS settings exclude its `Gui` category; run it explicitly with:
 

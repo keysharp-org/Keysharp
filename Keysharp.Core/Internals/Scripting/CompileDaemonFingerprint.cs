@@ -24,6 +24,11 @@ internal static class CompileDaemonFingerprint
 		var hash = Hash([(byte)RuntimeInformation.ProcessArchitecture]);
 		_ = typeof(object).Module.ModuleVersionId.TryWriteBytes(buf);
 		hash = Hash(buf, hash);
+#if WINDOWS
+		// The desktop framework rolls forward apart from the runtime, and a launch record's key names its build.
+		_ = typeof(Form).Module.ModuleVersionId.TryWriteBytes(buf);
+		hash = Hash(buf, hash);
+#endif
 
 		// A compiled host uses the installed launcher's identity, rather than its own entry assembly.
 		_ = launcherModuleVersionId.TryWriteBytes(buf);
@@ -33,6 +38,9 @@ internal static class CompileDaemonFingerprint
 
 		try
 		{
+			// Identical builds in different installs can resolve different standard libraries.
+			var runtimePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runtimeDirectory));
+			hash = Hash(Encoding.UTF8.GetBytes(runtimePath + "\n"), hash);
 			var directory = Path.Combine(runtimeDirectory, ScriptingComponentRegistry.RelativeDirectory(ScriptingComponentIds.Compiler));
 			var files = Directory.GetFiles(directory, "*", SearchOption.AllDirectories);
 			System.Array.Sort(files, StringComparer.Ordinal);

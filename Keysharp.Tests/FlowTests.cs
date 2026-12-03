@@ -455,6 +455,21 @@ public partial class FlowTests : TestRunner
 		Assert.Less(shown.IndexOf("C3D38B48-dialog-at-throw"), shown.IndexOf("C3D38B48-finally-after-dialog"), $"The dialog must precede the finally block. stderr:\n{shown}");
 	}
 
+	// Without a desktop, an uncaught error is reported on stderr as #ErrorStdOut would, which the script does not use.
+	[Test, Category("Flow")]
+	public void HeadlessUncaughtError()
+	{
+		if (!File.Exists(TestProcess.Launcher)) Assert.Ignore($"launcher not built at {TestProcess.Launcher}");
+		var directory = Directory.CreateTempSubdirectory("ks-headless-error-").FullName;
+		using var cleanup = new TestDirectory(directory);
+		var script = Path.Combine(directory, "uncaught.ahk");
+		File.WriteAllText(script, "#NoTrayIcon\n#Warn StdOut\n#Warn All, StdOut\nthrow Error(\"5F0C-uncaught\")\n");
+		var (exitCode, output, error) = TestProcess.Run(TestProcess.Launcher, directory, [script], 60_000);
+		Assert.That(exitCode, Is.Not.Zero, error);
+		Assert.That(output, Is.Empty);
+		Assert.That(error, Does.Contain($"{script} (4) : ==> 5F0C-uncaught"));
+	}
+
 	[Test, Category("Flow"), NonParallelizable]
 	public void FlowRealThreads() => Assert.IsTrue(TestScript("flow-realthreads", false));
 

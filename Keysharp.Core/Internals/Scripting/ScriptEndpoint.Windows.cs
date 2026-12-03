@@ -4,6 +4,18 @@ namespace Keysharp.Internals.Scripting
 	// Windows instance replacement retains AHK's window-title discovery and native close messages.
 	internal sealed partial class ScriptEndpoint
 	{
+		private static bool IsUsersPeer(Socket socket)
+		{
+			// SIO_AF_UNIX_GETPEERPID fills the id even when Windows reports zero output bytes.
+			var peer = new byte[sizeof(uint)];
+			_ = socket.IOControl(0x58000100, null, peer);
+			var process = WindowsAPI.OpenProcess(ProcessAccessTypes.PROCESS_QUERY_LIMITED_INFORMATION, false,
+				System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(peer));
+			if (process == 0) return false;
+			try { return CompileDaemonSecurity.IsOwnUserAtOrAbove(process, CompileDaemonSecurity.IntegrityLevel); }
+			finally { _ = WindowsAPI.CloseHandle(process); }
+		}
+
 		/// <summary>Marks a script's main window, which tells it apart from other windows of the same title.</summary>
 		internal const string MainWindowProperty = "Keysharp.Script";
 

@@ -80,6 +80,23 @@ public static long Picked(long a, long b) => Shifter.Pick(a, b);
 
 public static long Boxed(string s) => new Box<string>(s).V.Length;
 
+public enum EnumCase { First }
+public delegate object DelegateCase();
+public static event Action EventCase;
+public static event Action ExplicitEventCase { add { } remove { } }
+[PublicHiddenFromUser] public class HiddenCase : Keysharp.Builtins.Any
+{
+    public decimal Decimal() => 1m;
+}
+
+public static object CaseSensitiveDeclarations()
+{
+    DelegateCase callback = () => 42L;
+    EventCase?.Invoke();
+    ExplicitEventCase += () => { };
+    return (long)EnumCase.First + (long)callback();
+}
+
 #EndCSharp
 
 AssertEq(SumSquares(4), 30, A_LineNumber)
@@ -95,6 +112,9 @@ AssertEq(Counted(41), 42, A_LineNumber)
 AssertEq(Shifted(41), 42, A_LineNumber)
 AssertEq(Picked(7, 12), 12, A_LineNumber)
 AssertEq(Boxed("abc"), 3, A_LineNumber)
+enumCase := 1, delegateCase := 2, eventCase := 3, explicitEventCase := 4
+AssertEq(CaseSensitiveDeclarations(), 42, A_LineNumber)
+AssertEq(enumCase + delegateCase + eventCase + explicitEventCase, 10, A_LineNumber)
 
 caught := false
 try

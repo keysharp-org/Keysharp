@@ -570,7 +570,7 @@ namespace Keysharp.Runtime.Debugging
 
 			if (guardDepth >= 0)
 			{
-				if (depth == guardDepth && Site(location, frame.DebugColumn) is var site
+				if (depth == guardDepth && Site(location) is var site
 					&& site.File == guardFile && site.Line == guardLine && site.Column > guardColumn)
 				{
 					forward = true;
@@ -597,7 +597,7 @@ namespace Keysharp.Runtime.Debugging
 			}
 
 			if (stop)
-				Break(depth, location, column: frame.DebugColumn);
+				Break(depth, location);
 		}
 
 		// Whether the thread a step began in is still running, interrupted or not. A step that outlives its thread stops at
@@ -606,9 +606,9 @@ namespace Keysharp.Runtime.Debugging
 
 		private bool IsStepThread() => script.Threads.CurrentThread.pseudoThreadId == stepThread;
 
-		private void Break(int depth, int location, string reason = "ok", int column = 0)
+		private void Break(int depth, int location, string reason = "ok")
 		{
-			var site = location == 0 ? (File: -1, Line: 0, Column: 0) : Site(location, column);
+			var site = location == 0 ? (File: -1, Line: 0, Column: 0) : Site(location);
 			(guardDepth, guardFile, guardLine, guardColumn) = location == 0 ? (-1, 0, 0, 0) : (depth, site.File, site.Line, site.Column);
 			EnterBreak(reason);
 		}
@@ -647,7 +647,7 @@ namespace Keysharp.Runtime.Debugging
 
 			try
 			{
-				Break(callerDepth, callerFrame.Location, column: callerFrame.DebugColumn);
+				Break(callerDepth, callerFrame.Location);
 			}
 			finally
 			{
@@ -675,7 +675,7 @@ namespace Keysharp.Runtime.Debugging
 
 			var stack = CallStack.Current;
 			var top = stack.ScriptFrame(stack.Depth - 1);
-			Break(stack.Depth, top?.Location ?? 0, caught ? "exception" : "error", top?.DebugColumn ?? 0);
+			Break(stack.Depth, top?.Location ?? 0, caught ? "exception" : "error");
 		}
 
 		private void EnterBreak(string reason = "ok")

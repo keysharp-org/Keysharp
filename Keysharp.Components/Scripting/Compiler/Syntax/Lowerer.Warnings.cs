@@ -31,7 +31,7 @@ namespace Keysharp.Compilation.Syntax
 		};
 
 		/// <summary>Applies one <c>#Warn [Type], [Mode]</c> to the settings of the module open at it.</summary>
-		private void ApplyWarnDirective(DirectiveStmt directive, ModInfo module)
+		private void ApplyWarnDirective(DirectiveStmt directive, ModuleInfo module)
 		{
 			var args = (directive.Args ?? "").AsSpan().Trim();
 			var comma = args.IndexOf(',');
@@ -69,24 +69,30 @@ namespace Keysharp.Compilation.Syntax
 				settings = settings with { Experimental = mode };
 			else
 			{
-				ActivateErrorStdOutBefore(module.FirstErrorStdOutSourceOrder, directive.SourceOrder);
+				ActivateErrorStdOutBefore(module.FirstErrorStdOutSourceOrder, Order(directive));
 				Diag($"#Warn: unrecognized warning type '{type}'");
 				return;
 			}
 			module.Warn = settings;
 		}
 
-		private static WarnSettings WarningsOf(ModInfo module) => module.Warn ?? module.Group.Root?.Warn ?? WarnSettings.Default;
+		private static WarnSettings WarningsOf(ModuleInfo module) => module.Warn ?? module.Group.Root?.Warn ?? WarnSettings.Default;
 
-		private void SetWarningModes(ModInfo module)
+		// A module's settings travel with its instance, for a Module.Import that reopens it.
+		private void RecordWarningSettings(ModuleInfo module)
 		{
-			string Mode(string value) => value == WarnOn ? _warnDefaultMode == WarnOff ? null : _warnDefaultMode : value == WarnOff ? null : value;
-			var settings = WarningsOf(module);
-			_warnVarUnset = Mode(settings.VarUnset);
-			_warnUnreachable = Mode(settings.Unreachable);
-			_warnLocalSameAsGlobal = Mode(settings.LocalSameAsGlobal);
-			_warnNamedArg = Mode(settings.NamedArg);
-			_warnExperimental = Mode(settings.Experimental);
+			if (WarningsOf(module) is var settings && settings != WarnSettings.Default)
+				_warningSettings.Add(new SourceWarningSettings
+				{
+					TypeName = ProgramTypePrefix + module.CodeName.Replace('.', '+'),
+					VarUnset = settings.VarUnset, Unreachable = settings.Unreachable, LocalSameAsGlobal = settings.LocalSameAsGlobal,
+					NamedArg = settings.NamedArg, Experimental = settings.Experimental,
+				});
 		}
+
+		private static WarnSettings RecordedWarnings(SourceMetadata source, string typeName) =>
+			source.WarningSettings.FirstOrDefault(entry => entry.TypeName == typeName) is { } entry
+				? new(entry.VarUnset, entry.Unreachable, entry.LocalSameAsGlobal, entry.NamedArg, entry.Experimental)
+				: WarnSettings.Default;
 	}
 }

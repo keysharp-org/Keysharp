@@ -6,182 +6,105 @@ using Keysharp.Parsing.Syntax;
 
 namespace Keysharp.Compilation.Syntax
 {
-	// Statement locations: before a statement runs, it writes where it is into the frame the dispatcher pushed for its
-	// function, as AutoHotkey keeps its current line, so an Error reports the line of every frame without any PDB.
 	internal sealed partial class Lowerer
 	{
-		private const string FrameLocal = "KS_frame";
-		private const int LineBits = Keysharp.Runtime.CallStack.LineBits;
-
-		// Marks the location stamps, which --transpile leaves out: they instrument the program rather than express it.
-		internal static readonly SyntaxAnnotation LocationAnnotation = new("Keysharp.Location");
-
-		// The dispatcher keeps this frame until return. Capturing the class avoids Roslyn's ref-local handling.
-		// Build the local directly to avoid initializing Roslyn's parser.
-		private static readonly StatementSyntax LocationDecl = SyntaxFactory.LocalDeclarationStatement(
-				SyntaxFactory.VariableDeclaration(Ty("Keysharp.Runtime.CallStack.Frame"))
-					.AddVariables(SyntaxFactory.VariableDeclarator(FrameLocal).WithInitializer(SyntaxFactory.EqualsValueClause(
-						Access("Keysharp.Runtime.CallStack.Top")))))
-			.WithAdditionalAnnotations(LocationAnnotation);
-
-		private static readonly System.StringComparer SourcePathComparer = Parser.SourcePathComparer;
-		private readonly ObjectStackPool<List<Stmt>> _scratchLowerBody = new(() => [], item => item.Clear());
-		// The text each file was parsed from, by path.
-		private readonly Dictionary<string, string> _sourceTexts = new(SourcePathComparer);
 		// The files statements come from, with their text, by file index: the main script first, then the others in the
 		// order the lowering meets them.
 		private readonly OrderedDictionary<string, string> _sourceFiles = new(SourcePathComparer);
-
-
-		private bool _locationOverflowReported;
-		private bool _stamped;
-		internal bool DebugInstrumentation { get; set; }
-		private readonly HashSet<int> _checkpoints = [];
-
-		/// <summary>The text of each file a script run from source was compiled from, by file index; null for compiled output.</summary>
-		public IReadOnlyList<string> SourceTexts => _output != ScriptCompilationOutput.InMemory ? null : [.. _sourceFiles.Values];
+		private readonly List<SourceSite> _sourceSites = [default];
+		private readonly Dictionary<ProgramNode, ProgramPlacement> _programPlacements = new(ReferenceEqualityComparer.Instance);
+		private readonly record struct ProgramPlacement(int SiteOffset, long OrderOffset, int InclusionOffset);
+		private readonly List<ModuleSourceName> _moduleSourceNames = [];
+		private readonly List<SourceDllLoad> _sourceDllLoads = [];
+		public SourceMetadata SourceMetadata => new()
+		{
+			Files = MetadataFiles(),
+			Sites = [.. _sourceSites], Warnings = [.. _warnings], ModuleNames = [.. _moduleSourceNames],
+			DllLoads = [.. _sourceDllLoads],
+			WarningSettings = [.. _warningSettings],
+		};
 
 		private void AddSourceTexts(string file, string text, ProgramNode prog)
 		{
-			_sourceTexts[file] = text;
+			_programPlacements.Add(prog, new(_sourceSites.Count - 1, _lastSourceOrder, _includeParents.Count));
+			_lastSourceOrder += prog.LastSourceOrder;
+			// A group's root file is listed even when no site falls in it, so a unit can name its member files.
+			if (!_sourceFiles.ContainsKey(file)) _sourceFiles.Add(file, text);
 
-			foreach (var (path, included) in prog.IncludedSources)
-				_sourceTexts[path] = included;
-		}
-
-		private int Location(Node node)
-		{
-			var file = string.IsNullOrEmpty(node.File) ? _scriptPath : node.File;
-			var index = _sourceFiles.IndexOf(file);
-
-			if (index < 0)
+			// Consecutive sites are mostly in one file, so a file is looked up only where it changes.
+			var sites = prog.SourceSites;
+			_sourceSites.EnsureCapacity(_sourceSites.Count + sites.Count);
+			string previous = null;
+			var index = -1;
+			for (var i = 1; i < sites.Count; i++)
 			{
-				index = _sourceFiles.Count;
-				_sourceFiles.Add(file, _sourceTexts.GetValueOrDefault(file));
-			}
-
-			index += Import?.SourceFileOffset ?? 0;
-			if ((uint)node.Line >= 1u << LineBits || (uint)index >= 1u << (32 - LineBits))
-			{
-				if (!_locationOverflowReported)
+				var site = sites[i];
+				var path = site.File ?? file;
+				if (!ReferenceEquals(path, previous))
 				{
-					_locationOverflowReported = true;
-					Diag($"{NodeAnchor(node)}source location exceeds the supported limit of 1,048,575 lines or 4,096 files");
+					previous = path;
+					index = _sourceFiles.IndexOf(path);
+					if (index < 0)
+					{
+						index = _sourceFiles.Count;
+						_sourceFiles.Add(path, prog.IncludedSources.GetValueOrDefault(path));
+					}
 				}
-
-				return 0;
-			}
-
-			return index << LineBits | node.Line;
-		}
-
-		private ExpressionSyntax SetLocation(Node node)
-		{
-			_stamped = true;
-			return Assign(Member(Id(FrameLocal), "Location"), IntLit(Location(node)));
-		}
-
-		private StatementSyntax Stamp(Node node)
-		{
-			if (!DebugInstrumentation) return ExprStmt(SetLocation(node)).WithAdditionalAnnotations(LocationAnnotation);
-			_stamped = true;
-			var location = Location(node);
-			_checkpoints.Add(location);
-			return ExprStmt(Inv(Access("Keysharp.Runtime.DebugCheckpoint.Hit"), Id(FrameLocal), IntLit(location), IntLit(node.Column)))
-				.WithAdditionalAnnotations(LocationAnnotation);
-		}
-
-		private ClassDeclarationSyntax WithCheckpoints(ClassDeclarationSyntax program)
-		{
-			if (!DebugInstrumentation) return program;
-			var type = ArrayOf(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.IntKeyword)));
-			var array = SyntaxFactory.ArrayCreationExpression(type).WithInitializer(SyntaxFactory.InitializerExpression(
-				SyntaxKind.ArrayInitializerExpression, SyntaxFactory.SeparatedList(_checkpoints.Order().Select(location => (ExpressionSyntax)IntLit(location)))));
-			return program.AddMembers(SyntaxFactory.ClassDeclaration(Keywords.CheckpointsClassName)
-				.AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok).AddMembers(
-					SyntaxFactory.FieldDeclaration(SyntaxFactory.VariableDeclaration(type).AddVariables(
-						SyntaxFactory.VariableDeclarator(Keywords.CheckpointsFieldName).WithInitializer(SyntaxFactory.EqualsValueClause(array))))
-					.AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword), StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword))));
-		}
-
-		private sealed class LeaveRewriter : CSharpSyntaxRewriter
-		{
-			internal static readonly LeaveRewriter Instance = new();
-			public override SyntaxNode VisitReturnStatement(ReturnStatementSyntax node)
-			{
-				if (node.Expression is null or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression or (int)SyntaxKind.DefaultLiteralExpression })
-					return SyntaxFactory.Block(ExprStmt(Inv(Access("Keysharp.Runtime.DebugCheckpoint.Leave"), Id(FrameLocal))), node);
-				return node.WithExpression(Inv(Access("Keysharp.Runtime.DebugCheckpoint.Leave"), Id(FrameLocal), node.Expression));
-			}
-			public override SyntaxNode VisitLocalFunctionStatement(LocalFunctionStatementSyntax node) => node;
-			public override SyntaxNode VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node) => node;
-			public override SyntaxNode VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node) => node;
-			public override SyntaxNode VisitAnonymousMethodExpression(AnonymousMethodExpressionSyntax node) => node;
-		}
-
-		// A case value evaluated at run time records its own location, as the switch's is left behind by then.
-		// `(KS_frame.Location = location) >= int.MinValue && test` does so without changing the test's result.
-		private ExpressionSyntax CaseGuard(Expr value, ExpressionSyntax test) => value is LiteralExpr ? test
-			: SyntaxFactory.BinaryExpression(SyntaxKind.LogicalAndExpression,
-				SyntaxFactory.BinaryExpression(SyntaxKind.GreaterThanOrEqualExpression,
-					SyntaxFactory.ParenthesizedExpression(SetLocation(value)), Access("System.Int32.MinValue")),
-				test).WithAdditionalAnnotations(LocationAnnotation);
-
-		// Adds a lowered statement to a body, after its stamp unless it runs nothing able to raise an error.
-		private void AddStmt(List<StatementSyntax> body, Stmt s)
-		{
-			if (LowerStmt(s) is not { } lowered)
-				return;
-
-			if (s is not (Block or LabelStmt or FunctionDecl or DirectiveStmt)
-				&& (DebugInstrumentation || s is not (BreakStmt or ContinueStmt or GotoStmt { Expression: null or LiteralExpr } or ReturnStmt { Value: null })))
-				body.Add(Stamp(s));
-
-			body.Add(lowered);
-		}
-
-		// The body of an if, loop, try or catch, lowered as a statement list so that a single statement records its location too.
-		private BlockSyntax LowerBody(Stmt body)
-		{
-			if (body is Block block)
-			{
-				return SyntaxFactory.Block(LowerStmtList(block.Body));
-			}
-			else
-			{
-				var bodyList = _scratchLowerBody.Get();
-				bodyList.Add(body);
-				var result = SyntaxFactory.Block(LowerStmtList(bodyList, body));
-				_scratchLowerBody.Return(bodyList);
-				return result;
+				_sourceSites.Add(new SourceSite(index, site.Line, site.Column));
 			}
 		}
 
-		// Compiled output can name two files alike, and the later one then gains a number before its extension.
-		private AttributeListSyntax SourceFilesAttribute()
+		private ProgramPlacement Placement(Node node) => node.Program == null ? default : _programPlacements[node.Program];
+		private int SiteOf(Node node) => node == null || node.Site == 0 ? 0 : Placement(node).SiteOffset + node.Site;
+		private long Order(Stmt statement) => Placement(statement).OrderOffset + statement.SourceOrder;
+		private int InclusionOf(Stmt statement) => Placement(statement).InclusionOffset + statement.Inclusion;
+
+		private string LineFileValue(string file)
+		{
+			if (file == "*" || SourcePathComparer.Equals(file, _scriptPath)) return "";
+			return OutputLineFile(file) ?? "";
+		}
+
+		/// <summary>
+		/// What this request's output records for a file it does not run as its main script: the file itself for a run
+		/// from source, nothing for an executable or an exported project, whose files all report the executable, and
+		/// otherwise its path relative to where the artifact is written, or null when it has none.
+		/// </summary>
+		private string OutputLineFile(string file)
+		{
+			if (_output is ScriptCompilationOutput.Executable or ScriptCompilationOutput.CSharpProject) return "";
+			if (_output != ScriptCompilationOutput.Assembly) return file;
+			var directory = _outputDirectory ?? _includeDir;
+			if (string.IsNullOrEmpty(directory)) return null;
+			var relative = System.IO.Path.GetRelativePath(directory, file);
+			return System.IO.Path.IsPathRooted(relative) ? null : relative;
+		}
+
+		private SourceFile[] MetadataFiles()
 		{
 			var names = _sourceFiles.Keys.Select(SourceName).ToArray();
 			var taken = new HashSet<string>(names, SourcePathComparer);
 			var seen = new HashSet<string>(SourcePathComparer);
-
-			for (var i = 0; i < names.Length; i++)
+			var files = new SourceFile[names.Length];
+			var index = 0;
+			foreach (var pair in _sourceFiles)
 			{
-				if (seen.Add(names[i]))
-					continue;
-
-				var extension = System.IO.Path.GetExtension(names[i]);
-				var stem = names[i][..^extension.Length];
-				var suffix = 1;
-
-				do names[i] = $"{stem} ({++suffix}){extension}";
-				while (!taken.Add(names[i]));
+				var name = names[index];
+				if (!seen.Add(name))
+				{
+					var extension = System.IO.Path.GetExtension(name);
+					var stem = name[..^extension.Length];
+					var suffix = 1;
+					do name = $"{stem} ({++suffix}){extension}";
+					while (!taken.Add(name));
+				}
+				files[index++] = new SourceFile
+				{
+					Name = name, LineFile = LineFileValue(pair.Key), LookupPath = LookupPath(pair.Key),
+					Text = _output == ScriptCompilationOutput.InMemory ? pair.Value : null,
+				};
 			}
-
-			var attribute = Attr("Keysharp.Runtime.SourceFiles", names.Select(Str).ToArray());
-			var paths = SyntaxFactory.ImplicitArrayCreationExpression(SyntaxFactory.InitializerExpression(
-				SyntaxKind.ArrayInitializerExpression, SyntaxFactory.SeparatedList(_sourceFiles.Keys.Select(file => Str(LookupPath(file))))));
-			return attribute.WithAttributes(SyntaxFactory.SingletonSeparatedList(attribute.Attributes[0].AddArgumentListArguments(
-				SyntaxFactory.AttributeArgument(paths).WithNameEquals(SyntaxFactory.NameEquals(Id("Paths"))))));
+			return files;
 		}
 
 		private string LookupPath(string file) => _output == ScriptCompilationOutput.InMemory || file == "*" ? file
@@ -194,7 +117,7 @@ namespace Keysharp.Compilation.Syntax
 			if (_output == ScriptCompilationOutput.InMemory || file == "*")
 				return file;
 
-			foreach (var (dir, marker) in Parser.SharedLibraryDirs())
+			foreach (var (dir, marker) in ModulePaths.SharedLibraryDirectories())
 				if (Below(dir, file) is { } relative)
 					return marker + relative;
 
@@ -211,7 +134,7 @@ namespace Keysharp.Compilation.Syntax
 				return null;
 
 			var relative = System.IO.Path.GetRelativePath(folder, file).Replace('\\', '/');
-			return System.IO.Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../") ? null : relative;
+			return System.IO.Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../", StringComparison.Ordinal) ? null : relative;
 		}
 	}
 }

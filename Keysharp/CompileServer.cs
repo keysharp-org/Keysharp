@@ -6,8 +6,8 @@ namespace Keysharp.Main;
 /// <summary>
 /// Compile daemon ("--daemon" mode). Holds one warm compiler component and one reused
 /// parse-context <see cref="Script"/>, accepts compile requests over a per-build/per-user named pipe, and
-/// returns compiled assembly bytes so a thin launcher can run them in a lean process that never loads
-/// the parser/Roslyn (see <see cref="CompileClient"/> and Program.RunCompiledBytes).
+/// returns compiled units so a thin launcher can run them in a lean process that never loads
+/// the parser/Roslyn (see <see cref="CompileClient"/> and <see cref="CompileService"/>).
 ///
 /// Compiles are serialized on the Script's original STA thread because its state is process-global.
 /// Parsing only needs built-in reflection data and thread variables, so the parse context can be reused.
@@ -68,14 +68,15 @@ internal static class CompileServer
 			return 1;
 		}
 
-		// Only one daemon runs per user. A daemon of any different build already up is killed and we take
-		// over; if an identical-build daemon already owns the slot we defer and exit. This keeps exactly
-		// one daemon alive across builds, even though their fingerprint-keyed pipe names differ.
+		// One daemon runs per user. A daemon of a different build already up is killed if its record allows
+		// that, and we take over; if an identical-build daemon already owns the slot we defer and exit. This
+		// keeps one daemon across builds, even though their fingerprint-keyed pipe names differ.
 		if (!DaemonCoordinator.TryBecomeOwner(PipeName))
 		{
 			Log("an identical-build compile daemon already owns the slot; exiting.");
 			return 0;
 		}
+		Keysharp.Internals.Scripting.CompiledStore.RemembersEntries = true;
 
 		try
 		{
@@ -96,12 +97,14 @@ internal static class CompileServer
 #endif
 
 	// Wire format (length-prefixed, BinaryReader/Writer):
-	//   request : bool fromStdin, string path/source, string workingDirectory, bool hasCompilationName + optional name,
-	//             string includeDirectory ("" when none), string[] defines, string[] additionalComponents, string[] excludedComponents,
-	//             int32 codePage, string includeFile ("" when none), string[] the caller's value of each
+	//   request : the request as CompileDaemonProtocol.WriteRequest writes it, an import's application nested in it, then
+	//             string workingDirectory, string processDirectory, string ahkPath, bool isCompiled and string[] the caller's value of each
 	//             CompileEnvironment variable ("" when unset); a string[] is an int32 count, then the strings
 	//   response: byte CompileDaemonStatus, then
-	//             Compiled                  -> int32 byteLen, byte[] assemblyBytes, string warnings ("" when none)
+	//             Compiled                  -> execution graph or an import's canonical graph, as an int32 length and its
+	//                                          bytes, or packaged artifact and support-file plan,
+	//                                          bool errorStdOut, string warnings ("" when none), string unit reuse
+	//                                          report JSON ("" when not requested)
 	//             CompileFailed/
 	//             PackageRestoreNeeded      -> string errorMessage, bool errorStdOut, string warnings
 	//             Unavailable               -> string reason: the daemon itself failed, so the client compiles
@@ -119,37 +122,21 @@ internal static class CompileServer
 		}, null, RequestDeadline, Timeout.InfiniteTimeSpan);
 		using var reader = new BinaryReader(server, Encoding.UTF8, leaveOpen: true);
 		using var writer = new BinaryWriter(server, Encoding.UTF8, leaveOpen: true);
-		var fromStdin = reader.ReadBoolean();
-		var script = reader.ReadString();
+		var request = ReadRequest(reader, exeDir, leavesRestoreToCaller: true);
 		var workingDirectory = reader.ReadString();
-		var compilationName = reader.ReadBoolean() ? reader.ReadString() : null;
-		var includeDirectory = reader.ReadString();
-		var logName = fromStdin ? "<stdin>" : script;
-		var request = new ScriptCompileRequest
-		{
-			ScriptPath = fromStdin ? null : script,
-			SourceText = fromStdin ? script : null,
-			CompilationName = compilationName,
-			IncludeDirectory = string.IsNullOrEmpty(includeDirectory) ? null : includeDirectory,
-			Defines = ReadStrings(reader),
-			AdditionalComponents = ReadStrings(reader),
-			ExcludedComponents = ReadStrings(reader),
-			CodePage = reader.ReadInt32(),
-			IncludeFile = reader.ReadString(),
-			DebugInstrumentation = reader.ReadBoolean(),
-			RuntimeDirectory = exeDir,
-			Output = ScriptCompilationOutput.InMemory,
-			// A shared background process does no network I/O for a caller it cannot see: an unrestored
-			// #Package fails here, and the client recompiles in-process.
-			AllowPackageRestore = false,
-		};
+		var processDirectory = reader.ReadString();
+		var ahkPath = reader.ReadString();
+		var isCompiled = reader.ReadBoolean();
+		var logName = request.Import != null ? "runtime import" : request.SourceText != null ? "<stdin>" : request.ScriptPath;
 		var callerValues = ReadStrings(reader);
 		var sw = Stopwatch.StartNew();
 		IScriptCompilationResult compilation = null;
-		string fault = null;
+		CompileOutcome outcome;
+		var previousPaths = CompileInputs.CallerPaths;
 
 		try
 		{
+			CompileInputs.CallerPaths = (processDirectory.Length == 0 ? null : processDirectory, ahkPath.Length == 0 ? null : ahkPath, isCompiled);
 			// The compile reads the caller's values. A request sets every one, "" removing a variable the caller has
 			// unset, so none of an earlier caller's remain.
 			for (var i = 0; i < CompileEnvironment.Length; i++)
@@ -161,43 +148,54 @@ internal static class CompileServer
 				Directory.SetCurrentDirectory(workingDirectory);
 
 			compilation = ch.Compile(request);
+			outcome = CompileOutcome.From(request, compilation);
 		}
 		catch (Exception ex)
 		{
-			fault = $"{ex.GetType().Name}: {ex.Message}";
+			outcome = new() { Status = CompileDaemonStatus.Unavailable, ErrorText = $"{ex.GetType().Name}: {ex.Message}" };
 		}
 		finally
 		{
+			CompileInputs.CallerPaths = previousPaths;
 			if (workingDirectory != null)
 				SetDaemonWorkingDirectory(exeDir);
 		}
 
 		sw.Stop();
+		var status = outcome.Status;
+		if (status == CompileDaemonStatus.Compiled && (compilation.RuntimeGraph == null
+			|| request.Output != ScriptCompilationOutput.InMemory && outcome.Bytes == null))
+			status = CompileDaemonStatus.CompileFailed;
+		writer.Write((byte)status);
 
-		// A failure of the daemon rather than of the script is not the script's error to report: the client compiles
-		// in-process instead, as it does when no daemon answers.
-		if (fault != null)
+		if (status == CompileDaemonStatus.Compiled)
 		{
-			Log($"compiling '{logName}' failed in the daemon after {sw.ElapsedMilliseconds} ms: {fault}");
-			writer.Write((byte)CompileDaemonStatus.Unavailable);
-			writer.Write(fault);
-		}
-		else if (compilation.AssemblyBytes is { } bytes)
-		{
-			Log($"compiled '{logName}' ({bytes.Length} bytes) in {sw.ElapsedMilliseconds} ms.");
-			writer.Write((byte)CompileDaemonStatus.Compiled);
-			writer.Write(bytes.Length);
-			writer.Write(bytes);
-			writer.Write(compilation.WarningText ?? "");
+			Log($"compiled '{logName}' ({compilation.RuntimeGraph.Units.Sum(unit => unit.CodeImage.Length)} code bytes) in {sw.ElapsedMilliseconds} ms.");
+			if (request.Output == ScriptCompilationOutput.InMemory)
+			{
+				// The frame length must precede the graph; artifact and diagnostic replies stay streamed.
+				using var graph = new MemoryStream();
+				compilation.WriteRuntimeGraph(graph);
+				if (graph.Length > CompiledUnitFormat.MaximumArtifactBytes)
+					throw new InvalidDataException("The compiled graph exceeds the transport limit.");
+				writer.Write((int)graph.Length);
+				writer.Flush();
+				graph.WriteTo(server);
+			}
+			else
+				WriteArtifact(writer, outcome);
 		}
 		else
 		{
-			Log($"compile error for '{logName}' in {sw.ElapsedMilliseconds} ms.");
-			writer.Write((byte)(compilation.PackageRestoreNeeded ? CompileDaemonStatus.PackageRestoreNeeded : CompileDaemonStatus.CompileFailed));
-			writer.Write(compilation.ErrorText ?? "Unknown compile error.");
-			writer.Write(compilation.ErrorStdOut);
-			writer.Write(compilation.WarningText ?? "");
+			// A daemon fault leaves compilation to the caller; a compile or packaging error is returned as it is.
+			Log(status == CompileDaemonStatus.Unavailable
+				? $"compiling '{logName}' failed in the daemon after {sw.ElapsedMilliseconds} ms: {outcome.ErrorText}"
+				: $"compile error for '{logName}' in {sw.ElapsedMilliseconds} ms.");
+			writer.Write(outcome.ErrorText ?? "Unknown compile error.");
 		}
+		if (status != CompileDaemonStatus.Unavailable) writer.Write(outcome.ErrorStdOut);
+		if (status != CompileDaemonStatus.Unavailable) writer.Write(outcome.WarningText ?? "");
+		if (status == CompileDaemonStatus.Compiled) writer.Write(outcome.UnitReuseJson ?? "");
 
 		writer.Flush();
 
@@ -213,6 +211,7 @@ internal static class CompileServer
 
 		// Establish the single warm parse-context Script on this (STA) thread. The server never
 		// registers hotkeys/hotstrings, so no input hooks or message pumps are ever activated.
+		Script.IsUiInitializationBlocked = true;
 		using var script = new Script();
 		script.SuppressErrorOccurredDialog = true;
 
@@ -226,11 +225,6 @@ internal static class CompileServer
 #if WINDOWS
 		ShutdownWindow.StartShutdownListener();
 #endif
-
-		// Deliberately no priority tuning here. Lowering the process to BelowNormal for the duration of
-		// the warmup - on the theory that it should yield to the client compiling the same script in the
-		// foreground - measured consistently SLOWER (4.4 s cold against 3.5 s), so it was removed.
-		Warmup(ch, exeDir);
 
 		Log($"listening on pipe '{PipeName}' (idle timeout {idleTimeout.TotalSeconds:0} s, memory release delay {releaseMemoryDelay.TotalSeconds:0} s).");
 
@@ -258,14 +252,13 @@ internal static class CompileServer
 		// Retain the Unix listening socket so a queued next client survives the previous client's disconnect.
 		using (server)
 		{
-			// The warm-up compile leaves its share behind as a request does.
-			var releaseMemory = true;
+			var releaseMemory = false;
 
 			while (true)
 			{
 				try
 				{
-					if (!WaitForConnection(server, idleTimeout, releaseMemoryDelay, ref releaseMemory))
+					if (!WaitForConnection(server, ch, idleTimeout, releaseMemoryDelay, ref releaseMemory))
 					{
 						Log("idle timeout reached, exiting.");
 						return 0;
@@ -297,10 +290,13 @@ internal static class CompileServer
 
 	// A compile allocates hundreds of megabytes, and server GC keeps that committed while nothing allocates, so
 	// an idle daemon would hold it until it exits.
-	private static void ReleaseMemory()
+	private static void ReleaseMemory(IScriptCompiler compiler)
 	{
+		compiler.ReleaseCaches();
 		System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
 		GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+		// An idle daemon also keeps the disk store within its bound.
+		Keysharp.Internals.Scripting.CompiledStore.Trim();
 	}
 
 	private static void SetDaemonWorkingDirectory(string exeDir)
@@ -332,7 +328,7 @@ internal static class CompileServer
 		return defaultValue;
 	}
 
-	private static bool WaitForConnection(NamedPipeServerStream server, TimeSpan timeout, TimeSpan releaseMemoryDelay, ref bool releaseMemory)
+	private static bool WaitForConnection(NamedPipeServerStream server, IScriptCompiler compiler, TimeSpan timeout, TimeSpan releaseMemoryDelay, ref bool releaseMemory)
 	{
 		var watch = Stopwatch.StartNew();
 		var task = server.WaitForConnectionAsync();
@@ -343,7 +339,7 @@ internal static class CompileServer
 				return true;
 
 			releaseMemory = false;
-			ReleaseMemory();
+			ReleaseMemory(compiler);
 		}
 
 		var remaining = timeout - watch.Elapsed;
@@ -357,27 +353,5 @@ internal static class CompileServer
 		catch { }
 
 		return false;
-	}
-
-	// Compile a trivial script once so the first real client request is already warm (parser + Roslyn
-	// JITted, reference metadata loaded). Failures here are non-fatal; the first request just pays cold.
-	private static void Warmup(IScriptCompiler ch, string exeDir)
-	{
-		try
-		{
-			var sw = Stopwatch.StartNew();
-			_ = ch.Compile(new ScriptCompileRequest
-			{
-				SourceText = "x := 1",
-				CompilationName = "warmup",
-				RuntimeDirectory = exeDir,
-				Output = ScriptCompilationOutput.InMemory,
-			});
-			Log($"warmup compile took {sw.ElapsedMilliseconds} ms.");
-		}
-		catch (Exception ex)
-		{
-			Log($"warmup failed (ignored): {ex.Message}");
-		}
 	}
 }

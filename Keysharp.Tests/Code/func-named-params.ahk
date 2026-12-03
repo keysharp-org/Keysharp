@@ -25,6 +25,34 @@ tag(s) {
 AssertEq(f3("A", c: tag("1"), b: tag("2")), "A/2/1", A_LineNumber)
 AssertEq(order, "12", A_LineNumber)
 
+; A parameter or local spelled like the compiler's own names, which start with KS_, is the script's own and binds by
+; the name the script wrote.
+ReservedNames(KS_frame, KS_scope := 2, KS_temp1 := 3, KS_Program := 4) {
+	KS_box1 := KS_frame + KS_scope
+	return KS_box1 + KS_temp1 + KS_Program
+}
+AssertEq(ReservedNames(1), 10, A_LineNumber)
+AssertEq(ReservedNames(1, 20, 30, 40), 91, A_LineNumber)
+AssertEq(ReservedNames(KS_frame: 1, KS_scope: 2), 10, A_LineNumber)
+AssertEq(ReservedNames(1, KS_Program: 5, KS_temp1: 6), 14, A_LineNumber)
+Assert(ReservedNames.MinParams == 1 && ReservedNames.MaxParams == 4, A_LineNumber)
+Assert(ReservedNames.Params[1].Name == "KS_frame" && ReservedNames.Params[4].Name == "KS_Program", A_LineNumber)
+class ReservedHost {
+	Sum(KS_frame, KS_scope) => KS_frame + KS_scope
+}
+AssertEq(ReservedHost().Sum(1, 2) "," ReservedHost().Sum(KS_scope: 5, KS_frame: 1), "3,6", A_LineNumber)
+reservedArrow := (KS_frame, KS_scope := 10) => KS_frame * KS_scope
+AssertEq(reservedArrow(2) "," reservedArrow(KS_frame: 3, KS_scope: 4), "20,12", A_LineNumber)
+Assert(reservedArrow.Params[2].Name == "KS_scope", A_LineNumber)
+ReservedCapture(KS_frame) {
+	Inner() => KS_frame + 1
+	return Inner
+}
+AssertEq(ReservedCapture(41)(), 42, A_LineNumber)
+ReservedRest(KS_args*) => KS_args.Length
+AssertEq(ReservedRest(1, 2, 3), 3, A_LineNumber)
+Assert(ReservedRest.Params[1].Name == "KS_args", A_LineNumber)
+
 ; ---------------------------------------------------------------- built-ins
 AssertEq(SubStr("abcdef", startingPos: 2), "bcdef", A_LineNumber)
 AssertEq(SubStr("abcdef", startingPos: 2, length: 3), "bcd", A_LineNumber)

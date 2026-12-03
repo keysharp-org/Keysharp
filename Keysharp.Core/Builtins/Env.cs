@@ -738,7 +738,8 @@ namespace Keysharp.Builtins
 		/// as an Array where each element is already one argument. Nothing is inherited from the calling script: this
 		/// is a separate compilation in a separate process, so it states what it wants. `--define:NAME` and `--include`
 		/// are applied to the compile that happens here, since the launched process receives already-compiled bytes;
-		/// every other argument goes to that process.</param>
+		/// every other argument goes to that process. An already-compiled script takes no `--include`, and its
+		/// `--define` symbols go to the launched process, which applies them to the modules it imports at run time.</param>
 		/// <returns>
 		/// Returns a <see cref="ScriptProcess"/> wrapper around the spawned process.
 		/// If compilation fails without a flagged error, returns <c>null</c>.
@@ -761,9 +762,7 @@ namespace Keysharp.Builtins
 			if (name != null && !name.CoerceString(out nameVal))
 				return DefaultObject;
 
-			// --define and --include select which code is compiled, and that happens here: the launched process only ever
-			// receives already-compiled bytes, so either forwarded to it would arrive too late to mean anything. Every
-			// other argument is genuinely the launched process's, and is passed along below.
+			// Apply source switches here because the main script is compiled before the child starts.
 			List<string> defineNames = null, forwardedArgs = null;
 			string includeFile = null;
 
@@ -777,7 +776,7 @@ namespace Keysharp.Builtins
 			}
 
 			string result = null;
-			byte[] compiledBytes = null;
+			CompiledUnitLoader.Snapshot compiledProgram = null;
 			Keysharp.Components.Scripting.ScriptCompileRequest compileRequest = null;
 			string compiledPath = null;
 			var isFile = script.IsNamedPipe() || File.Exists(script);
@@ -786,8 +785,9 @@ namespace Keysharp.Builtins
 			// callers ship and launch a precompiled script (e.g. WindowSpy.cks) for faster startup.
 			if (isFile && Runner.IsCompiledScriptInput(script))
 			{
-				if (defineNames is { Count: > 0 } || includeFile != null)
-					return Errors.ValueErrorOccurred("--define and --include cannot be applied to an already-compiled .cks/.dll script; its code was settled when it was built.");
+				// Its --define symbols go to the child, as on the command line, for the modules it imports at run time.
+				if (includeFile != null)
+					return Errors.ValueErrorOccurred("--include cannot be applied to an already-compiled .cks/.dll script; its code was settled when it was built.");
 
 				compiledPath = Path.GetFullPath(script);
 			}
@@ -803,14 +803,12 @@ namespace Keysharp.Builtins
 					IncludeFile = includeFile,
 					Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
 				};
-				if (!TryCompileScript(compileRequest, out var compilation, out var componentFailure))
-					return Errors.ErrorOccurred(componentFailure);
-
-				compiledBytes = compilation.AssemblyBytes;
+				var compilation = CompileService.Compile(compileRequest, mayStartDaemon: false);
 				result = compilation.ErrorText;
 
-				if (compiledBytes == null)
+				if (!compilation.HasProgram)
 					return Errors.ErrorOccurred(result);
+				compiledProgram = compilation.Program;
 
 				// Non-fatal #Warning text from the nested compile; the caller's console is the only place to show it.
 				if (!string.IsNullOrEmpty(compilation.WarningText))
@@ -835,6 +833,9 @@ namespace Keysharp.Builtins
 
 			if (forwardedArgs != null)
 				launcherArgs.AddRange(forwardedArgs);
+
+			if (compiledPath != null && defineNames is { Count: > 0 })
+				launcherArgs.Add("--define:" + string.Join(',', defineNames));
 
 			// A host failure can happen before the child assembly runs its own #ErrorStdOut directive. RunScript
 			// captures stderr, so keep those failures on that channel instead of opening a modal error window.
@@ -865,7 +866,7 @@ namespace Keysharp.Builtins
 					launcher = Environment.ProcessPath;
 			}
 
-			var program = compiledPath == null ? Runner.ChildProgram(compiledBytes, compileRequest) : null;
+			var program = compiledPath == null ? Runner.ChildProgram(compiledProgram.Write, compileRequest) : null;
 
 			var scriptProcess = new Process
 			{
@@ -965,7 +966,7 @@ namespace Keysharp.Builtins
 				return DefaultObject;
 
 			var isFile = source.IsNamedPipe() || File.Exists(source);
-			if (!TryCompileScript(new Keysharp.Components.Scripting.ScriptCompileRequest
+			var result = CompileService.Compile(new Keysharp.Components.Scripting.ScriptCompileRequest
 			{
 				SourceText = isFile ? null : source,
 				ScriptPath = isFile ? source : null,
@@ -973,39 +974,15 @@ namespace Keysharp.Builtins
 				RuntimeDirectory = Path.GetDirectoryName(typeof(Script).Assembly.Location),
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.InMemory,
 				AllowPackageRestore = false,
-			}, out var result, out var failure))
-				return Errors.ErrorOccurred(failure);
+			}, mayStartDaemon: false);
+			if (result.CompilerMissing)
+				return Errors.ErrorOccurred(result.ErrorText);
 
 			static IEnumerable<string> Lines(string text)
 				=> (text ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-			var success = result.AssemblyBytes != null;
+			var success = result.HasProgram;
 			return ScriptCheckResult(success, success ? [] : Lines(result.ErrorText), Lines(result.WarningText));
-		}
-
-		private static bool TryCompileScript(Keysharp.Components.Scripting.ScriptCompileRequest request,
-			out (byte[] AssemblyBytes, string ErrorText, string WarningText) result, out string failure)
-		{
-			result = default;
-			failure = null;
-
-			if (CompileDaemonClient.Enabled)
-			{
-				var reply = CompileDaemonClient.TryCompile(request);
-
-				if (!CompileDaemonClient.ShouldRetryLocally(reply, request.AllowPackageRestore))
-				{
-					result = (reply.AssemblyBytes, reply.ErrorText, reply.WarningText);
-					return true;
-				}
-			}
-
-			if (!ScriptingComponentRegistry.TryGetCompiler(out var compiler, out failure))
-				return false;
-
-			var compilation = compiler.Compile(request);
-			result = (compilation.AssemblyBytes, compilation.ErrorText, compilation.WarningText);
-			return true;
 		}
 
 		private static KeysharpObject ScriptCheckResult(bool isValid, IEnumerable<string> errors, IEnumerable<string> warnings)

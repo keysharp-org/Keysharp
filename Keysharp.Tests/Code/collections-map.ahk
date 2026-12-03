@@ -2,6 +2,7 @@
 #ErrorStdOut
 #Warn StdOut
 #Warn All, StdOut
+#Requires AutoHotkey v2.0
 #Include <assert>
 
 x := "one"
@@ -560,8 +561,8 @@ ci.CaseSense := "Off"
 ci["Key"] := 1
 AssertEq(ci.Clone()["KEY"], 1, A_LineNumber)
 
+#Requires AutoHotkey v2.1-alpha
 CheckFloatKeys(legacyKeys) {
-	#Requires AutoHotkey v2.1-alpha
 	keyed := Map(1, "integer", "1.0", "string", "1e0", "exponent", {}, "object")
 	keyed.Default := "fallback"
 	for floatKey in [1.0, 1.5, -1.0] {
@@ -593,6 +594,7 @@ CheckFloatKeys(legacyKeys) {
 	AssertEq(legacyKeys.Delete(1.0), "legacy", A_LineNumber)
 	legacyKeys[1.0] := "legacy"
 }
+#Requires AutoHotkey v2.0
 legacyMap := Map(1.0, "legacy")
 CheckFloatKeys(legacyMap)
 AssertEq(legacyMap[1.0], "legacy", A_LineNumber)

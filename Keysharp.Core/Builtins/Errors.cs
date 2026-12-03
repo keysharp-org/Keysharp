@@ -62,7 +62,8 @@ namespace Keysharp.Builtins
 
 				if (retval != 0L)
 					exitThread = retval > 0L || mode != ErrorMode.Return;
-				else if (script.ErrorStdOut)
+				// Without a desktop no dialog can show, so the error goes where #ErrorStdOut sends it rather than nowhere.
+				else if (script.ErrorStdOut || !Script.IsTestHost && Script.IsHeadless)
 				{
 					// AutoHotkey's standard error form, which editors can jump to the line from.
 					var text = err.File.Length != 0 ? $"{err.File} ({err.Line}) : ==> {err.Message}" : err.Message;
@@ -1451,6 +1452,9 @@ namespace Keysharp.Builtins
 	// expose the same ctor, ShowDialog() and Result, so Show/ShowFatal live here once instead of once per backend.
 	internal partial class ErrorDialog
 	{
+#if WINDOWS
+		static ErrorDialog() => Script.EnsureGdiPlus();
+#endif
 		internal enum ErrorDialogResult
 		{
 			Abort,

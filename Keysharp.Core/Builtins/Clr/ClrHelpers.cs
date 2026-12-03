@@ -73,7 +73,12 @@ namespace Keysharp.Builtins
 
 		static TypeResolver()
 		{
-			AppDomain.CurrentDomain.AssemblyLoad += (_, e) => PendingAssemblies.Enqueue(e.LoadedAssembly);
+			AppDomain.CurrentDomain.AssemblyLoad += (_, e) =>
+			{
+				// Temporary icon resource loads must remain collectible, outside the CLR type index.
+				if (AssemblyLoadContext.GetLoadContext(e.LoadedAssembly) is not UnloadableAssemblyLoadContext)
+					PendingAssemblies.Enqueue(e.LoadedAssembly);
+			};
 		}
 
 		internal static void RegisterDeferredAssembly(string path)
@@ -209,11 +214,13 @@ namespace Keysharp.Builtins
 			t = null;
 			ambiguous = false;
 
-			// 1) Preferred assemblies first.
+			var scriptScope = preferredAssemblies?.Any() != true;
+			var module = scriptScope ? CallingModule() : null;
+			preferredAssemblies = ResolutionAssemblies(preferredAssemblies, module);
 			if (preferredAssemblies != null)
 			{
 				var pref = GetBySimpleName(simpleName)
-					.Where(x => preferredAssemblies.Contains(x.Assembly))
+					.Where(x => preferredAssemblies.Contains(x.Assembly) && InScope(x, scriptScope, module))
 					.Take(2)                      // detect ambiguity cheaply
 					.ToArray();
 
@@ -227,78 +234,101 @@ namespace Keysharp.Builtins
 				return false;
 
 			_ = Materialize(simpleName);
-			var global = GetBySimpleName(simpleName);
-			if (global.Count == 1) { t = global[0]; return true; }
-			if (global.Count > 1) { ambiguous = true; return false; }
+			var global = GetBySimpleName(simpleName).Where(type => !IsUnitAssembly(type.Assembly)).ToArray();
+			if (global.Length == 1) { t = global[0]; return true; }
+			if (global.Length > 1) { ambiguous = true; return false; }
 
 			return false;
 		}
 
-		// Public entry
+		private static bool IsUnitAssembly(Assembly assembly) => UnitNames.IsUnitName(assembly.GetName().Name);
+
+		private static Type CallingModule()
+		{
+			if (Script.TheScript is not { } script) return null;
+			var stack = CallStack.Current;
+			// A reopened module shares its owner's variables, but its code keeps its own CLR types and dependencies.
+			return stack.ScriptFrame(stack.Depth - 1, inline: true)?.Function?.moduleType
+				?? script.CurrentModuleType ?? script.Units.EntryModuleType;
+		}
+
+		// A merged assembly holds the code of several instances. The script's scope finds a type of one of them only where the
+		// running instance is that instance or binds it, as when each is an assembly of its own.
+		private static bool InScope(Type type, bool scriptScope, Type module) => !scriptScope || Script.TheScript is not { Units: { } units }
+			|| units.InResolutionScope(module, type);
+
+		private static Assembly[] ResolutionAssemblies(IEnumerable<Assembly> preferred, Type module)
+		{
+			var explicitScope = preferred?.Distinct().ToArray();
+			if (explicitScope is { Length: > 0 }) return explicitScope;
+			return Script.TheScript?.Units?.ResolutionAssemblies(module) ?? [];
+		}
+
 		public static Type Resolve(string fullName, IEnumerable<Assembly> preferredAssemblies = null)
 		{
 			if (string.IsNullOrWhiteSpace(fullName)) return null;
-
-			EnsureIndex(); // one-time index of currently loaded assemblies
-
-			// 1) Exact full-name hit in cache
-			if (FullNameCache.TryGetValue(fullName, out var t))
-				return t;
-
-			// 2) Preferred assemblies first
-			if (preferredAssemblies != null)
+			EnsureIndex();
+			var explicitScope = preferredAssemblies?.ToArray();
+			var preferOwner = explicitScope is not { Length: > 0 };
+			var module = preferOwner ? CallingModule() : null;
+			var preferred = ResolutionAssemblies(explicitScope, module);
+			var ambiguous = false;
+			var complex = fullName.IndexOfAny([',', '[', '*', '&']) >= 0;
+			Type type = complex ? null : FindPreferred(fullName);
+			if (type != null || ambiguous) return type;
+			if (FullNameCache.TryGetValue(fullName, out type)) return type;
+			if (complex)
 			{
-				foreach (var a in preferredAssemblies)
-				{
-					t = a.GetType(fullName, throwOnError: false, ignoreCase: true);
-					if (t != null) return CacheAndReturn(t);
-				}
+				type = Type.GetType(fullName, ResolveAssembly, ResolveType, throwOnError: false, ignoreCase: true);
+				if (type != null || ambiguous) return type;
 			}
-
-			// 3) Type.GetType (assembly-qualified, or already loaded)
-			t = fullName.IndexOfAny([',', '[', '*', '&']) >= 0 ? Type.GetType(fullName, throwOnError: false, ignoreCase: true) : null;
-			if (t != null) return CacheAndReturn(t);
-
-			// 4) A deferred assembly known to declare this exact type. Checked before the prefix guessing below
-			// because this is recorded knowledge rather than a heuristic, and it is the only step here that can
-			// resolve a type in a package the script never named (a transitive #Package dependency). The cache is
-			// then consulted unconditionally: steps 2 and 3 can populate it as a side effect (a load they trigger
-			// fires AssemblyLoad -> IndexAssemblySafe), and for a dotless name step 5 never runs.
 			_ = Materialize(fullName);
-
-			if (FullNameCache.TryGetValue(fullName, out t))
-				return t;
-
-			// 6) OPTIONAL: attempt to Assembly.Load likely prefixes
+			if (FullNameCache.TryGetValue(fullName, out type)) return type;
 			var lastDot = fullName.LastIndexOf('.');
 			if (lastDot > 0 && !IsKnownNamespace(fullName))
 			{
-				var ns = fullName.Substring(0, lastDot);
-				foreach (var prefix in EnumeratePrefixes(ns))
+				foreach (var prefix in EnumeratePrefixes(fullName[..lastDot]))
 				{
 					if (!TriedAssemblyLoads.TryAdd(prefix, 1)) continue;
-					try { Assembly.Load(prefix); } catch { /* ignore */ }
+					try { Assembly.Load(prefix); } catch { }
 				}
 				EnsureIndex();
-
-				// After attempted loads, re-check
-				if (FullNameCache.TryGetValue(fullName, out t))
-					return t;
-
-				// And ask GetType again (new assemblies may expose it)
-				t = fullName.IndexOfAny([',', '[', '*', '&']) >= 0 ? Type.GetType(fullName, false, true) : null;
-				if (t != null) return CacheAndReturn(t);
+				if (FullNameCache.TryGetValue(fullName, out type)) return type;
 			}
-
 			return null;
 
-			static Type CacheAndReturn(Type x)
+			Type FindPreferred(string name)
 			{
-				if (x.FullName != null) FullNameCache.TryAdd(x.FullName, x);
-				return x;
+				Type found = null;
+				for (var index = 0; index < preferred.Length; index++)
+				{
+					var candidate = preferred[index].GetType(name, throwOnError: false, ignoreCase: true);
+					if (candidate == null || !InScope(candidate, preferOwner, module)) continue;
+					if (preferOwner && index == 0) return candidate;
+					if (found != null && found != candidate) { ambiguous = true; return null; }
+					found = candidate;
+				}
+				return found;
 			}
-		}
 
+			Assembly ResolveAssembly(AssemblyName name)
+			{
+				var matches = preferred.Where(assembly => string.Equals(assembly.FullName, name.FullName, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+				if (matches.Length == 1 || matches.Length > 1 && preferOwner && matches[0] == preferred[0]) return matches[0];
+				if (matches.Length > 1) { ambiguous = true; return null; }
+				if (UnitNames.IsUnitName(name.Name))
+				{
+					if (preferred.Length == 0) return null;
+					return AssemblyLoadContext.GetLoadContext(preferred[0]).LoadFromAssemblyName(name);
+				}
+				try { return Assembly.Load(name); }
+				catch (FileNotFoundException) { return null; }
+			}
+
+			Type ResolveType(Assembly assembly, string name, bool ignoreCase) => assembly != null
+				? assembly.GetType(name, throwOnError: false, ignoreCase: ignoreCase)
+				: FindPreferred(name) ?? (ambiguous ? null : FullNameCache.GetValueOrDefault(name));
+		}
 		// False when the script continued the error of a type name which does not convert to text.
 		internal static bool TryResolveTypeArg(object o, out Type type)
 		{
@@ -345,33 +375,13 @@ namespace Keysharp.Builtins
 			if (wantsNullable)
 				s = s.AsSpan(0, s.Length - 1).TrimEnd().ToString();
 
-			// ---- Non-nullable resolution (the original logic), refactored into a local ----
 			Type ResolveNonNullable(string id)
 			{
-				if (Alias.TryGetValue(id, out var alias))
-					return alias;
-
-				EnsureIndex();
-
-				// Full-name cache
-				if (FullNameCache.TryGetValue(id, out var t1))
-					return t1;
-
-				_ = Materialize(id);
-				if (FullNameCache.TryGetValue(id, out var materialized)) return materialized;
-				var matches = GetBySimpleName(id);
-				if (matches.Count == 1) return matches[0];
-
-				var t2 = id.IndexOfAny([',', '[', '*', '&']) >= 0 ? Type.GetType(id, throwOnError: false, ignoreCase: true) : null;
-				if (t2 != null)
-				{
-					if (t2.FullName != null) FullNameCache.TryAdd(t2.FullName, t2);
-					return t2;
-				}
-
-				return null;
+				if (Alias.TryGetValue(id, out var alias)) return alias;
+				var resolved = Resolve(id);
+				if (resolved != null) return resolved;
+				return TryResolveSimpleNameUnique(id, null, out var simple, out _) ? simple : null;
 			}
-
 			var inner = ResolveNonNullable(s);
 			if (inner == null)
 				throw new ArgumentException($"Generic argument type not found: {name}");
@@ -404,11 +414,20 @@ namespace Keysharp.Builtins
 				if (!_indexed)
 				{
 					foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-						PendingAssemblies.Enqueue(assembly);
+						if (AssemblyLoadContext.GetLoadContext(assembly) is not UnloadableAssemblyLoadContext)
+							PendingAssemblies.Enqueue(assembly);
 					_indexed = true;
 				}
+				// A compiled unit is read only once its program is loaded and registered: before that its references may not bind.
+				// One a failed load left is never read.
+				List<Assembly> waiting = null;
 				while (PendingAssemblies.TryDequeue(out var assembly))
-					if (IndexedAssemblies.Add(assembly)) IndexAssemblySafe(assembly);
+					if (IsUnitAssembly(assembly) && !CompiledUnitLoader.IsRegistered(assembly))
+					{
+						if (!CompiledUnitLoader.IsAbandoned(assembly)) (waiting ??= []).Add(assembly);
+					}
+					else if (IndexedAssemblies.Add(assembly)) IndexAssemblySafe(assembly);
+				foreach (var assembly in waiting ?? []) PendingAssemblies.Enqueue(assembly);
 			}
 		}
 
@@ -423,13 +442,14 @@ namespace Keysharp.Builtins
 		{
 			var namespaces = new HashSet<string>(StringComparer.Ordinal);
 			AssemblyNamespaces[a] = namespaces;
+			var cacheFullNames = !IsUnitAssembly(a);
 
 			foreach (var t in SafeGetTypes(a))
 			{
 				string fullName, name, ns;
 				try { fullName = t.FullName; name = t.Name; ns = t.Namespace; }
 				catch (Exception ex) when (ex is TypeLoadException or IOException or BadImageFormatException) { continue; }
-				if (!string.IsNullOrEmpty(fullName))
+				if (!string.IsNullOrEmpty(fullName) && cacheFullNames)
 					FullNameCache.TryAdd(fullName, t);
 
 				if (!name.Contains('<'))
@@ -447,11 +467,8 @@ namespace Keysharp.Builtins
 			}
 			try
 			{
-				if (a.IsDynamic || a.Location.IsNullOrEmpty()) return;
-				using var stream = File.OpenRead(a.Location);
-				using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
-				if (!pe.HasMetadata) return;
-				var metadata = pe.GetMetadataReader();
+				// The metadata as loaded, which an assembly loaded from memory or a single-file executable has without a file.
+				if (a.IsDynamic || DeclaredMembers.MetadataOf(a) is not { } metadata) return;
 				foreach (var handle in metadata.ExportedTypes)
 				{
 					var type = metadata.GetExportedType(handle);

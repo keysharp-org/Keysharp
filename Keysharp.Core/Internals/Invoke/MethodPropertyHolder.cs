@@ -177,7 +177,7 @@ namespace Keysharp.Internals.Invoke
 			var emittedName = mi.Name;
 			var declaringType = mi.DeclaringType;
 			var isCompiledProgramContainer = declaringType != null && (InScriptModule && declaringType == moduleType
-				|| declaringType.IsDefined(typeof(SourceFilesAttribute), false));
+				|| Script.TheScript.IsProgramType(declaringType));
 			if (isCompiledProgramContainer && declaredName == null
 					&& !mi.Name.StartsWith(Keywords.TopLevelFunctionPrefix, StringComparison.Ordinal)
 					&& !mi.IsDefined(typeof(InlineCSharpAttribute), false))
@@ -240,7 +240,7 @@ namespace Keysharp.Internals.Invoke
 
 			for (var cur = declaringType; cur != null && cur != moduleType; cur = cur.DeclaringType)
 			{
-				if (cur.IsDefined(typeof(SourceFilesAttribute), false)
+				if (Script.TheScript.IsProgramType(cur)
 						|| cur.IsDefined(typeof(CompilerGeneratedAttribute), false))
 					continue;
 

@@ -13,7 +13,10 @@ using Keysharp.Internals.Interop;
 namespace Keysharp.Compilation.Syntax
 {
 	/// <summary>
-	/// Lowering pass: AST -> Roslyn CompilationUnit, built directly with SyntaxFactory (no text
+	/// Code generation for one module, from its statements and its unit's surface and nothing else: it has no way to
+	/// another module's syntax, to the binder or to the request, and one instance lowers one module once.
+	///
+	/// It builds Roslyn syntax directly with SyntaxFactory (no text
 	/// round-trips), matching the conventions the Keysharp runtime expects (Script.Invoke /
 	/// Script.&lt;Operator&gt; / Script.IfTest, FN_ methods, Func-bound fields). Reuses shared
 	/// infrastructure (the builtin registry, runtime operator methods, CompilerHelper.Compile).
@@ -26,13 +29,8 @@ namespace Keysharp.Compilation.Syntax
 	/// by the resolved declaration's identifier. Locals (params + names assigned in a function) become hoisted
 	/// method locals; names go through <see cref="NameMangler"/>.
 	/// </summary>
-	internal sealed partial class Lowerer
+	internal sealed partial class ModuleLowerer : LoweringSyntax
 	{
-		public readonly List<string> Diagnostics = new();
-		// Non-fatal compiler messages (#Warning and #Warn Experimental). Entries in Diagnostics abort
-		// the build; these are surfaced alongside it and compilation continues. Named for the compile phase to keep it
-		// distinct from `_warnings` below, which is the unrelated #Warn analysis emitted into the generated program.
-		public readonly List<string> CompileWarnings = new();
 
 		// Global slot table: script name -> emitted C# field identifier (keyword-escaped).
 		private readonly Dictionary<string, string> _fields = new(StringComparer.OrdinalIgnoreCase);
@@ -43,13 +41,10 @@ namespace Keysharp.Compilation.Syntax
 		private readonly HashSet<Expr> _implicitRefs = new(ReferenceEqualityComparer.Instance);
 		// Function statics are emitted beside their callable: module fields by default, class fields inside LowerClass.
 		private List<MemberDeclarationSyntax> _staticFieldSink;
-		private readonly Dictionary<string, string> _userFuncByLower = new(StringComparer.OrdinalIgnoreCase);
-		// The same top-level functions, keeping their declarations so #Warn NamedArg can check a named argument
-		// against the callee's parameter list.
+		// Top-level script functions, including the declarations used to check named arguments.
 		private readonly Dictionary<string, FunctionDecl> _userFuncDeclByLower = new(StringComparer.OrdinalIgnoreCase);
 		// The same for classes, so a constructor call `MyClass(x: 1)` can be checked against __New's parameters.
-		private readonly Dictionary<string, ClassDecl> _userClassDeclByLower = new(StringComparer.OrdinalIgnoreCase);
-		private readonly Dictionary<string, string> _userClassByLower = new(StringComparer.OrdinalIgnoreCase);
+		private readonly Dictionary<string, NameTarget> _userClasses = new(StringComparer.OrdinalIgnoreCase);
 		private bool _inMethod;
 		private string _currentClassBase;   // base type name of the class being lowered (for `super`)
 		// Dotted C# path of the class currently being lowered (e.g. "Outer.Inner"), or null at module scope, which names
@@ -58,11 +53,9 @@ namespace Keysharp.Compilation.Syntax
 		private string _currentClassUserPath;
 		// The member names of the class being lowered, its enclosing classes and their bases that could hide a module
 		// field's simple name (see ModuleField); null keeps every module field qualified. _classChainNames holds each
-		// lowered class's own and inherited ones for the classes that extend it.
+		// lowered class's own and inherited ones for the classes of its module that extend it.
 		private HashSet<string> _classMemberNames;
 		private readonly Dictionary<ClassDecl, HashSet<string>> _classChainNames = new(ReferenceEqualityComparer.Instance);
-		private string _structTypeName;     // C# type name of the struct being lowered (for typed-field DefineProp)
-		private bool _currentMethodStatic;   // the method being lowered is static (super -> Statics vs Prototypes)
 		private string _currentThisFuncName;
 		private bool _loweringParamDefault;
 		private int _flowCounter;
@@ -102,7 +95,6 @@ namespace Keysharp.Compilation.Syntax
 		private bool? _derefScope;
 		private bool _derefReferences;
 		private int _lambdaCounter;
-		private readonly List<MemberDeclarationSyntax> _pendingLambdas = new();   // anonymous fat-arrow functions
 		// The local functions of the current callable's fat arrows and nested functions, emitted at the end of its body.
 		private List<StatementSyntax> _pendingScopeFuncs = new();
 		// Local KeysharpFunc/Closure var declarations for NAMED nested functions, prepended to the scope body so the name is
@@ -122,79 +114,22 @@ namespace Keysharp.Compilation.Syntax
 		// Module-scope import aliases -> what each binds, for #Warn NamedArg, `extends` and writes to an import.
 		private readonly Dictionary<string, ImportRef> _importMembers = new(StringComparer.OrdinalIgnoreCase);
 
-		// A member of a module, or the module object when Member is null. Constant is what a read-only error calls what it
-		// binds (Func, Class, Module or built-in variable), decided when it is bound, or null for a variable a write reaches.
-		// Name is the spelling the import gives the name, which that error names it by.
-		private readonly record struct ImportRef(ModuleSource Source, string Member, string Constant, string Name = null);
-		private readonly List<string> _classFieldIds = new();   // class slot fields — referenced at auto-exec start to force static init
-		// The application startup handoff: #App { … } data plus resolved standalone controls
-		// (#SingleInstance and #NoTrayIcon/#TrayIcon). Sharing transport does not make those controls
-		// #App keys. CompilerHelper applies the artifact fields and Script reads the startup state before chrome exists.
-		private readonly Keysharp.Internals.Scripting.AppManifest _manifest = new();
-		private bool _manifestTouched;
-		// #App blocks accepted by the prescan (main-module top level); one reaching LowerDirective unseen is misplaced.
-		private readonly HashSet<Stmt> _appSeen = new(ReferenceEqualityComparer.Instance);
-		// Applied once by a lexical-order prescan; ordinary lowering may visit nested branches and class-member buckets
-		// in a different order and must not mutate final manifest state again.
-		private readonly HashSet<DirectiveStmt> _manifestDirectivesSeen = new(ReferenceEqualityComparer.Instance);
-		/// <summary>The script's app manifest, or null when it sets nothing. Read by CompilerHelper after Build.</summary>
-		internal Keysharp.Internals.Scripting.AppManifest Manifest => _manifestTouched ? _manifest : null;
-		private bool _errorStdOutActive;
-		private bool? _errorStdOutAtDiagnostic;
-		internal bool ErrorStdOut => _errorStdOutAtDiagnostic ?? _errorStdOutActive;
-		// Package resolution is program-wide; identity tracking catches declarations below module scope.
-		private readonly List<Keysharp.Internals.Os.PackageResolver.PackageRef> _packages = [];
-		private readonly HashSet<Stmt> _packagesSeen = new(ReferenceEqualityComparer.Instance);
-		private readonly List<string> _capabilityRequirements = [];
-		private readonly HashSet<DirectiveStmt> _capabilityRequirementsSeen = new(ReferenceEqualityComparer.Instance);
-		private bool _capabilityErrorStdOut;
-		private readonly HashSet<string> _requiredProviders = new(System.StringComparer.OrdinalIgnoreCase);
-		private readonly HashSet<string> _requiredComponents = new(System.StringComparer.OrdinalIgnoreCase);
-		public IReadOnlyCollection<string> RequiredProviders => _requiredProviders;
-		public IReadOnlyCollection<string> RequiredComponents => _requiredComponents;
-
-		// Inline C# is emitted as one additional tree per script module; identity tracking catches unsupported nesting.
-		private List<(string Module, string ClassPath, CSharpDirective Dir)> _inlineBlocks;
-		private HashSet<Stmt> _csharpSeen;
-		public IReadOnlyList<InlineCSharpSource> InlineSources = [];
-		private Dictionary<string, HashSet<string>> _moduleGlobals;
-		private HashSet<string> _inlineFuncNames;
-
-		// Compatibility mode (`#Requires AutoHotkey v2.0`/`v2.1`): captured per module and callable. Controls
-		// the default/implicit return value (v2.0 → "", v2.1 → unset) and the per-method [CompatibilityMode] attribute.
-		private static readonly Semver.SemVersion[] CompatCandidates = { new(2, 0, 0), new(2, 1, 0) };
-		private Semver.SemVersion _moduleCompat = Keysharp.Runtime.Script.DefaultCompatibilityVersion;   // current module's mode
-		private Semver.SemVersion _currentCompat = Keysharp.Runtime.Script.DefaultCompatibilityVersion;  // current scope's mode
-		private string _currentModuleClass = "__Main";   // the module class being lowered — used to qualify module-level
+		private Semver.SemVersion _moduleCompat = DefaultCompatibilityVersion;   // current module's mode
+		private Semver.SemVersion _currentCompat = DefaultCompatibilityVersion;  // current scope's mode
+		private readonly string _currentModuleClass;   // the path of the module class being lowered, as the surface names it, to qualify module-level
 														 // field references from inside a (nested) class method (`Program.<Mod>.field`)
 		// Hotkey/hotstring/remap support: callbacks in their declaring module and the DHHR list
 		// (Directives/Hotkeys/Hotstrings/Remaps registration calls) emitted into that module's RegisterDeclarations.
 		private readonly List<MemberDeclarationSyntax> _hotMembers = new();
-		// The current module's registrations, returned in source order by LowerProgramBody.
+		// The registrations of the module LowerProgramBody is lowering, which it returns in source order, as AutoHotkey's
+		// directives and definitions take effect.
 		private readonly List<(long SourceOrder, StatementSyntax Statement)> _dhhr = new();
-		private string[] _declarationModules = [];
-		private readonly HashSet<string> _startupModules = new(System.StringComparer.Ordinal);
 		private void AddDhhr(Stmt source, StatementSyntax statement)
 		{
 			if (statement != null)
-				_dhhr.Add((source.SourceOrder, statement));
+				_dhhr.Add((Order(source), statement));
 		}
-		private readonly List<ExpressionSyntax> _operatorDeclarations = new();
-		private bool _hasOperatorDeclarations;
-		private bool _persistent;            // a hotkey/hotstring makes the script persistent
-		// #Warn config: per-type output mode ("MsgBox"/"StdOut"/"OutputDebug") or null when that warning is off.
-		// Matching AHK, VarUnset and Unreachable are ENABLED by default (MsgBox mode); LocalSameAsGlobal is off until a
-		// `#Warn` directive turns it on. A `#Warn` directive overrides these. `_warnDefaultMode` is the program-wide
-		// default mode applied by `#Warn On` / a bare `#Warn <Mode>` (default MsgBox, like AHK).
-		private string _warnVarUnset = "MsgBox", _warnUnreachable = "MsgBox", _warnLocalSameAsGlobal = null;
-		// NamedArg checks `f(Name: v)` against the callee's signature when the callee is a bare name. On by default
-		// (like VarUnset/Unreachable): the check is high-signal and its only false-positive shape is a script that
-		// reassigns a function name and calls the replacement by name.
-		private string _warnNamedArg = "MsgBox";
-		// Experimental reports resolved class imports during compilation. Off by default.
-		private string _warnExperimental = null;
 		private readonly HashSet<Type> _experimentalTypes = new();
-		private readonly HashSet<Type> _experimentalWarned = new();
 
 		// Names provided at the module top-level. Keysharp resolves any bare name that isn't a local to a module-level
 		// global field (see LowerName's EnsureGlobalField fallback), so a top-level-assigned name is readable from EVERY
@@ -208,17 +143,12 @@ namespace Keysharp.Compilation.Syntax
 		private List<(NameExpr Read, bool Unheld, bool Global)> _warnUnsetReads = new();
 		// The function scope enclosing the one analyzed, for its assume-global mode and declared globals.
 		private FunctionScope _warnScope;
-		// `line` is relative to `file` — the #included file the warned-about node came from, or null for the main
-		// script. The two MUST travel together: an included file has its own line numbering, so rendering its line
-		// number against the main script's text quotes an unrelated line (and blames the wrong file).
-		private readonly List<(string mode, int line, string desc, string file)> _warnings = new();
 		private int _hotCount;
 		// The variables of the callable being lowered; null at module scope and in a class body.
 		private FunctionScope _scope;
 		// Lexical import frames, innermost last. A nested callable lowers while its enclosing frames remain on the
 		// stack, so it sees their imports without capturing them. Module names use EnsureGlobalField instead.
 		private readonly List<ImportScope> _importScopes = new();
-		// All discovered modules, shared by module binding and lexical import scopes.
 		// Whether a fat arrow or nested function is a closure is known only once the outermost callable is lowered, as a
 		// function it refers to may be lowered later. Refs are the references to functions of enclosing callables, and Sites
 		// the nodes emitted for the closures known at the time, by their annotations, rewritten then if those changed.
@@ -232,21 +162,15 @@ namespace Keysharp.Compilation.Syntax
 		// Changed tells whether the closures a node was emitted for differ once settled: Settle then rewrites it, and
 		// otherwise Stands declares what the node as emitted relies on.
 		private readonly record struct SettleSite(Func<bool> Changed, Func<SyntaxNode, SyntaxNode> Settle, Action Stands = null);
-		private const string SettleAnnotation = "KsSettle";
 		private Settlement _settlement;
 		private int _tempCounter;
 		private List<string> _scopeTemps = new();   // object temps the current scope needs (declared at its top)
 		private List<string> _scopeKeptTemps = new();   // those of them its keep-alive epilogue reads (see KeptStrPtrArgument)
 		private List<(string Temp, bool Free)> _receiverTemps;   // the temporary receivers the full expression being lowered ends (see FullExpression)
-
-		//Scratch lists are declared here and reused to avoid allocating a new list for every call that uses them.
-		private readonly List<DirectiveStmt> _scratchManifestDirectives = new();
-		private readonly List<ParameterSyntax> _scratchPropertyAll = new ();
 		private readonly List<ParameterSyntax> _scratchParameterList = new();
 		private readonly ObjectStackPool<List<MemberDeclarationSyntax>> _scratchListMembers = new(() => [], item => item.Clear());
 		private readonly ObjectStackPool<List<MemberDeclarationSyntax>> _scratchListMembersDangerous = new(() => []);
 		private readonly HashSet<SyntaxAnnotation> _scratchSettleStale = new();
-		private readonly ObjectStackPool<HashSet<string>> _scratchCaseSensitiveHashStrings = new(() => new(StringComparer.OrdinalIgnoreCase), item => item.Clear());
 		private readonly ObjectStackPool<HashSet<string>> _scratchCaseInsensitiveHashStrings = new(() => new(StringComparer.OrdinalIgnoreCase), item => item.Clear());
 		private readonly ObjectStackPool<List<string>> _scratchListStrings = new(() => [], item => item.Clear());
 		private readonly ObjectStackPool<List<(string Temp, bool Free)>> _scratchReceiverTemps = new(() => [], item => item.Clear());
@@ -264,8 +188,6 @@ namespace Keysharp.Compilation.Syntax
 		private readonly ObjectStackPool<List<ImportDirective>> _scratchListImports = new(() => [], item => item.Clear());
 		private readonly ObjectStackPool<List<ExpressionSyntax>> _scratchListExpressions = new(() => [], item => item.Clear());
 		private readonly ObjectStackPool<List<CatchClauseSyntax>> _scratchListCatchClauses = new(() => [], item => item.Clear());
-		private readonly ObjectStackPool<List<Stmt>> _scratchListStmts = new(() => [], item => item.Clear());
-		private static readonly List<Stmt> emptyStmts = [];
 
 		private string NewTemp(bool hoist = true) { var n = "KS_temp" + (++_tempCounter); if (hoist) _scopeTemps.Add(n); return n; }
 
@@ -300,52 +222,6 @@ namespace Keysharp.Compilation.Syntax
 			return Op("MultiStatement", Assign(Id(t), LowerExpr(member.Target)), WithName(Id(t)));
 		}
 
-		private static bool IsUnsetKeyword(Expr expr) =>
-			expr is NameExpr name && StringComparer.OrdinalIgnoreCase.Equals(name.Name, "unset");
-
-		// The variable of an unset test written as a comparison against the `unset` keyword — `x = unset`, `x == unset`,
-		// `x is unset`, their negations, and the same with the operands reversed. This is a Keysharp extension (AutoHotkey
-		// rejects it) which means exactly what IsSet(x) means, so it gets IsSet's treatment in the VarUnset analysis:
-		// testing a variable for unset is not a read of it, and counts as accounting for it. Null when expr is not one.
-		private static NameExpr UnsetTestOperand(BinaryExpr binary)
-		{
-			// `is` is a verbal operator, so it carries whatever casing the source used.
-			var isTypeTest = StringComparer.OrdinalIgnoreCase.Equals(binary.Op, "is");
-
-			if (!isTypeTest && binary.Op is not ("=" or "==" or "!=" or "!=="))
-				return null;
-
-			if (IsUnsetKeyword(binary.Right) && binary.Left is NameExpr left)
-				return left;
-
-			// `unset is x` asks about x's type, not whether it is set, so only the equality forms reverse.
-			return !isTypeTest && IsUnsetKeyword(binary.Left) && binary.Right is NameExpr right ? right : null;
-		}
-
-		// Whether the maybe operator (or an optional chain) makes this expression able to yield unset, in which case
-		// the operators applied to it short-circuit instead of raising. [v2.1-alpha.29+]
-		// Short-circuiting is a property of `?` alone. A bare `unset` keyword operand is deliberately excluded:
-		// Keysharp accepts `x = unset` as a way to test for unset (which AutoHotkey rejects), so the keyword has to
-		// stay a comparable operand there rather than propagating unset out of the comparison.
-		private static bool MayYieldUnset(Expr expr) => expr switch
-		{
-			null => false,
-			UnaryExpr { Op: "?" } => true,
-			UnaryExpr unary => MayYieldUnset(unary.Operand),
-			BinaryExpr binary when binary.Op == "??" => MayYieldUnset(binary.Right),
-			BinaryExpr binary => MayYieldUnset(binary.Left) || MayYieldUnset(binary.Right),
-			AssignExpr assign => MayYieldUnset(assign.Value),
-			TernaryExpr ternary => MayYieldUnset(ternary.Cond) || MayYieldUnset(ternary.Then) || MayYieldUnset(ternary.Else),
-			MemberExpr member => member.NullConditional || MayYieldUnset(member.Target),
-			DynMemberExpr member => member.NullConditional || MayYieldUnset(member.Target) || MayYieldUnset(member.NameExpr),
-			IndexExpr index => index.NullConditional || MayYieldUnset(index.Target),
-			CallExpr call => call.NullConditional || MayYieldUnset(call.Callee),
-			DerefExpr deref => MayYieldUnset(deref.Name),
-			GroupExpr group => MayYieldUnset(group.Inner),
-			SequenceExpr sequence => sequence.Items.Count > 0 && MayYieldUnset(sequence.Items[^1]),
-			_ => false
-		};
-
 		private ExpressionSyntax PropagateBinary(BinaryExpr binary, string method)
 		{
 			var left = NewTemp();
@@ -366,311 +242,11 @@ namespace Keysharp.Compilation.Syntax
 		private ExpressionSyntax PropagateUnary(Expr operand, System.Func<ExpressionSyntax, ExpressionSyntax> operation) =>
 			NullCondWrap(operand, operation);
 
-		// Case-insensitive so verbal operators carry any source casing (Is, AND, Or).
-		private static readonly Dictionary<string, string> BinOps = new(
-			Keysharp.Runtime.OperatorCatalog.All.Where(op => op.Arity == 2)
-				.ToDictionary(op => op.Symbol, op => op.Kind.ToString()), StringComparer.OrdinalIgnoreCase)
-		{
-			["&&"] = "BooleanAnd", ["||"] = "BooleanOr", ["and"] = "BooleanAnd", ["or"] = "BooleanOr",
-			["is"] = "Is",   // `??` / `??=` are lowered to C#'s short-circuiting null-coalescing operator, not a helper call.
-		};
-
-		// The compiled script's full path ("*" for a from-string compile) and the caller-supplied startup name; used to
-		// emit `MainScript.SetName(...)` so A_ScriptName/A_ScriptFullPath are correct.
-		private string _scriptPath = "*";
-		private string MainScriptPath => _scriptPath == "*" ? null : _scriptPath;
-		private readonly Dictionary<string, string[]> _sourceLines = new(SourcePathComparer);   // cached by SourceLines
-		private string _startupName;
-		private string _includeDir;   // directory for resolving file-based `#import "name"` module imports
-		// This compilation's caller-supplied preprocessor symbols (null when there are none), forwarded to the separate
-		// parse that each imported module file gets so its #if branches resolve as they do in the main script.
-		private IEnumerable<string> _defines;
-		private ScriptCompilationOutput _output;
-		private string _outputDirectory;
-
-		public CompilationUnitSyntax Build(ProgramNode prog, string name, string scriptPath = "*", string startupName = null, string includeDir = null, string source = null, ScriptCompilationOutput output = ScriptCompilationOutput.InMemory, IEnumerable<string> defines = null, string outputDirectory = null)
-		{
-			_scriptPath = scriptPath ?? "*";
-			_sourceFiles.Add(_scriptPath, source);
-			AddSourceTexts(_scriptPath, source, prog);
-			_output = output;
-			_outputDirectory = outputDirectory;
-			_defines = defines;
-			// Include predefined, command-line and script symbols.
-			_inlineDefines = prog.Defines is { Count: > 0 } ? prog.Defines : [.. defines ?? []];
-			_staticFieldSink = _fieldDecls;
-			_startupName = startupName;
-			_includeDir = includeDir;
-			// Requirements in imported files are gathered after module discovery.
-			PrescanPackageDirectives(prog.Body);
-			PrescanCapabilityRequirements(prog.Body);
-			PrescanManifestDirectives(prog.Body);
-			// Assembly metadata and BuildMain need the final merged #App values.
-			PrescanAppDirectives(prog.Body);
-			var unit = BuildMultiModule(prog, name);
-			return Import == null || unit == null ? unit : (CompilationUnitSyntax)new ImportNamespaceRewriter(ProgramNamespace).Visit(unit);
-		}
-
-		// ---- multi-module (`#Module` / cross-module `#import`) ----
-
-		private enum ExportK { Function, Variable, Type, Module }
-		private sealed class ModInfo
-		{
-			public string Name;   // the qualified name of a nested module, Other:Nested
-			// The module whose class declares this one's: its parent, or an imported file's initial module for the file's others.
-			public ModInfo Enclosing;
-			public string ClassName;
-			public Type Extension;
-			public string CodeName => Enclosing == null ? ClassName : Enclosing.CodeName + "." + ClassName;   // the class's path from Program
-			public string DeclaredName => Enclosing == null ? Name : Name[(Name.LastIndexOf(':') + 1)..];
-			public ModuleGroup Group;
-			public Dictionary<string, ModInfo> Nested = new(StringComparer.OrdinalIgnoreCase);   // keyed by leaf name
-			public bool IsAhk;
-			public string Dir;   // directory of the source file this module came from (for "importing file dir first")
-			public int MainInclusion = -1;   // the #Include splice holding the module's first own #Module directive, or a root's file
-			public Semver.SemVersion Compat;   // the mode of its startup code, null until its first own #Module directive
-			public bool CompatSet;   // a #Requires set Compat, so a later one does not
-			public readonly HashSet<string> GlobalDeclarations = new(StringComparer.OrdinalIgnoreCase);   // named by a global declaration at any depth
-			public List<Stmt> Body = new();
-			public readonly Dictionary<ModuleGroup, DirectiveStmt> OtherFiles = new();
-			public WarnSettings? Warn;
-			public readonly List<DirectiveStmt> BodyDirectives = new();
-			public readonly List<DeclStmt> GlobalDeclarationStatements = new();
-			// Top-level and control-flow imports bind in the module; callable/class imports retain their lexical scope.
-			public List<ImportDirective> ModuleBindings = new();
-			// EVERY import in the module regardless of nesting (top-level, control-flow, function/class/switch/hotkey
-			// bodies) — drives file loading and execution order, which stay eager and scope-blind. Superset of the above.
-			public List<ImportDirective> AllImports = new();
-			public long FirstErrorStdOutSourceOrder = long.MaxValue;
-			public Dictionary<string, ExportK> Exports = new(StringComparer.OrdinalIgnoreCase);
-			public HashSet<string> DirectVariables = new(StringComparer.OrdinalIgnoreCase);
-			public HashSet<string> InlineMembers;
-			public Dictionary<string, MemberBinding> OwnBindings = new(StringComparer.OrdinalIgnoreCase);
-			public Dictionary<string, ModuleImport> NamedBindings = new(StringComparer.OrdinalIgnoreCase);
-			public Dictionary<string, MemberBinding> Bindings = new(StringComparer.OrdinalIgnoreCase);
-			public HashSet<string> ExportNames = new(StringComparer.OrdinalIgnoreCase);
-		}
-
-		// File names tried for a module reference, Keysharp-native first then AHK-compatible.
-
-		private static IEnumerable<(string Name, string Alias)> NamedImports(string names)
-		{
-			foreach (var raw in names?.Split(',') ?? [])
-			{
-				var part = raw.Trim();
-				if (part.Length == 0) continue;
-				var at = part.IndexOf(" as ", System.StringComparison.Ordinal);
-				yield return at < 0 ? (part, part) : (part.Substring(0, at).Trim(), part.Substring(at + 4).Trim());
-			}
-		}
-
-		// Resolves an `#import <name>` to a module file, mirroring AutoHotkey's FindModuleFileIndex: the importing file's
-		// own directory is searched first, then each directory of the module search path in order. Within a directory the
-		// candidates are tried as: <name>, then <name>\__Init.ks/.ahk, then <name>.ks/.ahk. A loaded module can still
-		// supply its file after its source directory is gone. Returns the full path of the first match, or null.
-		private string ResolveModuleFile(string modName, string localDir, ModuleGroup group)
-		{
-			if (string.IsNullOrEmpty(modName)) return null;
-
-			// A module name may carry a subdirectory (`#import "Sub\Mod"`); both separators work on every platform.
-			modName = Parser.NormalizeDirectiveSeparators(modName);
-			if (modName.IsNamedPipe())
-				return System.IO.Path.GetFullPath(modName);
-
-			// The directory walk itself lives in SearchModulePath, shared with the `#CSharp "file.cs"` form; only
-			// these candidates are specific to a module NAME.
-			return SearchModulePath(localDir, group, dir => Keysharp.Internals.Scripting.ModulePaths.FileCandidates(dir, modName));
-		}
-
-		// AHK processes `#import` directives at load time regardless of nesting, so an import inside a block / if / loop
-		// (e.g. `if true { #import "M" { X as Y } }`) still binds at module scope. Recursively lift those out. This
-		// covers only CONTROL FLOW — an import inside a function/class body is lexically scoped (see CollectModuleStatements).
-		private static void CollectNestedImports(Stmt s, List<ImportDirective> into) =>
-			VisitScope(s, statement =>
-			{
-				if (statement is ImportDirective d)
-					into.Add(d);
-			});
-
-		// Calls `visit` for a statement and each one in its control flow, but none in a function or class it declares, whose
-		// body is a scope of its own.
-		private static void VisitScope(Stmt s, Action<Stmt> visit)
-		{
-			if (s == null) return;
-			visit(s);
-			if (s is FunctionDecl or ClassDecl or HotkeyDef or HotstringDef) return;
-			foreach (var child in AstChildren.Of(s))
-				if (child is Stmt statement) VisitScope(statement, visit);
-		}
-
-		// Script declarations are implicitly exportable. Inline C# retains its explicit [Export] wildcard boundary.
-		private void ScanExports(ModInfo m)
-		{
-			var assigned = new List<string>();
-			var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-			// A declaration of a built-in variable names the built-in rather than declaring a variable of the module.
-			void Declare(string name)
-			{
-				if (!IsBuiltinVariable(name))
-				{
-					m.Exports.TryAdd(name, ExportK.Variable);
-					m.DirectVariables.Add(name);
-				}
-			}
-			foreach (var s in m.Body)
-			{
-				switch (s)
-				{
-					case FunctionDecl f: m.Exports[f.Name] = ExportK.Function; break;
-					case ClassDecl c: m.Exports[c.Name] = ExportK.Type; break;
-					case DeclStmt d:
-						foreach (var item in d.Items)
-							if (DeclItemName(item) is { } declared) Declare(declared);
-						CollectAssigned(d, assigned, seen);
-						break;
-					default: CollectAssigned(s, assigned, seen); break;
-				}
-			}
-			foreach (var function in NamedArrows(m.Body, null)) m.Exports[function.Name] = ExportK.Function;
-			// A variable keeps the spelling it first has at the top level, which errors and ListVars name it by.
-			var spellings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-			CollectSpellings(m.Body, null, spellings);
-			foreach (var name in assigned) Declare(spellings.TryGetValue(name, out var spelling) ? spelling : name);
-			// A global declaration in a function declares the module's variable as one at the top level does.
-			foreach (var declaration in m.GlobalDeclarationStatements)
-				foreach (var item in declaration.Items)
-					if (DeclItemName(item) is { } name)
-					{
-						Declare(name);
-						// As AutoHotkey's FindOrAddVar does while the script loads, before any import resolves.
-						if (!IsBuiltinVariable(name)) m.GlobalDeclarations.Add(name);
-					}
-		}
-
-		private static bool IsBuiltinVariable(string name) => Script.TheScript.ReflectionsData.flatPublicStaticProperties.ContainsKey(name);
-
-		// The first spelling of each name the statements and arrow body read or write, outside the functions
-		// nested in them, a loop or catch variable included.
-		private static void CollectSpellings(List<Stmt> body, Expr arrow, HashSet<string> into)
-		{
-			void Add(string name)
-			{
-				if (name != null)
-					into.Add(name);
-			}
-
-			bool AddName(Expr e)
-			{
-				if (e is NameExpr n)
-					Add(n.Name);
-
-				return false;   // visit every node
-			}
-
-			foreach (var s in body ?? [])
-			{
-				VisitScope(s, statement =>
-				{
-					if (statement is ForStmt fr)
-						fr.Vars.ForEach(Add);
-					else if (statement is TryStmt tr)
-						tr.Catches.ForEach(cb => Add(cb.Var));
-				});
-				_ = AnyNode(s, AddName);
-			}
-
-			_ = AnyNode(arrow, AddName);
-		}
-
-		private IEnumerable<string> AhkMemberNames() => LoadedAhk is { } ahk
-			? RuntimeMembers(ahk).Keys.Concat(Script.TheScript.ReflectionsData.GlobalNames) : Script.TheScript.ReflectionsData.GlobalNames;
-
-		private void ClearPerModuleState()
-		{
-			_experimentalTypes.Clear();
-			_fields.Clear(); _fieldDecls.Clear(); _functionFields.Clear(); _literalDefaults.Clear(); _userFuncByLower.Clear(); _userFuncDeclByLower.Clear(); _userClassByLower.Clear(); _userClassDeclByLower.Clear();
-			_staticFieldSink = _fieldDecls;   // module scope until a class redirects it
-
-			_inlineAliases.Clear(); _importMembers.Clear(); _classFieldIds.Clear(); _emittedFuncImpls.Clear();
-			_pendingLambdas.Clear(); _hotMembers.Clear(); _inlineFuncNames?.Clear(); _scopeTemps.Clear(); _scopeKeptTemps.Clear(); _tempCounter = 0;
-			_importScopes.Clear();   // class/function import frames never straddle a module boundary
-			_moduleWildcards.Clear(); _moduleExplicitImports.Clear();
-		}
-
-		private CompilationUnitSyntax BuildMultiModule(ProgramNode prog, string name)
-		{
-			AppendSourceOrder(prog);
-			_mainGroup = new ModuleGroup { Path = MainScriptPath };
-			_mainGroup.Root = new ModInfo { Name = Import == null ? "__Main" : System.IO.Path.GetFileNameWithoutExtension(MainScriptPath),
-				ClassName = Import == null ? "__Main" : FileModuleClass(MainScriptPath), Group = _mainGroup, Dir = _includeDir, MainInclusion = AppendInclusions(prog) };
-			if (MainScriptPath != null) _moduleFiles[System.IO.Path.GetFullPath(MainScriptPath)] = _mainGroup;
-			var mods = PartitionModules(prog.Body, _mainGroup);
-			LoadFileModules(mods);
-			ValidateModuleImports(mods);
-			if (Diagnostics.Count > 0) return null;   // an imported module file failed to parse — surface that, not a later "module not found"
-			// An enclosing module precedes the modules its class declares, so its exports and class name are known when one of
-			// them is named. Modules one class declares differ in name, so their classes do.
-			static bool DeclaresClass(ModInfo module, string type) =>
-				module.Exports.Any(export => export.Value == ExportK.Type && NameMangler.ClassType(export.Key) == type);
-			foreach (var module in mods)
-			{
-				ScanExports(module);
-				module.ClassName ??= NameMangler.ModuleClass(module.DeclaredName, type => DeclaresClass(module, type)
-					|| module.Enclosing is { } enclosing && (type == enclosing.ClassName || DeclaresClass(enclosing, type)));
-			}
-
-			// An imported module file's statements never reach prog.Body, so its top-level `#Package` directives are
-			// only visible now. Without this a library declaring its own package is rejected as if it were nested.
-			// __Main's body is rescanned here; the prescan is idempotent per directive node, so that is a no-op.
-			foreach (var m in mods)
-			{
-				PrescanPackageDirectives(m.Body);
-				PrescanCapabilityRequirements(m.Body);
-				// Attribute blocks to their declaring module.
-				PrescanCSharpDirectives(m);
-			}
-			if (!PrepareInlineDeclarations(mods)) return null;
-			foreach (var module in mods) RegisterInlineModuleMembers(module);
-			BindModules(mods);
-			if (Diagnostics.Count > 0) return null;
-
-			var execOrder = ComputeExecOrder(mods);
-			_declarationModules = [.. mods.Select(module => module.CodeName)];
-
-			var moduleClasses = new Dictionary<ModInfo, ClassDeclarationSyntax>();
-			foreach (var m in mods)
-			{
-				ClearPerModuleState();
-				_currentModuleClass = m.CodeName;
-				// A parent created only for a child has no directive of its own.
-				_moduleCompat = m.Compat ?? m.Group.Root.Compat;
-				_currentCompat = _moduleCompat;
-				RegisterInlineFunctionsFor(m.CodeName);
-				_moduleOwnVars = m.DirectVariables;
-				var importMembers = EmitBoundImports(m);
-				foreach (var export in m.Exports)
-					if (export.Value == ExportK.Variable) EnsureGlobalField(export.Key);
-				var (members, auto, declarations) = LowerProgramBody(m);
-				if (Diagnostics.Count > 0) return null;
-				// The module's own labels, as LowerProgramBody leaves them.
-				moduleClasses[m] = BuildModuleClass(m, _fieldDecls, members, _pendingLambdas,
-					_hotMembers, auto, declarations, importMembers, _moduleCompat, LabelsAttribute());
-			}
-			var enclosed = mods.ToLookup(module => module.Enclosing);
-			ClassDeclarationSyntax WithNested(ModInfo module) => enclosed[module].Any()
-				? moduleClasses[module].AddMembers([.. enclosed[module].Select(WithNested)]) : moduleClasses[module];
-			return AssembleProgram(name, [.. enclosed[null].Select(WithNested)], execOrder);
-		}
-
 		// The value of a whole-module import, which is the module's one object: the built-in AHK module's is the Ahk
 		// meta-object. All derive from Module and implement IMetaObject, so member access and method calls dispatch through
 		// Get/Call, which a Statics class singleton would not.
-		private ExpressionSyntax ModuleObjectExpr(ModuleSource source) => BuiltinModuleType(source) is { } type ? BindMember(type)
-			: Inv(Access("Keysharp.Builtins.Misc.ModuleObject"), SyntaxFactory.TypeOfExpression(Ty(ModuleOwner(source.Script))));
-
-		// The run-time type answering for a built-in module, or null for a script's. A script's own #Module AHK adds to the
-		// built-in one, whose object stays the Ahk meta-object.
-		private static Type BuiltinModuleType(ModuleSource source) => source.IsAhk ? typeof(Keysharp.Runtime.Ahk) : source.BuiltinType;
+		private ExpressionSyntax ModuleObjectExpr(SurfaceSource source) => BuiltinModuleType(source) is { } type ? BindMember(type)
+			: Inv(Access("Keysharp.Builtins.Misc.ModuleObject"), SyntaxFactory.TypeOfExpression(Ty(ModuleOwner(source.Module))));
 
 		// A built-in member as an expression: a method as a Func, a class as its singleton, a nested module as the module
 		// object, a property as an access. A function or module object read from a function body goes through BuiltinFieldRef.
@@ -682,6 +258,9 @@ namespace Keysharp.Compilation.Syntax
 					TrackRuntimeComponent(method);
 					return FuncBind(method.DeclaringType.FullName.Replace('+', '.') + "." + method.Name);
 				case Type type:
+					// A closed artifact can capture the built-in AHK even when its importing application has a custom one.
+					if (type == typeof(Keysharp.Runtime.Ahk))
+						return Inv(Access("Keysharp.Builtins.Misc.AhkModuleObject"), SyntaxFactory.TypeOfExpression(Ty(ModuleOwner(_number))));
 					if (Script.IsModule(type))
 						return Inv(Access("Keysharp.Builtins.Misc.ModuleObject"), SyntaxFactory.TypeOfExpression(Ty(type.FullName.Replace('+', '.'))));
 					if (type.IsDefined(typeof(ExperimentalAttribute), false))
@@ -689,107 +268,15 @@ namespace Keysharp.Compilation.Syntax
 					return TypeSingleton(type.FullName.Replace('+', '.'));
 				case System.Reflection.PropertyInfo prop:
 					return Access(prop.DeclaringType.FullName.Replace('+', '.') + "." + prop.Name);
-				case System.Reflection.FieldInfo field:
-					return Access(field.DeclaringType.FullName.Replace('+', '.') + "." + field.Name);
 				default:
 					return null;
 			}
 		}
 
-		// Names declared locally in a module (functions/classes/hotkey-or-hotstring funcs). A local declaration takes
-		// precedence over any imported name (even a later import), so these are excluded from import binding.
-		private static HashSet<string> CollectLocalDeclNames(List<Stmt> body)
-		{
-			var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-			foreach (var s in body)
-			{
-				switch (s)
-				{
-					case FunctionDecl fd: set.Add(fd.Name); break;
-					case ClassDecl cd: set.Add(cd.Name); break;
-					case HotkeyDef { Func: { } hkf }: set.Add(hkf.Name); break;
-					case HotstringDef { Func: { } hsf }: set.Add(hsf.Name); break;
-				}
-			}
-			return set;
-		}
-
-		// What a read-only error calls an export of this kind, or null for a variable.
-		private static string ConstantOf(ExportK kind) => kind switch
-		{
-			ExportK.Function => "Func",
-			ExportK.Type => "Class",
-			ExportK.Module => "Module",
-			_ => null
-		};
-
-		// What a read-only error calls a built-in member, or null for a property a script assigns through a binding: one with
-		// a public setter of type object.
-		private static string ConstantOf(System.Reflection.MemberInfo member) => member switch
-		{
-			System.Reflection.FieldInfo field => field.IsInitOnly || field.IsLiteral ? "built-in variable" : null,
-			System.Reflection.PropertyInfo prop => MethodPropertyHolder.HasScriptSetter(prop) && prop.PropertyType == typeof(object) ? null : "built-in variable",
-			Type type => Script.IsModule(type) ? "Module" : "Class",
-			_ => "Func"
-		};
-
-		// The member a built-in module binds `member` to.
-		private System.Reflection.MemberInfo BuiltinMember(Type module, string member) =>
-			module == typeof(Keysharp.Runtime.Ahk) ? AhkMember(member) : FindModuleMember(module, member);
-
-		// The member the catch-all AHK module binds `member` to: a built-in variable, function or class.
-		private System.Reflection.MemberInfo AhkMember(string member)
-		{
-			if (LoadedAhk is { } ahk && RuntimeMembers(ahk).TryGetValue(member, out var loaded)) return loaded;
-			var rd = Script.TheScript.ReflectionsData;
-
-			if (rd.flatPublicStaticProperties.TryGetValue(member, out var prop))
-				return prop;
-
-			if (rd.flatPublicStaticMethods.TryGetValue(member, out var method))
-				return method;
-
-			return rd.TryGetGlobalClass(member, out var type) ? type : null;
-		}
-
-		// Gathered once per type. Inherited statics (object's Equals, Any's HasProp, ...) are not the module's, and a method
-		// comes before a nested type and a property of the same name.
-		private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Dictionary<string, System.Reflection.MemberInfo>> ModuleMembers = new();
-
-		private Dictionary<string, System.Reflection.MemberInfo> MembersOf(Type modType) => Import != null && modType.Assembly != typeof(Ahk).Assembly
-			? RuntimeMembers(modType) : ModuleMembers.GetOrAdd(modType, static type =>
-		{
-			const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
-			var table = new Dictionary<string, System.Reflection.MemberInfo>(StringComparer.OrdinalIgnoreCase);
-
-			foreach (var member in type.GetMethods(flags).Where(mi => !mi.IsSpecialName)
-				.Concat<System.Reflection.MemberInfo>(type.GetNestedTypes(System.Reflection.BindingFlags.Public)).Concat(type.GetProperties(flags)))
-			{
-				var name = Script.GetUserDeclaredName(member) ?? member.Name;
-				_ = table.TryAdd(name, member);
-			}
-
-			return table;
-		});
-
-		// The member a built-in module type declares under `name`: a method, else a nested type, else a property.
-		private System.Reflection.MemberInfo FindModuleMember(Type modType, string name) => MembersOf(modType).GetValueOrDefault(name);
-
-		// A built-in member is named by its [UserDeclaredName], else its CLR name, as every run-time table names it.
-		private static bool NamedAs(System.Reflection.MemberInfo member, string name) =>
-			StringComparer.OrdinalIgnoreCase.Equals(Script.GetUserDeclaredName(member) ?? member.Name, name);
-
-		// What a name resolves to across modules, as far as the compiler can see: a script module (Decl null) or one of its
-		// declarations, or a built-in member (a Type for a class or a built-in module, typeof(Ahk) for the AHK module).
-		// Type is the C# type of a class.
-		private sealed record NameTarget(ModInfo Module = null, Stmt Decl = null, System.Reflection.MemberInfo Builtin = null, string Type = null,
-			MemberDeclarationSyntax InlineDeclaration = null);
-
 		private static NameTarget BuiltinTarget(System.Reflection.MemberInfo member) => member == null ? null
 			: new(Builtin: member, Type: member is Type type && !Script.IsModule(type) ? type.FullName.Replace('+', '.') : null);
 
-		private NameTarget OwnClass(string lower) =>
-			_userClassDeclByLower.TryGetValue(lower, out var cd) ? new(Decl: cd, Type: _userClassByLower[lower]) : null;
+		private NameTarget OwnClass(string lower) => _userClasses.GetValueOrDefault(lower);
 
 		// The declaration or built-in a bare name binds to where it is referenced, as Bind and ResolveModuleName resolve it.
 		private NameTarget ResolveTarget(string lower)
@@ -804,7 +291,7 @@ namespace Keysharp.Compilation.Syntax
 
 			if (binding.Kind != NameKind.ModuleField)
 				return null;
-			if (ImportedTarget(lower) is { Inline: true } inline) return BindingTarget(inline);
+			if (ImportedTarget(lower) is { IsInline: true } inline) return BindingTarget(inline);
 
 			var name = ResolveModuleName(lower);
 			return name.Function != null ? _userFuncDeclByLower.TryGetValue(lower, out var fd) ? new(Decl: fd) : null
@@ -815,26 +302,31 @@ namespace Keysharp.Compilation.Syntax
 
 		// What `member` of a module names, or the module object when member is null. A custom `#Module AHK` export,
 		// a variable included, wins over the built-in of the same name, as it does when imported.
-		private NameTarget ModuleTarget(ModuleSource source, string member) => member != null ? BindingTarget(ResolveMemberBinding(source, member))
-			: BuiltinModuleType(source) is { } type ? BuiltinTarget(type) : new(source.Script);
+		private NameTarget ModuleTarget(SurfaceSource source, string member) => source.IsNone ? null : member != null ? BindingTarget(ResolveMemberBinding(source, member))
+			: BuiltinModuleType(source) is { } type ? BuiltinTarget(type) : new(source.Module);
 
-		private NameTarget BindingTarget(MemberBinding target) => target == null ? null
+		private NameTarget BindingTarget(SurfaceTarget target) => target == null ? null
 			: target.Builtin != null ? BuiltinTarget(target.Builtin)
-			: target.Kind == ExportK.Module ? ModuleTarget(target.ImportedModule, null)
-			: target.InlineDeclaration != null ? new(target.Module, Type: target.Storage == ModuleBindingKind.Class ? target.Owner : null,
-				InlineDeclaration: target.InlineDeclaration)
-			: target.Declaration is ClassDecl cd ? new(target.Module, cd, Type: target.Owner + "." + NameMangler.ClassType(cd.Name))
-			: target.Declaration is FunctionDecl fd ? new(target.Module, fd) : null;
+			: target.Kind == ExportKind.Module ? ModuleTarget(target.ImportedModule, null)
+			: target.Class is { } shape ? new(target.Module, OwnClassDeclaration(target), Type: shape.Type, Class: shape)
+			: target.Function is { } function ? new(target.Module, Function: function, Name: target.Name) : null;
+		// The declaration a target of this module's own is, as through an import of itself.
+		private ClassDecl OwnClassDeclaration(SurfaceTarget target) => target.Module == _number && !target.IsInline
+			? OwnClass(target.Name)?.Decl as ClassDecl : null;
+
 		// A member of what a name resolves to: a nested class of a class, or a member of a module object.
 		private NameTarget MemberTarget(NameTarget target, string name) => target switch
 		{
 			{ Decl: ClassDecl cd } => cd.Nested.FirstOrDefault(n => StringComparer.OrdinalIgnoreCase.Equals(n.Name, name)) is { } nested
-				? target with { Decl = nested, Type = target.Type + "." + NameMangler.ClassType(nested.Name) } : null,
-			{ InlineDeclaration: TypeDeclarationSyntax inline } => inline.Members.OfType<TypeDeclarationSyntax>().FirstOrDefault(n =>
-				IsScriptVisible(n) && InlineFacts(n) is { ScriptClass: true, Hidden: false }
-				&& StringComparer.OrdinalIgnoreCase.Equals(InlineDeclaredName(n, n.Identifier.ValueText), name)) is { } nested
+				? target with { Decl = nested, Type = target.Type + "." + NameMangler.ClassType(nested.Name) }
+				// A class its inline C# adds, as a compiled import finds it in the image.
+				: InlineNestedClass((cd.CSharpBlocks ?? []).SelectMany(block => Parsed(block).Members), name) is { } inline
+				? target with { Decl = null, InlineDeclaration = inline, Type = target.Type + "." + inline.Identifier.Text } : null,
+			{ InlineDeclaration: TypeDeclarationSyntax inline } => InlineNestedClass(inline.Members, name) is { } nested
 				? target with { InlineDeclaration = nested, Type = target.Type + "." + nested.Identifier.Text } : null,
-			{ Module: { } m, Decl: null, InlineDeclaration: null } => BindingTarget(ResolveMemberBinding(new(m), name)),
+			{ Class: { } shape } => NestedShape(shape, name) is { } nested
+				? new NameTarget(target.Module, Type: nested.Type, Class: nested) : null,
+			{ Module: >= 0 and var m, Decl: null, InlineDeclaration: null, Function: null } => BindingTarget(ResolveMemberBinding(new(m, null), name)),
 			{ Builtin: Type type } when type == typeof(Keysharp.Runtime.Ahk) => BindingTarget(ResolveMemberBinding(AhkSource, name)),
 			{ Builtin: Type type } when Script.IsModule(type) => BuiltinTarget(FindModuleMember(type, name)),
 			{ Builtin: Type type } => BuiltinTarget(type.GetNestedTypes(System.Reflection.BindingFlags.Public).FirstOrDefault(n =>
@@ -842,50 +334,38 @@ namespace Keysharp.Compilation.Syntax
 			_ => null
 		};
 
-		// Registers declarations and lowers a module's members and auto-execute statements after imports are bound.
-		private (List<MemberDeclarationSyntax> members, List<StatementSyntax> auto, List<StatementSyntax> declarations) LowerProgramBody(ModInfo module)
+		private SurfaceClass NestedShape(SurfaceClass shape, string name)
 		{
+			foreach (var nested in shape.Nested)
+				if (StringComparer.OrdinalIgnoreCase.Equals(nested.Name, name)) return nested;
+			_surface.RequireMentioned(name);
+			return null;
+		}
+
+		private TypeDeclarationSyntax InlineNestedClass(IEnumerable<MemberDeclarationSyntax> members, string name) =>
+			members.OfType<TypeDeclarationSyntax>().FirstOrDefault(n => IsScriptVisible(n) && InlineFacts(n) is { ScriptClass: true, Hidden: false }
+				&& StringComparer.OrdinalIgnoreCase.Equals(InlineDeclaredName(n, n.Identifier.ValueText), name));
+
+		// Registers declarations and lowers a module's members, auto-execute statements and declarations (its directives
+		// and definitions in source order) after imports are bound.
+		private (List<MemberDeclarationSyntax> members, List<StatementSyntax> auto, List<StatementSyntax> declarations) LowerProgramBody()
+		{
+			// A definition anywhere in the body, nested in a block too, adds its registration through AddDhhr.
 			_dhhr.Clear();
-			// Each imported file starts its reopened module's declarations from #Startup's defaults.
-			foreach (var opening in module.OtherFiles.Values)
+			// Declaration settings are a file's own. Only the main script's modules can be opened from another file and it is
+			// parsed first, so the owning file's declarations precede these calls and each other file's follow its call.
+			foreach (var opening in _fileOpenings)
 				AddDhhr(opening, CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.BeginFileDeclarations"));
-			var body = module.Body;
-			foreach (var s in body)
-			{
-				// Named hotkey and hotstring callbacks are module functions too.
-				var fd = s as FunctionDecl ?? (s as HotkeyDef)?.Func ?? (s as HotstringDef)?.Func;
-				if (fd != null)
-				{
-					// Inline exports were registered first, so report this collision from the script side.
-					if (_inlineFuncNames?.Contains(fd.Name) == true)
-						Diag($"'{fd.Name}' is declared both as a script function and as a public method in a #CSharp block; rename one of them");
-
-					var lower = fd.Name;
-					if (!_userFuncByLower.TryAdd(lower, fd.Name) || _userClassDeclByLower.ContainsKey(lower))
-						Diag($"{NodeAnchor(fd)}This function declaration conflicts with an existing declaration: {fd.Name}");
-					else _userFuncDeclByLower[lower] = fd;
-				}
-				else if (s is ClassDecl cd) { RegisterClass(cd); }
-			}
-			var moduleArrows = NamedArrows(body, null);
-			foreach (var fd in moduleArrows)
-			{
-				var lower = fd.Name;
-
-				if (_userFuncByLower.ContainsKey(lower) || _userClassDeclByLower.ContainsKey(lower))
-					Diag($"{NodeAnchor(fd)}This function declaration conflicts with an existing {(_userFuncByLower.ContainsKey(lower) ? "Func" : "Class")}: {fd.Name}");
-				else
-					(_userFuncByLower[lower], _userFuncDeclByLower[lower]) = (fd.Name, fd);
-			}
-			foreach (var lower in _userFuncByLower.Keys)
+			var body = _body;
+			var moduleArrows = RegisterDeclarations(body);
+			foreach (var lower in _userFuncDeclByLower.Keys)
 				EnsureGlobalField(lower);
 			// A variable the module declares is its own even where nothing assigns it, so a dynamic reference finds it.
 			foreach (var name in _moduleOwnVars)
 				EnsureGlobalField(name);
 
-			// #Warn: apply directive config (location-independent) then run the warning analysis over the whole module,
-			// now that user funcs/classes are registered. Collected warnings are emitted at load time (see BuildOuterAuto).
-			SetWarningModes(module);
+			// #Warn: run the analysis over the whole module, every category, as the program's policy selects from what it finds
+			// and never changes the code. The user funcs/classes are registered by now.
 			AnalyzeWarnings(body);
 
 			var members = new List<MemberDeclarationSyntax>();
@@ -896,36 +376,42 @@ namespace Keysharp.Compilation.Syntax
 			(_blockBase, _finallyBlock) = (_openBlocks.Count, -1);
 			_openBlocks.Add(body);
 			(_callableStmts, _callableLabels) = (body, null);
+			// Lowered before the body reaches the module's directives, each of these is routed by an #ErrorStdOut above it.
+			var activeErrorStdOut = _errorStdOutActive;
 			foreach (var fd in moduleArrows)
 				if (_userFuncDeclByLower.GetValueOrDefault(fd.Name) == fd && _emittedFuncImpls.Add(NameMangler.FunctionMethod(fd.Name)))
+				{
+					_errorStdOutActive = activeErrorStdOut || ErrorStdOutBefore(fd);
 					members.Add(LowerFunction(fd));
+				}
 			var startup = new List<StatementSyntax>();
 			foreach (var directive in body.OfType<StartupDirective>())
-				AddStmt(startup, new ExpressionStmt(directive.Value) { Line = directive.Line, Column = directive.Column, File = directive.File });
+			{
+				_errorStdOutActive = activeErrorStdOut || ErrorStdOutBefore(directive);
+				AddStmt(startup, At(new ExpressionStmt(directive.Value), directive));
+			}
+			_errorStdOutActive = activeErrorStdOut;
 			if (startup.Count > 0)
 			{
 				CompleteModuleBody(startup);
 				members.Add(ObjMethod(NameMangler.StartupMethod, EmptyParams(), ModuleBody(startup)));
-				_startupModules.Add(_currentModuleClass);
+				_result.HasStartup = true;
 				_scopeTemps.Clear();
 				_scopeKeptTemps.Clear();
 				_pendingScopeFuncs.Clear();
 			}
-			var registrationDirectives = module.BodyDirectives;
-			var activeErrorStdOut = _errorStdOutActive;
-			var errorStdOutBeforeDirective = activeErrorStdOut;
-			foreach (var directive in registrationDirectives.OrderBy(directive => directive.SourceOrder))
+			var registrationDirectives = _bodyDirectives;
+			foreach (var directive in registrationDirectives.OrderBy(Order))
 			{
 				var directiveName = System.Text.Ascii.IsValid(directive.Name) ? directive.Name.ToLowerInvariant() : directive.Name;
 				if (directiveName == "errorstdout")
 				{
-					errorStdOutBeforeDirective = true;
 					AddDhhr(directive, ExprStmt(Assign(Access("MainScript.ErrorStdOut"), BoolLit(true))));
 					continue;
 				}
 				if (!IsLoadTimeDirective(directiveName))
 					continue;
-				_errorStdOutActive = errorStdOutBeforeDirective;
+				_errorStdOutActive = activeErrorStdOut || ErrorStdOutBefore(directive);
 				switch (directiveName)
 				{
 					case "hotstring": LowerHotstringDirective(directive); break;
@@ -937,7 +423,6 @@ namespace Keysharp.Compilation.Syntax
 			for (int i = 0; i < body.Count; i++)
 			{
 				var s = body[i];
-				_currentCompat = _moduleCompat;
 				if (s is FunctionDecl fd) { _emittedFuncImpls.Add(NameMangler.FunctionMethod(fd.Name)); members.Add(LowerFunction(fd)); }
 				else if (s is ClassDecl cd)
 				{
@@ -963,37 +448,49 @@ namespace Keysharp.Compilation.Syntax
 			_currentCompat = _moduleCompat;
 			_openBlocks.RemoveAt(_openBlocks.Count - 1);
 			CompleteModuleBody(auto);
-			if (_warnExperimental != null)
-				foreach (var type in _experimentalTypes)
-					if (_experimentalWarned.Add(type))
-						CompileWarnings.Add($"0:0: {Script.GetUserDeclaredName(type) ?? type.Name} is experimental and may change or be removed without deprecation.");
+			// A directive retains its position before a definition sharing its source position.
 			var declarations = _dhhr.OrderBy(item => item.SourceOrder).Select(item => item.Statement).ToList();
 			_dhhr.Clear();
 			return (members, auto, declarations);
 		}
 
+		// Gives each function and class of the module its name, and returns the named arrows at its top level.
+		private List<FunctionDecl> RegisterDeclarations(List<Stmt> body)
+		{
+			foreach (var s in body)
+			{
+				// Named hotkey and hotstring callbacks are module functions too.
+				var fd = s as FunctionDecl ?? (s as HotkeyDef)?.Func ?? (s as HotstringDef)?.Func;
+				if (fd != null)
+				{
+					if (InlineFunction(fd.Name) != null)
+						Diag(s, $"'{fd.Name}' is declared both as a script function and as a public method in a #CSharp block; rename one of them");
+
+					var lower = fd.Name;
+					if (!_userFuncDeclByLower.TryAdd(lower, fd) || InlineFunction(lower) != null || _userClasses.ContainsKey(lower))
+						Diag(s, $"{NodeAnchor(fd)}This function declaration conflicts with an existing declaration: {fd.Name}");
+				}
+				else if (s is ClassDecl cd) { RegisterClass(cd); }
+			}
+			var moduleArrows = NamedArrows(body, null);
+			foreach (var fd in moduleArrows)
+			{
+				var lower = fd.Name;
+
+				if (ModuleFunctionName(lower) != null || _userClasses.ContainsKey(lower))
+					Diag(fd, $"{NodeAnchor(fd)}This function declaration conflicts with an existing {(ModuleFunctionName(lower) != null ? "Func" : "Class")}: {fd.Name}");
+				else
+					_userFuncDeclByLower[lower] = fd;
+			}
+			return moduleArrows;
+		}
+
 		private void CompleteModuleBody(List<StatementSyntax> body)
 		{
 			WrapBodyWithKeepAlive(body, [], _scopeKeptTemps, 0, body.Count);
-			for (int i = _scopeTemps.Count - 1; i >= 0; i--) body.Insert(0, DeclLocal(ObjType, _scopeTemps[i], Null));
+			for (int i = _scopeTemps.Count - 1; i >= 0; i--) body.Insert(0, LocalDecl(ObjType, _scopeTemps[i], Null));
 			body.AddRange(_pendingScopeFuncs);
 		}
-
-		private static BlockSyntax ModuleBody(List<StatementSyntax> body) => SyntaxFactory.Block(
-			(StatementSyntax[])(EndPointUnreachable(body) ? [LocationDecl, .. body] : [LocationDecl, .. body, SyntaxFactory.ReturnStatement(Str(""))]));
-
-		// ---- symbol resolution ----
-
-		// Maps a `#Requires` argument (e.g. "AutoHotkey v2.1-alpha") to its compatibility line (2.0.0 or 2.1.0), or null
-		// if it names no AutoHotkey or Keysharp version. As in AutoHotkey, v2.0 mode is kept only if 2.0.x would meet the
-		// requirement. A Keysharp requirement selects the newest line, since Keysharp's version numbers say nothing about
-		// AutoHotkey's.
-		private static Semver.SemVersion MapRequires(string args) => Parser.RequiresBackCompat(args) switch
-		{
-			true => CompatCandidates[0],
-			false => CompatCandidates[^1],
-			_ => null
-		};
 
 		// AutoHotkey refuses to load a script whose version requirement the running version does not meet.
 		private void ReportUnmetRequirement(string requirement, Node at)
@@ -1010,11 +507,6 @@ namespace Keysharp.Compilation.Syntax
 					+ $"(AutoHotkey v{Keysharp.Builtins.Accessors.A_AhkVersion}) {Keysharp.Runtime.CompatibilityVersions.ProcessBitness}.");
 		}
 
-		private Semver.SemVersion ModeVersion(bool? backCompat) => backCompat switch
-		{
-			true => CompatCandidates[0], false => CompatCandidates[^1], _ => _currentCompat
-		};
-
 		// The default/implicit return value for the current scope: unset (null) under v2.1+, "" under v2.0.
 		private ExpressionSyntax DefaultReturnExpr() =>
 			Keysharp.Runtime.Script.ReturnsUnsetByDefault(_currentCompat) ? Null : Str("");
@@ -1025,11 +517,6 @@ namespace Keysharp.Compilation.Syntax
 				? new[] { Attr("Keysharp.Runtime.CompatibilityMode", Str(_currentCompat.ToString())) }
 				: System.Array.Empty<AttributeListSyntax>();
 
-		// Whether a `{ * }` import of a built-in module supplies `name`: the AHK module supplies the global built-ins, and
-		// another a name it declares where no global built-in of that name takes precedence (see Bind and EnsureGlobalField).
-		private bool BuiltinWildcardSupplies(Type module, string name) => module == typeof(Keysharp.Runtime.Ahk)
-			? AhkMember(name) != null : !name.StartsWith('_') && (module.Assembly != typeof(Ahk).Assembly || AhkMember(name) == null) && FindModuleMember(module, name) != null;
-
 		// ---- scoped (function/class) import frames ----
 
 		// One resolved import name: a lazily materialised inline expression, so a name referenced N times reuses the same
@@ -1039,7 +526,7 @@ namespace Keysharp.Compilation.Syntax
 		{
 			public System.Func<ExpressionSyntax> Read;
 			public System.Func<ExpressionSyntax, ExpressionSyntax> Write;
-			public MemberBinding Target;
+			public SurfaceTarget Target;
 			public ImportRef Bound;   // what the name binds, for #Warn NamedArg, `extends` and writes
 			public ImportDirective Directive;
 			public bool Writable => Bound.Constant == null;
@@ -1049,7 +536,7 @@ namespace Keysharp.Compilation.Syntax
 		private sealed class ImportWildcard
 		{
 			public long SourceOrder;
-			public ModuleSource Source;
+			public SurfaceSource Source;
 			public Dictionary<string, ImportBinding> Hits = new(StringComparer.OrdinalIgnoreCase);
 		}
 
@@ -1062,7 +549,7 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private ImportWildcard MakeWildcard(ImportDirective directive) =>
-			new() { SourceOrder = directive.SourceOrder, Source = ImportSource(directive) };
+			new() { SourceOrder = Order(directive), Source = ImportSource(directive) };
 
 		private void RecordModuleImport(ImportDirective directive)
 		{
@@ -1223,7 +710,7 @@ namespace Keysharp.Compilation.Syntax
 			{
 				if (im.IsNameless) continue;
 				var (modName, source) = (im.Module, ImportSource(im));
-				if (source == null)
+				if (source.IsNone)
 				{
 					Diag($"{NodeAnchor(im)}#Import: module not found: {modName}");
 					continue;
@@ -1252,7 +739,7 @@ namespace Keysharp.Compilation.Syntax
 			return scope;
 		}
 
-		private static ImportBinding ModuleObjectBinding(ModuleSource module, string alias, System.Func<ExpressionSyntax> read) =>
+		private static ImportBinding ModuleObjectBinding(SurfaceSource module, string alias, System.Func<ExpressionSyntax> read) =>
 			new() { Read = read, Bound = new(module, null, "Module", alias) };
 
 		// The binding for one explicit member of a module in a scope, or null (with a diagnostic) when the module has no
@@ -1262,7 +749,7 @@ namespace Keysharp.Compilation.Syntax
 		private ImportBinding ScopedMemberBinding(string modName, string member, ImportDirective im)
 		{
 			var binding = ResolvedImportBinding(ImportSource(im), member, member, im);
-			if (binding == null && !StringComparer.OrdinalIgnoreCase.Equals(modName, "AHK"))
+			if (binding == null && !ModuleNames.IsAhk(modName))
 				Diag($"{NodeAnchor(im)}#Import: module '{modName}' has no exported member named '{member}'");
 			return binding;
 		}
@@ -1287,8 +774,8 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private bool CanWildcardImport(string lower) => !lower.StartsWith('_') && !_moduleOwnVars.Contains(lower)
-			&& !_moduleExplicitImports.Contains(lower) && !_userFuncByLower.ContainsKey(lower) && !_userClassByLower.ContainsKey(lower)
-			&& _boundModule?.OwnBindings.ContainsKey(lower) != true;
+			&& !_moduleExplicitImports.Contains(lower) && ModuleFunctionName(lower) == null && !_userClasses.ContainsKey(lower)
+			&& !OwnsBinding(lower);
 
 		private bool TryScopedWildcard(string lower, out ImportBinding binding)
 		{
@@ -1317,27 +804,14 @@ namespace Keysharp.Compilation.Syntax
 				foreach (var (name, importAlias) in NamedImports(im.Named))
 				{
 					if (name != "*") into.Add(importAlias);
-					else if (source?.Script != null) { foreach (var k in ExportNames(source)) if (!k.StartsWith('_')) into.Add(k); }
+					else if (source.Module >= 0) into.UnionWith(MentionedExports(source));
 					// An AHK `{ * }` provides every global, which never warn already.
-					else if (source?.IsAhk == false && source.BuiltinType != null) foreach (var nm in BuiltinMemberNames(source.BuiltinType)) into.Add(nm);
+					else if (source.Builtin != null && !IsAhk(source)) foreach (var nm in BuiltinMemberNames(source.Builtin)) into.Add(nm);
 				}
 			}
 		}
 
-		// The AHK-visible names of a built-in module type's public static methods, nested types and
-		// properties — the members a `#import "Mod" { * }` can bind.
-		private IEnumerable<string> BuiltinMemberNames(System.Type modType) => MembersOf(modType).Keys;
-
 		private bool IsScopeVariable(string lower) => _scope != null && _scope.Find(lower).Storage != VarStorage.None;
-
-
-		// A global built-in function or class.
-		private static System.Reflection.MemberInfo GlobalBuiltin(string lower)
-		{
-			var rd = Script.TheScript.ReflectionsData;
-			return rd.flatPublicStaticMethods.TryGetValue(lower, out var method) ? method
-				: rd.TryGetGlobalClass(lower, out var type) ? type : null;
-		}
 
 		// What a module name resolves to: the first of a function, class or import the module binds, a variable it
 		// declares, a global built-in function or class, and a member a `{ * }` import of a built-in module supplies.
@@ -1347,19 +821,25 @@ namespace Keysharp.Compilation.Syntax
 			public System.Reflection.MemberInfo Builtin => Global;
 		}
 
+		private string InlineFunction(string name) => _own.Bindings.GetValueOrDefault(name)?.Target is { IsInline: true, Kind: ExportKind.Function } inline
+			&& OwnsBinding(name) ? inline.Name : null;
+
+		private string ModuleFunctionName(string name) => _userFuncDeclByLower.GetValueOrDefault(name)?.Name ?? InlineFunction(name);
+
 		private ModuleName ResolveModuleName(string lower) =>
-			_userFuncByLower.TryGetValue(lower, out var func) ? new(Function: func)
-			: _userClassDeclByLower.TryGetValue(lower, out var cls) ? new(Class: cls)
+			ModuleFunctionName(lower) is { } func ? new(Function: func)
+			: OwnClass(lower)?.Decl is ClassDecl cls ? new(Class: cls)
 			: _importMembers.TryGetValue(lower, out var import) ? new(Import: import)
 			: _moduleOwnVars.TryGetValue(lower, out var declared) ? new(Variable: declared)
-			: ImportedTarget(lower) is { } target ? new(Import: new(target.Module == null ? AhkSource : new(target.Module), target.Name, target.Constant, target.Name))
+			: ImportedTarget(lower) is { } target ? new(Import: new(target.Module < 0 ? AhkSource : new(target.Module, null), target.Name, target.Constant,
+				target.Name, target.Builtin == null && target.Module >= _surface.Own.Length ? target.Module : -1))
 			: GlobalBuiltin(lower) is { } global ? new(Global: global)
 			: new();
 
 		private string EnsureGlobalField(string lower)
 		{
 			if (_fields.TryGetValue(lower, out var existing)) return existing;
-			if (ImportedTarget(lower) is { Inline: true } inline) return _fields[lower] = inline.Member ?? NameMangler.Global(lower);
+			if (ImportedTarget(lower) is { IsInline: true } inline) return _fields[lower] = inline.Member ?? NameMangler.Global(lower);
 
 			var id = ImportedTarget(lower)?.Member ?? NameMangler.Global(lower);
 			var resolved = ResolveModuleName(lower);
@@ -1379,14 +859,6 @@ namespace Keysharp.Compilation.Syntax
 			return id;
 		}
 
-		// A module member carries the name scripts know it by, for errors and ListVars, where its C# name is not that name.
-		private static MemberDeclarationSyntax Declared(MemberDeclarationSyntax member, string name) => DeclaredNames(member) is [var own] && own == name
-			? member : member.AddAttributeLists(Attr("Keysharp.Runtime.UserDeclaredName", Str(name)));
-
-		// Where the field caching a built-in function or module object is registered in _fields, a key no script name has.
-		private static string BuiltinFieldKey(System.Reflection.MemberInfo member) =>
-			"#" + (member is Type type ? type.FullName : member.DeclaringType.FullName + "." + member.Name).Replace('+', '.');
-
 		// One field per built-in function or module object, declared on first reference so an import nothing names costs nothing
 		// and no function body builds one. A module-level import or global name names it (see EmitBoundImports); anything else goes
 		// by its target, under a name no module variable has, since those are lowercase.
@@ -1402,15 +874,6 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		private ExpressionSyntax BuiltinFieldRef(System.Reflection.MemberInfo member) => ModuleField(BuiltinField(member));
-
-		// A function or import the module binds is readonly, which is what makes the runtime reject writing it; a class binds
-		// as a property without a setter.
-		private static MemberDeclarationSyntax ConstantField(string id, ExpressionSyntax init) =>
-			ObjField(id, init).AddModifiers(SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword));
-
-		// A field caching an ambient built-in is private, so reflection cannot mistake it for a module variable.
-		private static MemberDeclarationSyntax AmbientField(string id, ExpressionSyntax init) =>
-			ObjField(id, init).WithModifiers(SyntaxFactory.TokenList(PrivateTok, StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword)));
 
 		// What a write to a bare name reaches: Read reads the name and Write stores a value in it.
 		private readonly record struct WriteTarget(ExpressionSyntax Read, Func<ExpressionSyntax, ExpressionSyntax> Write);
@@ -1445,7 +908,7 @@ namespace Keysharp.Compilation.Syntax
 					if (import.Writable)
 						return new(import.Read(), value => import.Write != null ? import.Write(value) : Assign(import.Read(), value));
 
-					(constant, declared) = (import.Bound.Constant, import.Bound.Name ?? name);
+					(constant, declared) = (import.Bound.Constant, import.Bound.Name != null ? Declared(import.Bound) : name);
 					break;
 				// AutoHotkey names a built-in variable as written and a function or class by its declaration.
 				case NameKind.BuiltinProperty:
@@ -1463,7 +926,7 @@ namespace Keysharp.Compilation.Syntax
 					{
 						{ Function: { } func } => ("Func", func),
 						{ Class: { } cls } => ("Class", cls.Name),
-						{ Import: { } bound } => (bound.Constant, bound.Name),
+						{ Import: { } bound } => (bound.Constant, Declared(bound)),
 						{ Builtin: { } builtin } => (ConstantOf(builtin), Script.GetUserDeclaredName(builtin) ?? builtin.Name),
 						_ => (null, name)
 					};
@@ -1502,7 +965,7 @@ namespace Keysharp.Compilation.Syntax
 			var canonical = variable.Storage is VarStorage.Local or VarStorage.Static || StringComparer.OrdinalIgnoreCase.Equals(name, "this") ? null : ResolvedReferenceTarget(name, binding);
 			if (canonical != null)
 			{
-				var reference = MemberReference(canonical, naked);
+				var reference = MemberReference(canonical);
 				return naked ? canonical.Storage == ModuleBindingKind.Field ? Inv(refIfSet, reference) : target.Read : reference;
 			}
 			var field = variable.Storage == VarStorage.Local || StringComparer.OrdinalIgnoreCase.Equals(name, "this") ? null : StaticField(name, variable, writing: !naked);
@@ -1635,9 +1098,6 @@ namespace Keysharp.Compilation.Syntax
 			return Unsettled(FunctionObject(scope, declare: false), Changed, _ => FunctionObject(scope), () => DeclareFunctionField(scope));
 		}
 
-		private static LocalFunctionStatementSyntax WithoutStatic(LocalFunctionStatementSyntax fn) =>
-			fn.WithModifiers(SyntaxFactory.TokenList(fn.Modifiers.Where(m => !m.IsKind(SyntaxKind.StaticKeyword))));
-
 		// Each evaluation creates a closure anew. A function which captures nothing is one object for the life of the
 		// script, kept in a static variable so that reaching it neither allocates nor looks it up; a site emitted before
 		// that is settled declares the variable only once it stands.
@@ -1686,7 +1146,7 @@ namespace Keysharp.Compilation.Syntax
 			if (_inlineAliases.ContainsKey(lower))
 				return new(NameKind.InlineAlias);
 			// A default callable's write lookup omits AHK's fallback to imported module globals.
-			if (_boundModule?.NamedBindings.ContainsKey(lower) == true && (!writing || _scope == null || _scope.AssumeGlobal))
+			if (_own.NamedImports.ContainsKey(lower) && (!writing || _scope == null || _scope.AssumeGlobal))
 				return new(NameKind.ModuleField);
 			if (rd.flatPublicStaticProperties.TryGetValue(lower, out var prop))
 				return new(NameKind.BuiltinProperty, Builtin: prop);
@@ -1716,7 +1176,7 @@ namespace Keysharp.Compilation.Syntax
 						VarStorage.Global => ModuleFieldRef(lower),
 						VarStorage.Closure => NestedFunctionRef(v),
 						VarStorage.Local => LocalValue(v),
-						_ => Id(NameMangler.Escape(lower)),
+						_ => Id(NameMangler.Local(lower)),
 					};
 				case NameKind.ScopedImport:
 					return binding.Import.Read();
@@ -1727,7 +1187,7 @@ namespace Keysharp.Compilation.Syntax
 				case NameKind.RenamedClass:
 					return TypeSingleton(((Type)binding.Builtin).FullName.Replace('+', '.'));
 				default:
-					if (!_userFuncByLower.ContainsKey(lower)
+					if (ModuleFunctionName(lower) == null
 							&& Script.TheScript.ReflectionsData.flatPublicStaticMethods.TryGetValue(lower, out var builtinMethod))
 						TrackRuntimeComponent(builtinMethod);
 					return ModuleFieldRef(lower);
@@ -1742,7 +1202,7 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		// Whether a name is reached through what it binds rather than as the module's own field.
-		private bool ReadsThroughMember(MemberBinding target, string lower) => target.Inline || _boundModule?.OwnBindings.ContainsKey(lower) != true;
+		private bool ReadsThroughMember(SurfaceTarget target, string lower) => target.IsInline || !OwnsBinding(lower);
 
 		// A module field's simple name binds through the module class every class is nested in, unless a local of this or an
 		// enclosing function or a member of an enclosing class or its bases has the same C# name: then it is qualified as
@@ -1828,11 +1288,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 		}
 
-		// Apply these directives with registrations so they also take effect beyond the auto-execute section.
-		private static bool IsLoadTimeDirective(string lowerName) => lowerName is "suspendexempt" or "hotstring" or "hotif" or "inputlevel"
-			or "clipboardtimeout" or "hotiftimeout" or "maxthreadsbuffer" or "maxthreadsperhotkey" or "usehook" or "nomainwindow"
-			or "winactivateforce" or "maxthreads" or "menumaskkey" or "dllload";
-
 		private StatementSyntax LowerDirective(DirectiveStmt d)
 		{
 			var args = (d.Args ?? "").Trim();
@@ -1858,27 +1313,28 @@ namespace Keysharp.Compilation.Syntax
 				case "hotiftimeout": return Set("Keysharp.Builtins.Ks.A_HotIfTimeout",
 						NumArg(Keysharp.Builtins.Accessors.DefaultHotIfTimeout));
 				case "inputlevel": return ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetInputLevel"), NumArg(0)));
-				case "suspendexempt": return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetSuspendExempt", BoolArg() ? True : False);
+				case "suspendexempt": return ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetSuspendExempt"), BoolArg() ? True : False));
 				case "maxthreadsbuffer":
-					return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetMaxThreadsBuffer", BoolArg() ? True : False);
+					return ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetMaxThreadsBuffer"), BoolArg() ? True : False));
 				case "maxthreadsperhotkey":
-					long.TryParse(args, out var mtph);
-					return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetMaxThreadsPerHotkey", Num(System.Math.Clamp(mtph, 1, 255).ToString()));
-				case "usehook": return CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetUseHook", BoolArg() ? True : False);
+					long.TryParse(args, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var mtph);
+					return ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetMaxThreadsPerHotkey"),
+						Num(System.Math.Clamp(mtph, 1, 255).ToString(System.Globalization.CultureInfo.InvariantCulture))));
+				case "usehook": return ExprStmt(Inv(Access("Keysharp.Runtime.Keyboard.HotkeyDefinition.SetUseHook"), BoolArg() ? True : False));
 				// #NoTrayIcon is applied through the manifest before any tray chrome is created.
 				case "notrayicon": case "trayicon": case "singleinstance":
-					ApplyManifestDirectiveOnce(d);
 					return null;
 				// The parser uses the same directive as load-error routing; successful scripts retain Keysharp's runtime
 				// behavior by assigning the flag at the directive's source position.
 				case "errorstdout":
 					_errorStdOutActive = true;
+					_result.SetsErrorStdOut = true;
 					return Set("MainScript.ErrorStdOut", True);
 				// `#App { key: value, … }`: accepted only at the top level of the main module, where the prescan
-				// (PrescanAppDirective) already evaluated it into the manifest. One reaching this switch unseen is
+				// (PrescanAppDirectives) evaluated it into the manifest. One anywhere else is
 				// misplaced — nested in a scope, in a `#Module`, or in an imported module file.
 				case "app":
-					if (!_appSeen.Contains(d))
+					if (!_own.AppAllowed || !_topLevel.Contains(d))
 						Diag($"{NodeAnchor(d)}#App must appear at the top level of the main module");
 
 					return null;
@@ -1886,10 +1342,10 @@ namespace Keysharp.Compilation.Syntax
 				case "winactivateforce": return Set("MainScript.WinActivateForce", True);
 				// #MaxThreads N: global concurrent-thread cap (AHK clamps 1..255). MaxThreadsTotal is a uint field.
 				case "maxthreads":
-					long.TryParse(args, out var mt);
+					long.TryParse(args, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var mt);
 					return Set("MainScript.MaxThreadsTotal", SyntaxFactory.CastExpression(
 						SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.UIntKeyword)),
-						Num(System.Math.Clamp(mt, 1, 255).ToString())));
+						Num(System.Math.Clamp(mt, 1, 255).ToString(System.Globalization.CultureInfo.InvariantCulture))));
 				// #MenuMaskKey <key>: the key A_MenuMaskKey sends to mask Win/Alt; settable accessor takes the raw key text.
 				case "menumaskkey": return Set("Keysharp.Builtins.Accessors.A_MenuMaskKey", Str(args.Trim('"', '\'')));
 				// #DllLoad [*i] file: load a DLL at startup so later DllCalls resolve it. The `*i` prefix ignores a
@@ -1899,16 +1355,14 @@ namespace Keysharp.Compilation.Syntax
 					var lib = args.Trim('"', '\'');
 					bool ignoreMissing = false;
 					if (lib.StartsWith("*i", System.StringComparison.OrdinalIgnoreCase)) { ignoreMissing = true; lib = lib.AsSpan(2).Trim().Trim("\"'").ToString(); }
-					// AutoHotkey loads each file with that file's directory current, so a relative path also names a
-					// library beside the file containing the directive.
-					var lineFile = d.File ?? _scriptPath;
-					lib = Parser.ExpandPathVars(lib, _includeDir, lineFile ?? _includeDir, MainScriptPath);
-					var directiveDir = lineFile == null ? null : System.IO.Path.GetDirectoryName(lineFile);
-					return ExprStmt(Inv(Access("MainScript.LoadDll"), Str(lib), ignoreMissing ? False : True, directiveDir == null ? Null : Str(directiveDir)));
+					// The runtime finds the load by the directive's location. The link step gives it the directory of the file
+					// containing the directive, as AutoHotkey loads each file with that directory current.
+					_result.DllLoads.Add(new(lib, ignoreMissing, SiteOf(d)));
+					return ExprStmt(Inv(Access("Keysharp.Runtime.Script.LoadUnitDll"), SiteLocation(d)));
 				}
 				// Prescanned blocks are emitted separately; unseen ones are nested in an unsupported scope.
 				case "csharp":
-					if (_csharpSeen?.Contains(d) != true)
+					if (!_topLevel.Contains(d))
 						Diag($"{NodeAnchor(d)}#CSharp must appear at the top level of a script or module, or in a class body, not inside a function or block");
 
 					return null;
@@ -1920,26 +1374,26 @@ namespace Keysharp.Compilation.Syntax
 				// them. The program's whole package set was gathered by PrescanPackageDirectives, so the first
 				// directive emits one call covering all of them and the rest emit nothing (see the _packages field).
 				case "package": return LowerPackageDirective(d);
-				// #Persistent [false|0]: keep the script running with no hotkeys/timers. Sets the same flag the DHHR uses
-				// to emit Flow.Persistent() (see BuildOuterAuto); a `false`/`0` argument leaves it off.
+				// #Persistent [false|0]: keep the script running with no hotkeys/timers. Marks the module as hotkeys do, so the
+				// schedule calls Flow.Persistent() before auto-execution; a `false`/`0` argument leaves it off.
 				case "persistent":
-					if (BoolArg()) _persistent = true;
+					if (BoolArg()) _result.IsPersistent = true;
 					return null;
-				// Top-level capability requirements are emitted together before hook setup by BuildOuterAuto. Preserve
+				// Top-level capability requirements are checked together before hook setup, from the units' descriptors. Preserve
 				// the existing source-position behavior for one nested in control flow or another unsupported scope.
-				// The parser captures the mode of each callable at its definition.
+				// A version requirement sets the mode through PartitionModules and the parser.
 				case "requires":
 				{
 					ReportUnmetRequirement(d.Args, d);
 
 					if (TryGetCapabilityRequirement(d, out var caps)
-						&& !_capabilityRequirementsSeen.Contains(d))
+						&& !_topLevel.Contains(d))
 						// RequireCapabilities (not RequestCapabilities): a #Requires directive is a hard
 						// requirement, so a denied prompt exits the app. The runtime builtin does not exit.
 						return ExprStmt(Inv(Access("Keysharp.Runtime.Script.RequireCapabilities"), Str(caps)));
 					return null;
 				}
-				// #Warn config is collected while modules are partitioned, so it is location-independent (per the
+				// #Warn is applied as the file loads (PartitionModules) so it is location-independent (per the
 				// docs); here it is a no-op. #Nullable / #NoDynamicVars are recognized compile-time hints with no effect.
 				case "warn":
 				case "nullable":
@@ -1949,7 +1403,7 @@ namespace Keysharp.Compilation.Syntax
 				case "endregion":
 				case "line":
 				case "pragma":
-				// #StructPack is applied per-field by the parser inside a class/struct body; at module level it is a no-op.
+				// The parser gives each typed field the #StructPack in effect.
 				case "structpack":
 					return null;
 				// #Error emits a user-specified compile-time diagnostic, positioned like #Warning below.
@@ -1961,7 +1415,7 @@ namespace Keysharp.Compilation.Syntax
 				// into a compiled exe and re-show it to the script's users on every run, and this is a message for
 				// whoever builds the script. #Warn's Off/StdOut/MsgBox config does not apply for the same reason.
 				case "warning":
-					CompileWarnings.Add(DirectiveMessage(d, args, "#Warning directive"));
+					_result.DirectiveWarnings.Add(DirectiveMessage(d, args, "#Warning directive"));
 					return null;
 				// These application facts are accepted only as #App keys. A targeted error names the valid syntax;
 				// the generic unknown-directive error would send the user hunting for a typo that is not there.
@@ -1992,979 +1446,6 @@ namespace Keysharp.Compilation.Syntax
 					return null;
 			}
 		}
-
-		/// <summary>
-		/// Directives consumed before the lowerer's switch sees them: the parser splices the #Include/#Define/#If
-		/// families, and the DHHR takes #HotIf/#Hotstring at top level (so only a nested one reaches the switch).
-		/// They reach the default arm as legitimate no-ops. Anything genuinely implemented has a `case` above instead.
-		/// </summary>
-		private static readonly HashSet<string> DirectivesHandledElsewhere = new(StringComparer.OrdinalIgnoreCase)
-		{
-			"Include", "IncludeAgain", "Import", "Module", "HotIf", "Hotstring",
-			"Define", "Undef", "If", "ElIf", "Else", "EndIf",
-		};
-
-		// ---- application startup directives ----
-
-		private void PrescanManifestDirectives(List<Stmt> body)
-		{
-			_scratchManifestDirectives.Clear();
-
-			foreach (var stmt in body ?? emptyStmts)
-				CollectStatements(stmt, _scratchManifestDirectives);
-
-			ApplyManifestDirectives(_scratchManifestDirectives);
-		}
-
-		private void ApplyManifestDirectives(List<DirectiveStmt> directives)
-		{
-			var active = _errorStdOutActive;
-
-			foreach (var directive in directives.OrderBy(directive => directive.SourceOrder))
-				if (StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "ErrorStdOut"))
-					_errorStdOutActive = true;
-				else if (IsCanonicalManifestDirective(directive))
-					ApplyManifestDirectiveOnce(directive);
-
-			_errorStdOutActive = active;
-		}
-
-		// An #ErrorStdOut at any depth applies to what follows it in source order.
-		private void ActivateErrorStdOutBefore(long firstErrorStdOut, long sourceOrder) =>
-			_errorStdOutActive |= firstErrorStdOut < sourceOrder;
-
-		private static long FirstErrorStdOut(List<Stmt> body)
-		{
-			var directives = new List<DirectiveStmt>();
-			foreach (var stmt in body ?? emptyStmts)
-				CollectStatements(stmt, directives);
-			return directives.Where(directive => StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "ErrorStdOut"))
-				.Select(directive => directive.SourceOrder).DefaultIfEmpty(long.MaxValue).Min();
-		}
-
-		private static bool IsCanonicalManifestDirective(DirectiveStmt directive) =>
-			StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "NoTrayIcon")
-			|| StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "TrayIcon")
-			|| StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "SingleInstance");
-
-		// Every statement of type T at any depth: in control flow, and in function, method, property, hotkey and fat-arrow
-		// bodies alike.
-		private static void CollectStatements<T>(Node node, List<T> into) where T : Stmt
-		{
-			if (node == null) return;
-			if (node is T match) into.Add(match);
-			foreach (var child in AstChildren.Of(node)) CollectStatements(child, into);
-		}
-
-		private void ApplyManifestDirectiveOnce(DirectiveStmt directive)
-		{
-			if (!_manifestDirectivesSeen.Add(directive)) return;
-
-			var args = (directive.Args ?? "").Trim();
-			var anchor = NodeAnchor(directive);
-
-			switch (System.Text.Ascii.IsValid(directive.Name) ? directive.Name.ToLowerInvariant() : directive.Name)
-			{
-				case "notrayicon":
-					if (args.Length > 0) Diag($"{anchor}#NoTrayIcon accepts no arguments");
-					else SetManifest(_manifest.SetTrayIconSuppressed);
-					break;
-				case "trayicon":
-					ApplyTrayIconDirective(directive, args);
-					break;
-				case "singleinstance":
-				{
-					var mode = args.Length == 0 ? "Force" : args.ToUpperInvariant() switch
-					{
-						"FORCE" => "Force", "IGNORE" => "Ignore", "PROMPT" => "Prompt", "OFF" => "Off",
-						_ => null
-					};
-					if (mode == null) Diag($"{anchor}#SingleInstance: unrecognized option '{args}'");
-					else SetManifest(() => _manifest.SingleInstance = mode);
-					break;
-				}
-			}
-		}
-
-		private void SetManifest(System.Action write)
-		{
-			_manifestTouched = true;
-			write();
-		}
-
-		private void ApplyTrayIconDirective(DirectiveStmt d, string args)
-		{
-			var anchor = NodeAnchor(d);
-
-			if (args.Length == 0)
-			{
-				SetManifest(_manifest.SetTrayIconDefault);
-				return;
-			}
-
-			var separator = FindUnquotedComma(args);
-			var rawPath = (separator < 0 ? args : args.Substring(0, separator)).Trim();
-			var rawSelector = separator < 0 ? null : args.Substring(separator + 1).Trim();
-
-			if (rawPath.Length == 0)
-			{
-				Diag($"{anchor}#TrayIcon requires a file name before the selector");
-				return;
-			}
-
-			if (rawSelector != null && (rawSelector.Length == 0 || FindUnquotedComma(rawSelector) >= 0))
-			{
-				Diag($"{anchor}#TrayIcon accepts FileName and one optional IconNumber selector");
-				return;
-			}
-
-			var path = IsQuotedDirectiveValue(rawPath) ? DecodeString(rawPath) : rawPath;
-
-			if (path == "*")
-			{
-				Diag($"{anchor}#TrayIcon * is invalid; use bare #TrayIcon to restore the default icon");
-				return;
-			}
-
-			var logical = Keysharp.Internals.Scripting.AppResourcePath.Normalize(path);
-
-			if (logical == null)
-			{
-				Diag($"{anchor}#TrayIcon FileName must be a non-empty path relative to the main program root");
-				return;
-			}
-
-			if (ResolveAppPath(logical) is not string physical)
-			{
-				Diag($"{anchor}#TrayIcon FileName cannot be resolved without a main program root");
-				return;
-			}
-
-			if (!System.IO.File.Exists(physical))
-			{
-				Diag($"{anchor}#TrayIcon file not found: {physical}");
-				return;
-			}
-
-			object selector = null;
-
-			if (rawSelector != null)
-			{
-				if (IsQuotedDirectiveValue(rawSelector))
-					selector = DecodeString(rawSelector);
-				else if (long.TryParse(rawSelector, System.Globalization.NumberStyles.Integer,
-						System.Globalization.CultureInfo.InvariantCulture, out var number) && number != 0)
-					selector = number;
-				else
-				{
-					Diag($"{anchor}#TrayIcon IconNumber must be a non-zero integer or a quoted managed-resource name");
-					return;
-				}
-			}
-
-			if (!_manifest.TrySetTrayIcon(logical, physical, selector, out var error))
-			{
-				Diag($"{anchor}#TrayIcon: {error}");
-				return;
-			}
-
-			_manifestTouched = true;
-		}
-
-		private static int FindUnquotedComma(string text)
-		{
-			var quote = '\0';
-
-			for (var i = 0; i < text.Length; i++)
-			{
-				var c = text[i];
-
-				if (quote != '\0')
-				{
-					if (c == '`' && i + 1 < text.Length) i++;
-					else if (c == quote) quote = '\0';
-				}
-				else if (c is '\'' or '"') quote = c;
-				else if (c == ',') return i;
-			}
-
-			return -1;
-		}
-
-		private static bool IsQuotedDirectiveValue(string text) =>
-			text.Length >= 2 && text[0] == text[^1] && text[0] is '\'' or '"';
-
-		// Accepts #App blocks from the main module's top level (before any #Module) and evaluates them in source
-		// order. Runs before lowering so BuildMain and assembly emission see the final values.
-		private void PrescanAppDirectives(List<Stmt> body)
-		{
-			var afterModule = false;
-			var active = _errorStdOutActive;
-			var firstErrorStdOut = FirstErrorStdOut(body);
-
-			foreach (var s in body)
-			{
-				if (s is AppDirective app)
-				{
-					ActivateErrorStdOutBefore(firstErrorStdOut, app.SourceOrder);
-					_ = _appSeen.Add(app);
-
-					if (afterModule)
-						Diag($"{NodeAnchor(app)}#App must appear in the main module, before any #Module");
-					else
-						EvaluateAppDirective(app);
-				}
-				else if (s is DirectiveStmt d && StringComparer.OrdinalIgnoreCase.Equals(d.Name, "Module"))
-					afterModule = true;
-			}
-
-			_errorStdOutActive = active;
-		}
-
-		private void EvaluateAppDirective(AppDirective app)
-		{
-			var anchor = NodeAnchor(app);
-
-			foreach (var e in app.Value.Entries)
-			{
-				var key = e.Key switch
-				{
-					NameExpr n => n.Name,
-					LiteralExpr { Kind: LiteralKind.String } l => DecodeString(l.Raw),
-					_ => null
-				};
-
-				if (string.IsNullOrWhiteSpace(key))
-				{
-					Diag($"{anchor}#App keys must be plain names");
-					continue;
-				}
-
-				var canonicalKey = CanonicalAppKey(key);
-
-				if (canonicalKey == null)
-				{
-					Diag($"{anchor}unknown #App key '{key}'");
-					continue;
-				}
-
-				if (!TryEvalAppConst(e.Value, out var val))
-				{
-					Diag($"{anchor}#App '{key}' must be a compile-time constant (a literal, `.` concatenation, or an array of them)");
-					continue;
-				}
-
-				ApplyAppKey(app, canonicalKey, val);
-			}
-		}
-
-		private static string CanonicalAppKey(string key) => key.ToUpperInvariant() switch
-		{
-			"NAME" => "Name", "TITLE" => "Title", "DESCRIPTION" => "Description", "CONFIGURATION" => "Configuration",
-			"COMPANY" => "Company", "PRODUCT" => "Product", "COPYRIGHT" => "Copyright", "TRADEMARK" => "Trademark",
-			"VERSION" => "Version", "ICON" => "Icon", "GUITHEME" => "GuiTheme", "CONSOLEAPP" => "ConsoleApp",
-			"HOOKMUTEXNAME" => "HookMutexName", "DESKTOPENTRY" => "DesktopEntry", "FILES" => "Files", _ => null
-		};
-
-		private void ApplyAppKey(AppDirective app, string canon, object val)
-		{
-			var anchor = NodeAnchor(app);
-
-			string AsString()
-			{
-				if (val is string s && s.Length > 0) return s;
-				Diag(canon == "GuiTheme"
-					? $"{anchor}#App: Unknown GuiTheme \"{Keysharp.Builtins.Errors.Describe(val)}\". Expected Classic, System or Dark."
-					: $"{anchor}#App '{canon}' must be a non-empty string");
-				return null;
-			}
-			bool? AsBool() => val switch
-			{
-				bool b => b,
-				"0" => false,
-				"1" => true,
-				_ => ((System.Func<bool?>)(() => { Diag($"{anchor}#App '{canon}' must be true or false"); return null; }))()
-			};
-			// The application icon doubles as a win32 icon resource, so it must be a relative .ico file.
-			string ValidateIconPath(string p, string keyName, out string logical)
-			{
-				logical = Keysharp.Internals.Scripting.AppResourcePath.Normalize(p);
-
-				if (logical == null)
-				{ Diag($"{anchor}#App '{keyName}' must be a relative path"); return null; }
-
-				if (!logical.EndsWith(".ico", System.StringComparison.OrdinalIgnoreCase))
-				{ Diag($"{anchor}#App '{keyName}' must be a .ico file (it is embedded in the compiled script)"); return null; }
-
-				if (ResolveAppPath(p) is not string full)
-				{ Diag($"{anchor}#App '{keyName}' path cannot be resolved without a source or include directory"); return null; }
-
-				if (!System.IO.File.Exists(full))
-				{ Diag($"{anchor}#App '{keyName}' file not found: {full}"); return null; }
-
-				return full;
-			}
-
-			_manifestTouched = true;
-
-			switch (canon)
-			{
-				case "Name": _manifest.Name = AsString(); break;
-				case "Title": _manifest.Title = AsString(); break;
-				case "Description": _manifest.Description = AsString(); break;
-				case "Configuration": _manifest.Configuration = AsString(); break;
-				case "Company": _manifest.Company = AsString(); break;
-				case "Product": _manifest.Product = AsString(); break;
-				case "Copyright": _manifest.Copyright = AsString(); break;
-				case "Trademark": _manifest.Trademark = AsString(); break;
-				case "Version":
-					if (AsString() is string ver)
-					{
-						// AssemblyVersionAttribute wants major.minor[.build[.revision]]; catching a bad one here
-						// beats a cryptic Roslyn CS7034 later.
-						if (Keysharp.Internals.Scripting.AppManifest.IsValidAssemblyVersion(ver)) _manifest.Version = ver;
-						else Diag($"{anchor}#App 'Version' must contain 2 to 4 decimal components from 0 to 65534; got \"{ver}\"");
-					}
-					break;
-				case "Icon":
-					if (AsString() is string icon && ValidateIconPath(icon, "Icon", out var iconLogical) is string iconFull)
-					{
-						_manifest.Icon = iconLogical;
-						_manifest.IconSourcePath = iconFull;
-					}
-					break;
-				case "GuiTheme":
-					if (AsString() is string theme)
-					{
-						var t = theme.Trim().ToUpperInvariant() switch
-						{ "CLASSIC" => "Classic", "SYSTEM" => "System", "DARK" => "Dark", _ => null };
-						if (t == null) Diag($"{anchor}#App: Unknown GuiTheme \"{theme}\". Expected Classic, System or Dark.");
-						else _manifest.GuiTheme = t;
-					}
-					break;
-				case "ConsoleApp": _manifest.ConsoleApp = AsBool(); break;
-				case "HookMutexName": _manifest.HookMutexName = AsString(); break;
-				case "DesktopEntry": _manifest.DesktopEntry = AsString(); break;
-				case "Files":
-					_manifest.Files.Clear();
-					_manifest.FileSources.Clear();
-
-					if (val is not List<object> entries || entries.Any(x => x is not string))
-						Diag($"{anchor}#App 'Files' must be an array of path strings");
-					else
-						foreach (var entry in entries.Cast<string>())
-							AddAppFile(anchor, entry);
-					break;
-			}
-		}
-
-		// Adds one `Files:` entry: a literal script-relative path, or a `*`/`?` pattern in its file segment
-		// (expanded non-recursively). Every match is retained logically; artifact builds also attach its payload.
-		private void AddAppFile(string anchor, string entry)
-		{
-			var relativePattern = Keysharp.Internals.Scripting.AppResourcePath.Normalize(entry);
-
-			if (relativePattern == null)
-			{
-				Diag($"{anchor}#App 'Files' entries must be relative paths: {entry}");
-				return;
-			}
-
-			var slash = relativePattern.LastIndexOf('/');
-			var relDir = slash < 0 ? "" : relativePattern.Substring(0, slash);
-
-			if (relDir.IndexOfAny(['*', '?']) >= 0)
-			{
-				Diag($"{anchor}#App 'Files': wildcards are only supported in the file name, not a directory: {entry}");
-				return;
-			}
-
-			var physicalEntry = Keysharp.Internals.Scripting.AppResourcePath.ToFileSystemPath(entry);
-			var physicalDirectory = System.IO.Path.GetDirectoryName(physicalEntry);
-			var file = System.IO.Path.GetFileName(physicalEntry);
-
-			if (ResolveAppPath(string.IsNullOrEmpty(physicalDirectory) ? "." : physicalDirectory) is not string dir)
-			{
-				Diag($"{anchor}#App 'Files' path cannot be resolved without a source or include directory");
-				return;
-			}
-
-			var full = System.IO.Path.Combine(dir, file);
-
-			void Add(string path)
-			{
-				var rel = Keysharp.Internals.Scripting.AppResourcePath.Normalize(
-					(relDir.Length > 0 ? relDir + "/" : "") + System.IO.Path.GetFileName(path));
-
-				if (_manifest.Files.Contains(rel, System.StringComparer.OrdinalIgnoreCase))
-					Diag($"{anchor}#App 'Files': duplicate embedded path: {rel}");
-				else
-				{
-					_manifest.Files.Add(rel);
-
-					if (_output != ScriptCompilationOutput.InMemory)
-						_manifest.FileSources.Add((rel, path));
-				}
-			}
-
-			if (file.IndexOfAny(['*', '?']) >= 0)
-			{
-				var matches = System.IO.Directory.Exists(dir) ? System.IO.Directory.GetFiles(dir, file) : System.Array.Empty<string>();
-
-				if (matches.Length == 0)
-					Diag($"{anchor}#App 'Files' pattern matches no files: {entry}");
-				else
-					foreach (var m in matches.OrderBy(p => p, System.StringComparer.OrdinalIgnoreCase))
-						Add(m);
-			}
-			else if (!System.IO.File.Exists(full))
-				Diag($"{anchor}#App 'Files' file not found: {full}");
-			else
-				Add(full);
-		}
-
-		// Every #App asset key is program-relative, matching FileInstall's source fallback against A_ScriptDir.
-		// Null only when a from-string compilation supplied neither an include root nor a main script path.
-		private string ResolveAppPath(string path)
-		{
-			path = Keysharp.Internals.Scripting.AppResourcePath.ToFileSystemPath(path);
-
-			if (System.IO.Path.IsPathRooted(path))
-				return System.IO.Path.GetFullPath(path);
-
-			var baseDir = _includeDir;
-
-			if (baseDir == null && _scriptPath is { Length: > 0 } && _scriptPath != "*")
-				baseDir = System.IO.Path.GetDirectoryName(_scriptPath);
-
-			return baseDir == null ? null : System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, path));
-		}
-
-		// The #App constant subset: literals, true/false, numeric unary minus, scalar `.` concatenation, and arrays.
-		// Numbers stay raw text because each consuming key validates its own syntax.
-		private static bool TryEvalAppConst(Expr e, out object val)
-		{
-			val = null;
-
-			switch (e)
-			{
-				case LiteralExpr l:
-					val = l.Kind == LiteralKind.String ? DecodeString(l.Raw) : l.Raw;
-					return true;
-				case NameExpr n when StringComparer.OrdinalIgnoreCase.Equals(n.Name, "true"):
-					val = true;
-					return true;
-				case NameExpr n when StringComparer.OrdinalIgnoreCase.Equals(n.Name, "false"):
-					val = false;
-					return true;
-				case UnaryExpr { Op: "-", Postfix: false } u when TryGetAppNumber(u.Operand, out var num):
-					val = "-" + num;
-					return true;
-				case GroupExpr g:
-					return TryEvalAppConst(g.Inner, out val);
-				case BinaryExpr { Op: "." } b when TryEvalAppConst(b.Left, out var lv)
-					&& TryEvalAppConst(b.Right, out var rv)
-					&& TryFormatAppScalar(lv, out var left)
-					&& TryFormatAppScalar(rv, out var right):
-					val = left + right;
-					return true;
-				case ArrayExpr a:
-				{
-					var list = new List<object>();
-
-					foreach (var el in a.Elements)
-					{
-						if (el.Spread || el.Value == null || !TryEvalAppConst(el.Value, out var ev))
-							return false;
-
-						list.Add(ev);
-					}
-
-					val = list;
-					return true;
-				}
-				default:
-					return false;
-			}
-		}
-
-		private static bool TryGetAppNumber(Expr expression, out string number)
-		{
-			if (Unparen(expression) is LiteralExpr { Kind: LiteralKind.Number } literal)
-			{
-				number = literal.Raw;
-				return true;
-			}
-
-			number = null;
-			return false;
-		}
-
-		private static bool TryFormatAppScalar(object value, out string text)
-		{
-			if (value is string str)
-			{
-				text = str;
-				return true;
-			}
-
-			if (value is bool boolean)
-			{
-				text = boolean ? "1" : "0";
-				return true;
-			}
-
-			text = null;
-			return false;
-		}
-
-		// ---- #Warn (compile-time warning analysis) ----
-
-		// ---- #CSharp ----
-		private void PrescanCSharpDirectives(ModInfo module)
-		{
-			foreach (var s in module.Body)
-				if (s is ClassDecl cd)
-					PrescanClassCSharp(cd, module, null);
-
-			foreach (var s in module.Body)
-			{
-				if (s is not CSharpDirective d || !(_csharpSeen ??= new(ReferenceEqualityComparer.Instance)).Add(d))
-					continue;
-
-				if (!ResolveInlineBlockSource(d, module))
-					continue;
-
-				(_inlineBlocks ??= []).Add((module.CodeName, null, d));
-			}
-			_inlineBlocks?.Sort((left, right) => left.Dir.SourceOrder.CompareTo(right.Dir.SourceOrder));
-		}
-
-		private bool ResolveInlineBlockSource(CSharpDirective d, ModInfo module)
-		{
-			if (d.Args.Length > 0)
-				Diag($"{NodeAnchor(d)}#CSharp takes no options"
-					 + (d.Args.AsSpan().Trim().Equals("unsafe", System.StringComparison.OrdinalIgnoreCase)
-						? " - `unsafe` is no longer needed, pointer code is always allowed"
-						: $"; got `{d.Args}`"));
-
-			if (d.IsFileForm)
-			{
-				var baseDir = d.File != null ? System.IO.Path.GetDirectoryName(d.File) : module.Dir ?? _includeDir;
-				var path = ResolveInlineFile(d, baseDir, module.Group);
-
-				if (path == null)
-					return false;
-
-				try
-				{
-					d.Code = System.IO.File.ReadAllText(path);
-				}
-				catch (System.Exception ex)
-				{
-					Diag($"{NodeAnchor(d)}#CSharp: cannot read '{path}': {ex.Message}");
-					return false;
-				}
-
-				d.CodeLine = 1;
-				d.CodeFile = path;
-			}
-			else
-				d.CodeFile = d.File ?? _scriptPath;
-
-			return true;
-		}
-
-		private string ResolveInlineFile(CSharpDirective d, string baseDir, ModuleGroup group)
-		{
-			if (d.LibraryForm)
-			{
-				var name = Parser.NormalizeDirectiveSeparators((d.FilePath ?? "").Trim());
-				var library = Parser.FindLibraryFile(name, _includeDir, [".cs"], baseDir, group.Path, MainScriptPath);
-
-				if (library != null)
-					return library;
-
-				Diag($"{NodeAnchor(d)}#CSharp: library not found: <{name}>");
-				return null;
-			}
-
-			var raw = Parser.NormalizeDirectiveSeparators(
-						  Parser.ExpandPathVars((d.FilePath ?? "").Trim(), _includeDir, d.File ?? _scriptPath ?? _includeDir, MainScriptPath));
-
-			if (raw.Length == 0)
-			{
-				Diag($"{NodeAnchor(d)}#CSharp: the file form needs a path, e.g. `#CSharp \"helper.cs\"`");
-				return null;
-			}
-
-			if (System.IO.Path.IsPathRooted(raw))
-			{
-				if (raw.IsNamedPipe() || System.IO.File.Exists(raw))
-					return System.IO.Path.GetFullPath(raw);
-
-				Diag($"{NodeAnchor(d)}#CSharp: cannot find '{raw}'");
-				return null;
-			}
-
-			var tried = new List<string>();
-			// A file path is used verbatim; module suffix rules do not apply.
-			var found = SearchModulePath(baseDir, group, dir => [System.IO.Path.Combine(dir, raw)], tried);
-
-			if (found != null)
-				return found;
-
-			Diag($"{NodeAnchor(d)}#CSharp: cannot find '{raw}'. Looked in: {string.Join(", ", tried)}");
-			return null;
-		}
-
-		private string SearchModulePath(string localDir, ModuleGroup group, System.Func<string, IEnumerable<string>> candidates, List<string> tried = null)
-		{
-			var dirs = new List<string>();
-
-			if (!string.IsNullOrEmpty(localDir))
-				dirs.Add(localDir);
-
-			dirs.AddRange(group.SearchPath ??= Parser.DirectiveSearchPath(false, _includeDir, group.Path, MainScriptPath));
-
-			foreach (var dir in dirs)
-			{
-				IEnumerable<string> cands;
-
-				// One invalid candidate must not prevent searching later directories.
-				try { cands = [.. candidates(dir).Select(System.IO.Path.GetFullPath)]; }
-				catch { continue; }
-
-				foreach (var c in cands)
-				{
-					if (Import?.LoadedFiles.ContainsKey(c) == true || !c.IsNamedPipe() && System.IO.File.Exists(c))
-						return c;
-
-					if (tried != null && !tried.Contains(c, SourcePathComparer))
-						tried.Add(c);
-				}
-			}
-
-			return null;
-		}
-
-		private void RegisterInlineModuleMembers(ModInfo m)
-		{
-			if (_inlineBlocks == null)
-				return;
-
-			foreach (var (module, classPath, d) in _inlineBlocks)
-			{
-				if (module != m.CodeName || classPath != null)
-					continue;
-
-				foreach (var mem in Parsed(d).Members)
-				{
-					if (!IsScriptVisible(mem) || InlineFacts(mem).Hidden) continue;
-					var method = mem as MethodDeclarationSyntax;
-					var isPublicStaticMethod = method != null && IsScriptVisible(method)
-						&& method.Modifiers.Any(t => t.IsKind(SyntaxKind.StaticKeyword));
-
-					if (isPublicStaticMethod || mem is FieldDeclarationSyntax or PropertyDeclarationSyntax
-						|| InlineFacts(mem).ScriptClass)
-						foreach (var physical in DeclaredNames(mem))
-							(m.InlineMembers ??= new(StringComparer.OrdinalIgnoreCase)).Add(InlineDeclaredName(mem, physical));
-
-					// BuildInlineSources diagnoses invalid [Export] usage.
-					if (isPublicStaticMethod && InlineExported(mem))
-						m.Exports[InlineDeclaredName(mem, method.Identifier.ValueText)] = ExportK.Function;
-				}
-			}
-		}
-
-		private void RegisterInlineFunctionsFor(string moduleName)
-		{
-			foreach (var (module, classPath, d) in _inlineBlocks ?? [])
-			{
-				if (module != moduleName || classPath != null)
-					continue;
-
-				var parsed = Parsed(d);
-
-				foreach (var m in parsed.Members)
-				{
-					if (m is not MethodDeclarationSyntax meth || !IsScriptVisible(meth) || InlineFacts(m).Hidden
-						|| !meth.Modifiers.Any(t => t.IsKind(SyntaxKind.StaticKeyword)))
-						continue;
-
-					var name = InlineDeclaredName(meth, meth.Identifier.ValueText);
-
-					if (_userFuncByLower.TryGetValue(name, out var existing))
-					{
-						// The script-function pre-pass reports the opposite collision direction.
-						var line = d.CodeLine - 1 + meth.GetLocation().GetLineSpan().StartLinePosition.Line - parsed.WrapperOffset + 1;
-						Diag($"{System.IO.Path.GetFileName(d.CodeFile ?? _scriptPath ?? "*")}:{line}:1: "
-							 + $"#CSharp: public method '{name}' collides with another #CSharp function, '{existing}' (function names are case-insensitive); rename one of them");
-						continue;
-					}
-
-					var lower = name;
-					_userFuncByLower[lower] = name;
-					_ = (_inlineFuncNames ??= new(StringComparer.OrdinalIgnoreCase)).Add(name);
-				}
-			}
-		}
-
-		private sealed record ParsedBlock(List<string> Usings, List<MemberDeclarationSyntax> Members,
-										  CompilationUnitSyntax Probe, int WrapperOffset, string Body, CSharpParseOptions Options);
-
-		private Dictionary<CSharpDirective, ParsedBlock> _parsedBlocks;
-
-		private ParsedBlock Parsed(CSharpDirective d)
-		{
-			if (_parsedBlocks?.TryGetValue(d, out var hit) == true)
-				return hit;
-
-			var options = new CSharpParseOptions(LanguageVersion.LatestMajor, DocumentationMode.None,
-										  SourceCodeKind.Regular, d.Defines ?? _inlineDefines);
-			var (usings, body) = SplitUsings(d.Code ?? "", options);
-			var members = ParseInlineMembers(body, options, out var wrapperOffset, out var probe);
-			return (_parsedBlocks ??= [])[d] = new ParsedBlock(usings, [.. members], probe, wrapperOffset, body, options);
-		}
-
-		// Extract leading usings without changing member line positions.
-		private static (List<string> Usings, string Body) SplitUsings(string code, CSharpParseOptions options)
-		{
-			var normalized = code.Replace("\r\n", "\n");
-			var unit = SyntaxFactory.ParseCompilationUnit(normalized, options: options);
-			var firstMember = unit.Members.FirstOrDefault()?.SpanStart ?? int.MaxValue;
-			var directives = unit.Usings.Where(u => u.SpanStart < firstMember && !u.SemicolonToken.IsMissing).ToArray();//Avoid multiple enumeration.
-			// One C# tree is emitted per script module. Treat `global using` as module-global by placing the
-			// normalized directive inside that tree's namespace; a real C# global using would leak into every
-			// imported module because Roslyn applies it compilation-wide, across syntax trees.
-			var usings = directives.Select(u => u.WithGlobalKeyword(default).ToString().Trim()).ToList();
-			var body = normalized.ToCharArray();
-
-			// Keep newlines and conditional trivia intact.
-			foreach (var directive in directives)
-				for (var i = directive.Span.Start; i < directive.Span.End; i++)
-					if (body[i] is not '\n' and not '\r')
-						body[i] = ' ';
-
-			return (usings, new string(body));
-		}
-
-		// A probe class makes bare method declarations parseable as members.
-		private static IEnumerable<MemberDeclarationSyntax> ParseInlineMembers(string body, CSharpParseOptions options,
-															out int wrapperOffset, out CompilationUnitSyntax probe)
-		{
-			const string open = "class __KS_Probe {\n";
-			wrapperOffset = 1;   // one synthesized line precedes the body
-			probe = SyntaxFactory.ParseCompilationUnit(open + body + "\n}", options: options);
-			return probe.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>()
-				   .FirstOrDefault()?.Members ?? Enumerable.Empty<MemberDeclarationSyntax>();
-		}
-
-		// The merged inline tree has one symbol set, so preserve the branch selected when each block was parsed.
-		private sealed class InlineConditionalFreezer() : CSharpSyntaxRewriter(true)
-		{
-			private static ExpressionSyntax Value(bool taken) => SyntaxFactory.LiteralExpression(
-				taken ? SyntaxKind.TrueLiteralExpression : SyntaxKind.FalseLiteralExpression);
-
-			public override SyntaxNode VisitIfDirectiveTrivia(IfDirectiveTriviaSyntax node) =>
-				base.VisitIfDirectiveTrivia(node.WithCondition(Value(node.BranchTaken).WithTriviaFrom(node.Condition)));
-
-			public override SyntaxNode VisitElifDirectiveTrivia(ElifDirectiveTriviaSyntax node) =>
-				base.VisitElifDirectiveTrivia(node.WithCondition(Value(node.BranchTaken).WithTriviaFrom(node.Condition)));
-		}
-
-		// Per-Lowerer, not static: CSharpSyntaxRewriter keeps an internal recursion-depth counter across Visit
-		// calls, so one shared instance is mutable process-wide state that concurrent compiles would corrupt.
-		private readonly InlineConditionalFreezer inlineConditionalFreezer = new();
-		private MemberDeclarationSyntax FreezeConditionals(MemberDeclarationSyntax member) =>
-			(MemberDeclarationSyntax)inlineConditionalFreezer.Visit(member);
-
-		private IReadOnlyCollection<string> _inlineDefines = [];
-
-		// The final tree receives the script's platform symbols; block-local choices are already frozen.
-		public IReadOnlyCollection<string> InlineDefines => _inlineDefines;
-
-		private bool ReportInlineSyntaxErrors(ParsedBlock parsed, int lineOffset, string file)
-		{
-			var errors = parsed.Probe.GetDiagnostics()
-						 .Where(x => x.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
-
-			if (!errors.Any())
-				return true;
-
-			var shortFile = string.IsNullOrEmpty(file) ? "" : System.IO.Path.GetFileName(file);
-			// Lines are the block's own, so a position from the member parse first sheds the probe's wrapper --
-			// clamped, since a diagnostic anchored on the wrapper itself would otherwise point above the block.
-			string At(Microsoft.CodeAnalysis.Text.LinePosition pos, int wrapperLines = 0) =>
-				$"{(shortFile.Length != 0 ? shortFile + ":" : "")}{lineOffset + System.Math.Max(pos.Line - wrapperLines, 0) + 1}:{pos.Character + 1}: #CSharp: ";
-
-			// A member parse can only report a bare statement as cascading token errors that never name it, so
-			// ask the script-kind parse, which classifies statements and declarations exactly.
-			if (FirstInlineStatement(parsed) is { } stmt)
-			{
-				Diag(At(stmt.GetLocation().GetLineSpan().StartLinePosition)
-					 + $"`{InlineSnippet(stmt)}` is a statement, but a #CSharp block holds declarations only. "
-					 + "Move it into a method the script can call, or give it a type if you meant to declare a field.");
-				return false;
-			}
-
-			foreach (var e in errors.Take(5))
-				Diag(At(e.Location.GetLineSpan().StartLinePosition, parsed.WrapperOffset) + e.GetMessage());
-
-			return false;
-		}
-
-		// Only a clean script-kind parse is trustworthy: if it errors too, the block has a genuine syntax
-		// problem and the compiler's own messages are the better report.
-		private static GlobalStatementSyntax FirstInlineStatement(ParsedBlock parsed)
-		{
-			var script = SyntaxFactory.ParseCompilationUnit(parsed.Body, options: parsed.Options.WithKind(SourceCodeKind.Script));
-			return script.GetDiagnostics().Any(x => x.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
-				   ? null
-				   : script.Members.OfType<GlobalStatementSyntax>().FirstOrDefault();
-		}
-
-		// Collapsed to one capped line: the message already carries the statement's position, and a wrapped
-		// statement cut at its first newline would quote a fragment too short to recognise.
-		private static string InlineSnippet(SyntaxNode node)
-		{
-			var text = string.Join(" ", node.ToString().Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
-			return text.Length > 40 ? text[..40] + "..." : text;
-		}
-
-		private static bool IsScriptVisible(MemberDeclarationSyntax m) =>
-			m.Modifiers.Any(t => t.IsKind(SyntaxKind.PublicKeyword));
-
-		private static string[] DeclaredNames(MemberDeclarationSyntax m) => m switch
-		{
-			MethodDeclarationSyntax meth => [meth.Identifier.ValueText],
-			FieldDeclarationSyntax fd => [.. fd.Declaration.Variables.Select(v => v.Identifier.ValueText)],
-			PropertyDeclarationSyntax pd => [pd.Identifier.ValueText],
-			TypeDeclarationSyntax td => [td.Identifier.ValueText],
-			_ => []
-		};
-
-		private void CheckInlineNameCollision(MemberDeclarationSyntax m, string module, bool isFunction, string at)
-		{
-			// The module is a class's path from Program, whose last part names the class the members join.
-			var className = module[(module.LastIndexOf('.') + 1)..];
-			foreach (var n in DeclaredNames(m))
-			{
-				if (_startupModules.Contains(module) && StringComparer.OrdinalIgnoreCase.Equals(n, NameMangler.StartupMethod)
-					|| n.StartsWith(Keywords.InternalPrefix, System.StringComparison.Ordinal) && _moduleGlobals?.TryGetValue(module, out var fields) == true && fields.Contains(n))
-				{
-					Diag($"{at}#CSharp: '{n}' is a name Keysharp generates into this class; rename it");
-					continue;
-				}
-				if (isFunction)
-				{
-					// Module functions may use script names, but not their generated binding names.
-					if (n.Equals(className, System.StringComparison.Ordinal))
-						Diag($"{at}#CSharp: a public method cannot have its module's exact name ('{n}') — the generated module class "
-							 + "is named that, and C# forbids a member named like its enclosing type. Choose a different CLR name "
-							 + "and use UserDeclaredName if the script-visible name must stay the same.");
-					continue;
-				}
-
-				var visible = InlineDeclaredName(m, n);
-				if (_moduleGlobals?.TryGetValue(module, out var globals) == true && globals.Contains(visible))
-					Diag($"{at}#CSharp: '{visible}' collides with a variable or function the script declares; rename one of them");
-				else if (Keywords.InlineReservedModuleNames.Contains(n) || StringComparer.OrdinalIgnoreCase.Equals(n, className))
-					Diag($"{at}#CSharp: '{n}' is a name Keysharp generates into this class; rename it");
-			}
-		}
-
-		// Named types remain valid so callers may use a receiver type more precise than object.
-		private static bool CanHoldReceiver(ParameterSyntax p) =>
-			!p.Modifiers.Any(t => t.IsKind(SyntaxKind.ParamsKeyword) || t.IsKind(SyntaxKind.RefKeyword)
-								  || t.IsKind(SyntaxKind.OutKeyword) || t.IsKind(SyntaxKind.InKeyword))
-			&& p.Type switch
-			{
-				PredefinedTypeSyntax pt => pt.Keyword.IsKind(SyntaxKind.ObjectKeyword),
-				PointerTypeSyntax or ArrayTypeSyntax or NullableTypeSyntax or TupleTypeSyntax or FunctionPointerTypeSyntax => false,
-				_ => true
-			};
-
-		// A returned Task<T> reaches the script as a Ks.Task whose Result is T, so T crosses the boundary too and
-		// has to answer the same question -- otherwise every rejected return type is reachable again just by
-		// wrapping it. A Task<T> parameter crosses nothing: the boundary cast hands over the task itself, so T
-		// is never converted and the rule does not apply there.
-		private static bool IsUnsupportedBoundaryReturn(TypeSyntax type)
-		{
-			// Only Task is intercepted on the way out, so a ValueTask would reach the script as an opaque Clr
-			// object with no Status, Wait or Then -- which reads as the feature silently not working.
-			if (TypeNameOf(type) is "ValueTask")
-				return true;
-
-			if (AwaitedTypeArgument(type) is { } awaited)
-				return IsUnsupportedBoundaryReturn(awaited);
-
-			return IsUnsupportedBoundaryType(type);
-		}
-
-		/// <summary>The T of a <c>Task&lt;T&gt;</c> in any spelling, else null.</summary>
-		private static TypeSyntax AwaitedTypeArgument(TypeSyntax type)
-		{
-			var generic = GenericNameOf(type);
-			return generic is { TypeArgumentList.Arguments.Count: 1 }
-				   && generic.Identifier.ValueText is "Task"
-				   ? generic.TypeArgumentList.Arguments[0]
-				   : null;
-		}
-
-		private static GenericNameSyntax GenericNameOf(TypeSyntax type) => type switch
-		{
-			GenericNameSyntax generic => generic,
-			QualifiedNameSyntax { Right: GenericNameSyntax generic } => generic,
-			AliasQualifiedNameSyntax { Name: GenericNameSyntax generic } => generic,
-			_ => null
-		};
-
-		/// <summary>The rightmost identifier of a named type in any spelling, else null.</summary>
-		private static string TypeNameOf(TypeSyntax type) => type switch
-		{
-			IdentifierNameSyntax id => id.Identifier.ValueText,
-			GenericNameSyntax generic => generic.Identifier.ValueText,
-			QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
-			AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
-			_ => null
-		};
-
-		private static bool IsByteSpanBoundaryType(TypeSyntax type)
-		{
-			var generic = GenericNameOf(type);
-			if (generic is not { TypeArgumentList.Arguments.Count: 1 }
-				|| generic.Identifier.ValueText is not ("Span" or "ReadOnlySpan"))
-				return false;
-
-			var element = generic.TypeArgumentList.Arguments[0];
-			return element is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.ByteKeyword }
-				|| TypeNameOf(element) is "Byte";
-		}
-
-		private static bool IsUnsupportedBoundaryType(TypeSyntax type)
-		{
-			if (type is PointerTypeSyntax or FunctionPointerTypeSyntax or RefTypeSyntax or NullableTypeSyntax or TupleTypeSyntax)
-				return true;
-
-			if (type is PredefinedTypeSyntax predefined)
-				return predefined.Keyword.IsKind(SyntaxKind.CharKeyword) || predefined.Keyword.IsKind(SyntaxKind.DecimalKeyword);
-
-			var name = TypeNameOf(type);
-			// Char/Decimal/Nullable: the spelled-out forms of the keyword rejections above, so `System.Char` gets
-			// the same verdict as `char`. This matches on the name by design, since no binding happens during
-			// lowering, so a `using` alias for one of these, or a user-defined ref struct, is not recognized here
-			// — those fail at the call instead, and the docs say so.
-			return name is "Span" or "ReadOnlySpan" or "TypedReference" or "ArgIterator" or "Char" or "Decimal" or "Nullable";
-		}
-
-		private static bool IsObjectParams(ParameterSyntax parameter) =>
-			parameter.Modifiers.Any(t => t.IsKind(SyntaxKind.ParamsKeyword))
-			&& parameter.Type is ArrayTypeSyntax
-			{
-				ElementType: PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.ObjectKeyword },
-				RankSpecifiers.Count: 1
-			};
 
 		// ONE signature rule for every script-callable method, whichever scope declares it. Class members are as
 		// reachable as module functions (Script.InitClass registers them), and a shape the dispatcher cannot marshal
@@ -3047,350 +1528,42 @@ namespace Keysharp.Compilation.Syntax
 			}
 		}
 
-		private void PrescanClassCSharp(ClassDecl cd, ModInfo module, string outerPath)
-		{
-			var path = outerPath == null ? NameMangler.ClassType(cd.Name) : outerPath + "." + NameMangler.ClassType(cd.Name);
-
-			foreach (var d in cd.CSharpBlocks ?? [])
-			{
-				if (!(_csharpSeen ??= new(ReferenceEqualityComparer.Instance)).Add(d))
-					continue;
-
-				if (!ResolveInlineBlockSource(d, module))
-					continue;
-
-				(_inlineBlocks ??= []).Add((module.CodeName, path, d));
-			}
-
-			foreach (var nested in cd.Nested)
-				PrescanClassCSharp(nested, module, path);
-		}
-
-		private sealed record InlineEmission(string ClassPath, System.Text.StringBuilder Body);
-
-		private IReadOnlyList<InlineCSharpSource> BuildInlineSources()
-		{
-			if (_inlineBlocks == null)
-				return [];
-
-			var sources = new List<InlineCSharpSource>();
-
-			// Each script module gets one namespace declaration in one syntax tree. Its using directives apply to
-			// every module/class block in that tree, but not to another module's declaration of the same namespace.
-			foreach (var module in _inlineBlocks.Select(block => block.Module).Distinct(System.StringComparer.Ordinal))
-			{
-				var blocks = _inlineBlocks.Where(block => block.Module == module).OrderBy(block => block.Dir.SourceOrder).ToList();
-				var usings = new List<string>();
-				var seenUsing = new HashSet<string>(System.StringComparer.Ordinal);
-
-				// Keysharp.Builtins is opt-in because Array, String and Buffer conflict with System.
-				foreach (var name in new[] { "System", "System.Collections.Generic", "System.Runtime.CompilerServices", "System.Runtime.InteropServices", "Keysharp.Runtime" })
-				{
-					var directive = "using " + name + ";";
-
-					if (seenUsing.Add(directive))
-						usings.Add(directive);
-				}
-
-				foreach (var (_, _, directive) in blocks)
-					foreach (var use in Parsed(directive).Usings)
-						if (seenUsing.Add(use))
-							usings.Add(use);
-
-				var emissions = new List<InlineEmission>();
-
-				// Preserve block order so stateful C# directives such as #nullable and #pragma reach later
-				// blocks in this module and naturally stop at the module tree boundary.
-				foreach (var (_, classPath, d) in blocks)
-				{
-					var parsed = Parsed(d);
-					var body = new System.Text.StringBuilder();
-					var rawFile = d.CodeFile ?? _scriptPath ?? "*";
-					var lineOffset = d.CodeLine - 1;
-					var wrapperOffset = parsed.WrapperOffset;
-
-					if (!ReportInlineSyntaxErrors(parsed, lineOffset, rawFile))
-						continue;
-
-					foreach (var m in parsed.Members)
-					{
-						var isFunction = classPath == null && m is MethodDeclarationSyntax me && IsScriptVisible(me)
-									   && me.Modifiers.Any(t => t.IsKind(SyntaxKind.StaticKeyword));
-						var startLine = m.GetLocation().GetLineSpan().StartLinePosition.Line - wrapperOffset;
-						var at = $"{System.IO.Path.GetFileName(rawFile)}:{lineOffset + startLine + 1}:1: ";
-
-						if (classPath == null)
-						{
-							CheckInlineNameCollision(m, module, isFunction, at);
-
-							if (!isFunction && m is MethodDeclarationSyntax im && IsScriptVisible(im)
-									&& !im.Modifiers.Any(t => t.IsKind(SyntaxKind.StaticKeyword)))
-								Diag($"{at}#CSharp: public method '{im.Identifier.Text}' at module scope must be 'static' to be callable "
-									 + "from a script -- module imports expose static members. "
-									 + "Add 'static', or make it non-public if no script was meant to call it.");
-
-							if (!isFunction && InlineExported(m))
-								Diag($"{at}#CSharp: [Export] is supported only on public static module methods");
-							CheckInlineBoundaryProperty(m, at);
-						}
-						else
-							CheckInlineClassMember(m, at, true);
-
-						CheckInlineScriptTypeMembers(m, rawFile, lineOffset, wrapperOffset);
-						if (isFunction && m is MethodDeclarationSyntax method) _ = CheckInlineBoundarySignature(method, at);
-						_ = body.AppendLine(FreezeConditionals(MarkInlineBoundary(m, classPath == null)).ToFullString());
-					}
-					var trailing = parsed.Probe.Members.OfType<ClassDeclarationSyntax>().FirstOrDefault()?.CloseBraceToken.LeadingTrivia ?? default;
-					_ = body.Append(inlineConditionalFreezer.VisitList(trailing).ToFullString());
-
-					emissions.Add(new InlineEmission(classPath, body));
-				}
-
-				var sb = new System.Text.StringBuilder(emissions.Sum(e => e.Body.Length + 200) + usings.Sum(d => d.Length));
-				_ = sb.AppendLine("namespace " + ProgramNamespace);
-				_ = sb.AppendLine("{");
-
-				foreach (var directive in usings)
-					_ = sb.AppendLine(directive);
-
-				foreach (var emission in emissions)
-				{
-					var parts = ("Program." + (emission.ClassPath == null ? module : module + "." + emission.ClassPath)).Split('.');
-
-					foreach (var part in parts)
-					{
-						_ = sb.AppendLine($"public partial class {part}");
-						_ = sb.AppendLine("{");
-					}
-
-					_ = sb.Append(emission.Body);
-
-					for (var i = parts.Length - 1; i >= 0; i--)
-						_ = sb.AppendLine("}");
-				}
-
-				_ = sb.AppendLine("}");
-				var text = sb.ToString();
-				var unit = SyntaxFactory.ParseCompilationUnit(text, options: new CSharpParseOptions(
-							   LanguageVersion.LatestMajor, DocumentationMode.None, SourceCodeKind.Regular, _inlineDefines));
-				if (!unit.GetDiagnostics().Any(x => x.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
-					unit = unit.NormalizeWhitespace("\t", System.Environment.NewLine);
-				sources.Add(new InlineCSharpSource(module, unit));
-			}
-
-			return sources;
-		}
-
 		// A script that calls one of these at run time needs the component shipped beside it, so a compiled program
 		// carries it without the author listing it.
 		private void TrackRuntimeComponent(System.Reflection.MethodInfo method)
 		{
-			if (method?.DeclaringType == typeof(Keysharp.Runtime.Module) && method.Name == nameof(Keysharp.Runtime.Module.Import))
+			if (method?.DeclaringType == typeof(Module) && method.Name == nameof(Module.Import))
 			{
-				_ = _requiredComponents.Add(ScriptingComponentIds.Compiler);
+				_result.Components.Add(ScriptingComponentIds.Compiler);
 				return;
 			}
 			if (method?.DeclaringType != typeof(Keysharp.Builtins.Ks))
 				return;
 
 			if (method.Name is nameof(Keysharp.Builtins.Ks.RunScript) or nameof(Keysharp.Builtins.Ks.CompileScript))
-				_ = _requiredComponents.Add(ScriptingComponentIds.Compiler);
+				_result.Components.Add(ScriptingComponentIds.Compiler);
 			else if (method.Name is nameof(Keysharp.Builtins.Ks.ValidateScript))
-				_ = _requiredComponents.Add(ScriptingComponentIds.Parser);
-		}
-
-		private static bool TryGetCapabilityRequirement(DirectiveStmt directive, out string capabilities)
-		{
-			capabilities = null;
-
-			if (!StringComparer.OrdinalIgnoreCase.Equals(directive.Name, "Requires"))
-				return false;
-
-			var parts = (directive.Args ?? "").Trim().Split((char[])null, 2,
-				System.StringSplitOptions.RemoveEmptyEntries);
-
-			if (parts.Length != 2
-				|| (!parts[0].Equals("capability", System.StringComparison.OrdinalIgnoreCase)
-					&& !parts[0].Equals("capabilities", System.StringComparison.OrdinalIgnoreCase)))
-				return false;
-
-			capabilities = parts[1].Trim();
-			return capabilities.Length > 0;
-		}
-
-		// Requirements must run before DHHR manifests static hooks. Gather every top-level declaration so one
-		// runtime call can batch scopes across the main script and imported modules.
-		private void PrescanCapabilityRequirements(List<Stmt> body)
-		{
-			var errorStdOutBefore = false;
-
-			foreach (var statement in body)
-				if (statement is DirectiveStmt directive)
-				{
-					if (directive.Name.Equals("ErrorStdOut", System.StringComparison.OrdinalIgnoreCase))
-						errorStdOutBefore = true;
-					else if (TryGetCapabilityRequirement(directive, out var capabilities)
-						&& _capabilityRequirementsSeen.Add(directive))
-					{
-						if (_capabilityRequirements.Count == 0)
-							_capabilityErrorStdOut = errorStdOutBefore;
-						_capabilityRequirements.Add(capabilities);
-					}
-				}
-		}
-
-		// Gathers the program's `#Package [*i] <id> [version]` directives into one package set (see the _packages field
-		// for why they cannot be resolved one at a time) and validates each. Validation belongs here rather than at
-		// runtime so a malformed provider/id/version is a compile error before provider resolution begins.
-		private void PrescanPackageDirectives(List<Stmt> body)
-		{
-			var active = _errorStdOutActive;
-			var firstErrorStdOut = FirstErrorStdOut(body);
-
-			foreach (var s in body)
-			{
-				if (s is not DirectiveStmt d || !StringComparer.OrdinalIgnoreCase.Equals(d.Name, "Package"))
-					continue;
-
-				ActivateErrorStdOutBefore(firstErrorStdOut, d.SourceOrder);
-
-				var args = (d.Args ?? "").Trim();
-
-				if (!_packagesSeen.Add(d))   // the multi-module path rescans __Main, whose body the first scan already covered
-					continue;
-
-				var parts = args.Split((char[])null, System.StringSplitOptions.RemoveEmptyEntries);
-				// `*i` marks the package optional: an unavailable one is skipped instead of stopping the script.
-				var optional = parts.Length != 0 && parts[0].Equals("*i", System.StringComparison.OrdinalIgnoreCase);
-
-				if (optional)
-					parts = parts.Skip(1).ToArray();
-
-				if (parts.Length == 0)
-				{
-					Diag("#Package: expected a package name (e.g. `#Package Newtonsoft.Json 13.0.3`)");
-					continue;
-				}
-
-				var qualifiedId = parts[0].Trim('"', '\'');
-				var provider = "nuget";
-				var colon = qualifiedId.IndexOf(':');
-
-				if (colon >= 0)
-				{
-					provider = qualifiedId[..colon];
-					qualifiedId = qualifiedId[(colon + 1)..];
-				}
-
-				if (!Keysharp.Internals.Os.PackageProviderRegistry.IsValidProviderName(provider))
-				{
-					Diag($"#Package: '{provider}' is not a valid package provider name");
-					continue;
-				}
-
-				var id = qualifiedId;
-				// Everything after the name is the version expression. It is joined rather than limited to one token
-				// because a bounded form takes two (`>=13.0 <14`), exactly as `#Requires` writes them.
-				var version = string.Join(" ", parts.Skip(1)).Trim('"', '\'');
-
-				string range;
-
-				if (!Keysharp.Internals.Os.PackageProviderRegistry.TryGet(provider, out var packageProvider, out var providerError))
-				{
-					// An optional package may name an optional provider installation. Its grammar cannot be
-					// normalized while that provider is absent, but the compile-time resolver will drop the
-					// whole optional request and emit the ordinary optional-package warning.
-					if (optional)
-						range = version;
-					else
-					{
-						Diag($"#Package: {providerError}");
-						continue;
-					}
-				}
-				else if (!packageProvider.IsValidPackageId(id))
-				{
-					Diag($"#Package: '{id}' is not a valid package name for provider '{provider}'");
-					continue;
-				}
-				// Translated at compile time so a bad version is a compile error, and so the runtime cache key is
-				// canonical (two spellings of the same range share one resolved set).
-				else if (!packageProvider.TryNormalizeVersion(version, out range, out var verr))
-				{
-					Diag($"#Package: {verr} for package '{id}'");
-					continue;
-				}
-
-				version = range;
-
-				// The same package twice is harmless if identical; conflicting versions are not, since the resolver
-				// would have to unify them and the script author almost certainly did not mean it.
-				var dup = _packages.FindIndex(p => p.Provider.Equals(provider, System.StringComparison.OrdinalIgnoreCase)
-												  && p.Id.Equals(id, System.StringComparison.OrdinalIgnoreCase));
-
-				if (dup >= 0)
-				{
-					if (!_packages[dup].Version.Equals(version, System.StringComparison.OrdinalIgnoreCase))
-						Diag($"#Package: package '{id}' is requested twice with different versions ('{_packages[dup].Version}' and '{version}')");
-					else if (!optional)
-						_packages[dup] = _packages[dup] with { Optional = false };   // one required mention makes it required
-
-					continue;
-				}
-
-				_packages.Add(new Keysharp.Internals.Os.PackageResolver.PackageRef(id, version, optional, provider));
-			}
-
-			_errorStdOutActive = active;
+				_result.Components.Add(ScriptingComponentIds.Parser);
 		}
 
 		/// <summary>
 		/// Lowers a `#Package` directive. The prescan gathered and validated the program's whole package set and
-		/// BuildOuterAuto emits the single call for it, so a directive in its own right emits nothing. All this does
+		/// the application loads it before auto-execution, so a directive in its own right emits nothing. All this does
 		/// is report one the prescan never visited: such a directive sits below the top level of a script or module,
 		/// and a package declaration buried in a function body would otherwise vanish.
 		/// </summary>
 		private StatementSyntax LowerPackageDirective(DirectiveStmt d)
 		{
-			if (!_packagesSeen.Contains(d))
+			if (!_topLevel.Contains(d))
 				Diag($"{NodeAnchor(d)}#Package must appear at the top level of a script or module, not inside a function, class or block");
 
 			return null;
 		}
 
-		/// <summary>
-		/// Every `#Package` the program declared, for the compiler to resolve at BUILD time (see
-		/// CompilerHelper.ResolvePackages). Exposed rather than emitted, because what the script wrote is a
-		/// constraint and what it resolves to is the answer — and the answer belongs in the built artifact.
-		/// </summary>
-		public IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef> Packages => _packages;
-
-		/// <summary>
-		/// The one call that loads every `#Package` the program declared, or null when it declared none (or when all
-		/// of them were malformed and already reported).
-		/// <para>The package resolution is embedded in the assembly; only load-time error routing is passed here.</para>
-		/// </summary>
-		private StatementSyntax EmitPackageLoad() =>
-			_packages.Count == 0 ? null : ExprStmt(Inv(Access("MainScript.LoadPackages"), BoolLit(_errorStdOutActive)));
-
-		// A user-authored #Error/#Warning message, positioned like every other diagnostic ("[file:]line:col: text") so
-		// it points at the directive rather than the top of the main script. Positioning is also what makes it SAFE:
-		// the reader that splits a diagnostic apart takes the leading line:col, so an unpositioned message that itself
-		// began "10:30:" would be reported as coming from line 10 of the script.
-		private static string DirectiveMessage(DirectiveStmt d, string args, string whenEmpty) =>
-			NodeAnchor(d) + (string.IsNullOrWhiteSpace(args) ? whenEmpty : args.Trim());
-
-		/// <summary>The "[file:]line:col: " prefix of a diagnostic about a node.</summary>
-		private static string NodeAnchor(Node n) =>
-			$"{(n.File != null ? System.IO.Path.GetFileName(n.File) + ":" : "")}{n.Line}:{n.Column}: ";
-
-		private void Warn(string mode, int line, string desc, string file = null) { if (mode != null) _warnings.Add((mode, line, desc, file)); }
-
 		// Runs the enabled warning checks over a module body (the top-level scope) and all nested function/method/
 		// property/lambda scopes. Must run AFTER the user-func/class prescan (so names resolve) and BEFORE lowering.
 		private void AnalyzeWarnings(List<Stmt> body)
 		{
-			if (_warnVarUnset == null && _warnUnreachable == null && _warnLocalSameAsGlobal == null) return;
 			_warnGlobalReadable = null;
 			// What the top level assigns in any form is a global, as is what a function assigns while it is global.
 			var assigned = _scratchListStrings.Get();
@@ -3403,22 +1576,16 @@ namespace Keysharp.Compilation.Syntax
 			_warnAssignedGlobals.Clear();
 			_warnAssignedGlobals.AddRange(assigned);
 			_warnUnsetReads.Clear();
-			HashSet<string> globals = null;
-
-			if (_warnLocalSameAsGlobal != null)
-			{
-				globals = _scratchCaseInsensitiveHashStrings.Get();
-				globals.AddRange(assigned);
-			}
+			var globals = _scratchCaseInsensitiveHashStrings.Get();
+			globals.AddRange(assigned);
 
 			AnalyzeScope(body, null, System.Array.Empty<string>(), globals, topLevel: true);
 			// A read of a global the module assigns is no unset read, which is known once every function is analyzed.
 			foreach (var (read, unheld, global) in _warnUnsetReads)
 				if (!unheld || !_warnAssignedGlobals.Contains(read.Name))
-					Warn(_warnVarUnset, read.Line, $"This {(global ? "global" : "local")} variable appears to never be assigned a value: {read.Name}.", read.File);
+					Warn(WarningKind.VarUnset, read, $"This {(global ? "global" : "local")} variable appears to never be assigned a value: {read.Name}.");
 
-			if (_warnLocalSameAsGlobal != null)
-				_scratchCaseInsensitiveHashStrings.Return(globals);
+			_scratchCaseInsensitiveHashStrings.Return(globals);
 
 			_scratchListStrings.Return(assigned);
 		}
@@ -3428,72 +1595,67 @@ namespace Keysharp.Compilation.Syntax
 		// functions): a nested function or fat-arrow closes over them, so reading one is not "unset" (null at top level).
 		private void AnalyzeScope(List<Stmt> body, Expr arrow, System.Collections.Generic.IEnumerable<string> paramNames, HashSet<string> globals, bool topLevel, HashSet<string> outerProvided = null, bool isStatic = false)
 		{
-			if (_warnUnreachable != null && body != null) CheckUnreachable(body);
+			if (body != null) CheckUnreachable(body);
 			var savedScope = _warnScope;
-			// Names visible to scopes NESTED in this one (this scope's provided plus everything inherited); defaults to
-			// what we inherited so Unreachable-only mode still threads the closure set through untouched.
+			// Names visible to scopes NESTED in this one (this scope's provided plus everything inherited).
 			var visible = outerProvided;
 			FunctionScope scope = null;
-			// VarUnset / LocalSameAsGlobal both need the set of names "provided" in this scope.
-			if (_warnVarUnset != null || (_warnLocalSameAsGlobal != null && !topLevel))
+			// A function's variables are classified as the lowering classifies them, within the function enclosing it. No
+			// import frame is pushed here, so a name a function both imports and assigns counts as its variable, which at
+			// most keeps back a VarUnset warning for a global of that name.
+			var paramLowers = paramNames.ToList();
+			var assigned = _scratchListStrings.Get();
+			scope = topLevel ? new FunctionScope(null) : ClassifyScope(_warnScope, isStatic, paramLowers, null, body, arrow, null, ref assigned);
+			_warnScope = topLevel ? null : scope;
+			// In an assume-global scope every bare name is a GLOBAL, which may be assigned in another scope we can't
+			// see here. We can't locally prove such a global is never assigned, so skip both VarUnset and
+			// LocalSameAsGlobal for this scope's own reads/locals (params still resolve normally).
+			var provided = new HashSet<string>(paramLowers, StringComparer.OrdinalIgnoreCase);
+			if (body != null) foreach (var s in body) CollectProvided(s, provided);
+			if (arrow != null) CollectProvided(arrow, provided);
+			foreach (var fd in scope.Nested) provided.Add(fd.Name);   // named fat arrows among them
+			// What this function assigns while it is global lets a read of a global a function declares stand.
+			foreach (var n in assigned ?? [])
+				if (scope.Find(n).Storage == VarStorage.Global)
+					_warnAssignedGlobals.Add(n);
+			// The top-level scope's names are the module globals, which every nested scope can read (Keysharp resolves
+			// any non-local bare name to a global field, so such a read is never "unset"). CheckReads consults them
+			// directly: copying them into each scope's set was quadratic in the number of callables.
+			if (topLevel) _warnGlobalReadable = provided;
+			// Names readable here = this scope's provided + everything from enclosing scopes (closure capture).
+			var readable = provided;
+			// This scope's own `#import` names (control-flow-nested and direct) are readable here — a reference to an
+			// imported function/type/variable is not "never assigned". Class-body imports arrive via outerProvided.
+			var ownImports = _scratchListImports.Get();
+			if (body != null) foreach (var s in body) { if (s is ImportDirective id) ownImports.Add(id); else CollectNestedImports(s, ownImports); }
+			HashSet<string> imported = null;
+			if (ownImports.Count > 0) AddImportProvidedNames(ownImports, imported = new(StringComparer.OrdinalIgnoreCase));
+			if (outerProvided != null || imported != null)
 			{
-				// A function's variables are classified as the lowering classifies them, within the function enclosing it. No
-				// import frame is pushed here, so a name a function both imports and assigns counts as its variable, which at
-				// most keeps back a VarUnset warning for a global of that name.
-				var paramLowers = paramNames.ToList();
-				var assigned = _scratchListStrings.Get();
-				scope = topLevel ? new FunctionScope(null) : ClassifyScope(_warnScope, isStatic, paramLowers, null, body, arrow, null, ref assigned);
-				_warnScope = topLevel ? null : scope;
-				// In an assume-global scope every bare name is a GLOBAL, which may be assigned in another scope we can't
-				// see here. We can't locally prove such a global is never assigned, so skip both VarUnset and
-				// LocalSameAsGlobal for this scope's own reads/locals (params still resolve normally).
-				var provided = new HashSet<string>(paramLowers, StringComparer.OrdinalIgnoreCase);
-				if (body != null) foreach (var s in body) CollectProvided(s, provided);
-				if (arrow != null) CollectProvided(arrow, provided);
-				foreach (var fd in scope.Nested) provided.Add(fd.Name);   // named fat arrows among them
-				// What this function assigns while it is global lets a read of a global a function declares stand.
-				foreach (var n in assigned ?? [])
-					if (scope.Find(n).Storage == VarStorage.Global)
-						_warnAssignedGlobals.Add(n);
-				// The top-level scope's names are the module globals, which every nested scope can read (Keysharp resolves
-				// any non-local bare name to a global field, so such a read is never "unset"). CheckReads consults them
-				// directly: copying them into each scope's set was quadratic in the number of callables.
-				if (topLevel) _warnGlobalReadable = provided;
-				// Names readable here = this scope's provided + everything from enclosing scopes (closure capture).
-				var readable = provided;
-				// This scope's own `#import` names (control-flow-nested and direct) are readable here — a reference to an
-				// imported function/type/variable is not "never assigned". Class-body imports arrive via outerProvided.
-				var ownImports = _scratchListImports.Get();
-				if (body != null) foreach (var s in body) { if (s is ImportDirective id) ownImports.Add(id); else CollectNestedImports(s, ownImports); }
-				HashSet<string> imported = null;
-				if (ownImports.Count > 0) AddImportProvidedNames(ownImports, imported = new(StringComparer.OrdinalIgnoreCase));
-				if (outerProvided != null || imported != null)
-				{
-					readable = new HashSet<string>(provided, StringComparer.OrdinalIgnoreCase);
-					if (outerProvided != null) readable.UnionWith(outerProvided);
-					if (imported != null) readable.UnionWith(imported);
-				}
-				if (_warnVarUnset != null && !scope.AssumeGlobal)
-				{
-					var warned = _scratchCaseInsensitiveHashStrings.Get();
-					if (body != null) foreach (var s in body) CheckReads(s, readable, warned);
-					if (arrow != null) CheckReads(arrow, readable, warned);
-					_scratchCaseInsensitiveHashStrings.Return(warned);
-				}
-				// LocalSameAsGlobal compares only THIS scope's own undeclared locals against the globals: as in AHK, a
-				// parameter or a local or static declaration already says the name is meant to be local. A global is any
-				// name FindGlobalVar finds: one the module assigns or declares, its function, class or import, or a built-in
-				// function or class.
-				if (_warnLocalSameAsGlobal != null && !topLevel && globals != null)
-					foreach (var (n, kind) in scope.Kinds)
-						if (kind is VarKind.ImplicitLocal or VarKind.ImplicitStatic
-							&& (globals.Contains(n) || ResolveModuleName(n) is not { Function: null, Class: null, Import: null, Variable: null, Builtin: null }))
-							Warn(_warnLocalSameAsGlobal, 0, $"This local variable has the same name as a global variable: {n}.");
-				// The module globals reach nested scopes through _warnGlobalReadable, so the top level hands down its imports only.
-				visible = topLevel ? imported : readable;
-				_scratchListImports.Return(ownImports);
-				_scratchListStrings.Return(assigned);
+				readable = new HashSet<string>(provided, StringComparer.OrdinalIgnoreCase);
+				if (outerProvided != null) readable.UnionWith(outerProvided);
+				if (imported != null) readable.UnionWith(imported);
 			}
+			if (!scope.AssumeGlobal)
+			{
+				var warned = _scratchCaseInsensitiveHashStrings.Get();
+				if (body != null) foreach (var s in body) CheckReads(s, readable, warned);
+				if (arrow != null) CheckReads(arrow, readable, warned);
+				_scratchCaseInsensitiveHashStrings.Return(warned);
+			}
+			// LocalSameAsGlobal compares only this scope's own undeclared locals against the globals: as in AHK, a
+			// parameter or a local or static declaration already says the name is meant to be local. A global is any
+			// name FindGlobalVar finds: one the module assigns or declares, its function, class or import, or a built-in
+			// function or class.
+			if (!topLevel)
+				foreach (var (n, kind) in scope.Kinds)
+					if (kind is VarKind.ImplicitLocal or VarKind.ImplicitStatic
+						&& (globals.Contains(n) || ResolveModuleName(n) is not { Function: null, Class: null, Import: null, Variable: null, Builtin: null }))
+						Warn(WarningKind.LocalSameAsGlobal, null, $"This local variable has the same name as a global variable: {n}.");
+			// The module globals reach nested scopes through _warnGlobalReadable, so the top level hands down its imports only.
+			visible = topLevel ? imported : readable;
+			_scratchListImports.Return(ownImports);
+			_scratchListStrings.Return(assigned);
 			// Recurse into nested scopes (their bodies are separate scopes), passing this scope's visible names down so
 			// closures over our locals aren't flagged.
 			_warnScope = topLevel ? null : scope;
@@ -3501,14 +1663,6 @@ namespace Keysharp.Compilation.Syntax
 			if (arrow != null) RecurseScopes(arrow, globals, visible);
 			_warnScope = savedScope;
 		}
-
-		private static bool IsFlowTerminator(Stmt s) => s is ReturnStmt or BreakStmt or ContinueStmt or ThrowStmt or GotoStmt;
-
-		// Definitions (function/class/hotkey/hotstring/remap) are hoisted or registered at load regardless of textual
-		// position, and a directive is processed at compile time — none execute in sequence, so they are never
-		// "unreachable" and do not break an unreachable run (e.g. a nested helper `func` defined AFTER a `return`).
-		private static bool IsHoistedOrDirective(Stmt s) =>
-			s is FunctionDecl or ClassDecl or DeclarationSite or HotkeyDef or HotstringDef or RemapDef or DirectiveStmt;
 
 		// Unreachable: an executable statement following a Return/Break/Continue/Throw/Goto at the same level. Hoisted
 		// definitions/directives are skipped (never unreachable); a label is a goto target, so it makes flow reachable
@@ -3520,7 +1674,7 @@ namespace Keysharp.Compilation.Syntax
 			{
 				if (IsHoistedOrDirective(s)) continue;
 				if (s is LabelStmt) { unreachable = false; continue; }
-				if (unreachable) { var at = StmtAnchor(s); Warn(_warnUnreachable, at.Line, "This line will never be executed.", at.File); unreachable = false; }
+				if (unreachable) { var at = StmtAnchor(s); Warn(WarningKind.Unreachable, at, "This line will never be executed."); unreachable = false; }
 				if (IsFlowTerminator(s)) unreachable = true;
 			}
 		}
@@ -3607,9 +1761,6 @@ namespace Keysharp.Compilation.Syntax
 			foreach (var child in ScopeChildren(node)) CheckReads(child, provided, warned);
 		}
 
-		private static bool IsValueKeyword(string name) => System.Text.Ascii.IsValid(name)
-			&& name.ToLowerInvariant() is "this" or "true" or "false" or "unset" or "super";
-
 		// True when a bare name has no binding (so a read of it is statically unset): not a builtin var/func/type, a
 		// user func/class, a value keyword, or a wildcard/inline alias. `moduleVariable` is a variable the module declares or
 		// assigns, whose read is settled once every assignment is known.
@@ -3618,7 +1769,7 @@ namespace Keysharp.Compilation.Syntax
 			moduleVariable = false;
 			if (IsValueKeyword(lower)) return false;
 			if (lower.StartsWith("a_", System.StringComparison.OrdinalIgnoreCase)) return false;   // built-in vars (A_*) — be conservative
-			if (_userFuncByLower.ContainsKey(lower) || _userClassByLower.ContainsKey(lower)) return false;
+			if (ModuleFunctionName(lower) != null || _userClasses.ContainsKey(lower)) return false;
 			if (_inlineAliases.ContainsKey(lower)) return false;
 			// Registered fields include effective imports; only owned module variables need assignment analysis.
 			if (_fields.ContainsKey(lower))
@@ -3668,106 +1819,6 @@ namespace Keysharp.Compilation.Syntax
 				AnalyzeScope(body is Block block ? block.Body : [body], null, ["ThisHotkey"], globals, topLevel: false, outerProvided);
 		}
 
-		// The node a statement-level warning is positioned at — read BOTH its Line and its File, never one from here and
-		// the other from elsewhere (a line number only means anything paired with the file it was counted in). The parser
-		// stamps every statement with the line of its first token (see Parser.ParseStatement), so prefer that; fall back
-		// to digging for a positioned expression in any unstamped node, and to the statement itself when there is none.
-		private static Node StmtAnchor(Stmt s)
-		{
-			if (s.Line != 0) return s;
-			var inner = s switch
-			{
-				ExpressionStmt es => es.Expr,
-				ReturnStmt r => r.Value,
-				ThrowStmt t => t.Value,
-				IfStmt iff => iff.Cond,
-				WhileStmt w => w.Cond,
-				_ => null
-			};
-			return (inner != null ? ExprAnchor(inner) : null) ?? s;
-		}
-		// The first positioned node inside an expression, or null when nothing in it carries a line.
-		private static Node ExprAnchor(Expr e) => e switch
-		{
-			NameExpr n => n.Line != 0 ? n : null,
-			BinaryExpr b => ExprAnchor(b.Left) ?? ExprAnchor(b.Right),
-			UnaryExpr u => ExprAnchor(u.Operand),
-			AssignExpr a => ExprAnchor(a.Target) ?? ExprAnchor(a.Value),
-			CallExpr c => ExprAnchor(c.Callee) ?? (c.Args.Count > 0 && c.Args[0].Value != null ? ExprAnchor(c.Args[0].Value) : null),
-			MemberExpr m => ExprAnchor(m.Target),
-			IndexExpr ix => ExprAnchor(ix.Target),
-			GroupExpr g => ExprAnchor(g.Inner),
-			_ => null
-		};
-
-		// Generates the load-time warning output (one call per warning, per its mode), prepended to the outer auto-exec.
-		private List<StatementSyntax> EmitWarnings()
-		{
-			var stmts = new List<StatementSyntax>();
-			foreach (var (mode, line, desc, nodeFile) in _warnings)
-			{
-				// Main-script nodes carry no file, or the main path itself; only a genuine #include needs naming.
-				var file = string.IsNullOrEmpty(nodeFile) || SourcePathComparer.Equals(nodeFile, _scriptPath) ? null : nodeFile;
-				// Every mode names the #included file a warning came from: its line number counts from that file's
-				// first line, so on its own it points at an unrelated line of the main script.
-				var where = line > 0 && file != null ? $" of {System.IO.Path.GetFileName(file)}" : "";
-				stmts.Add(mode switch
-				{
-					// StdOut uses the editor-friendly "(line) : ==> Warning: …" format so editors can jump to the line
-					// (prefixed with the file path, as AHK does, when the line is not in the main script).
-					"StdOut" => CallStmt("Keysharp.Builtins.Files.FileAppend", Str((line > 0 ? $"{(file != null ? file + " " : "")}({line}) : ==> " : "") + "Warning: " + desc + "\n"), Str("*")),
-					"OutputDebug" => CallStmt("Keysharp.Builtins.Debug.OutputDebug", Str("Warning: " + desc + (line > 0 ? $"\n\nLine: {line}{where}" : ""))),
-					// MsgBox mode shows the standard continuable warning dialog (test-host-aware; see Errors.ShowWarning).
-					_ => CallStmt("Keysharp.Builtins.Errors.ShowWarning", Str("Warning: " + desc + WarnLineContext(line, file, where))),
-				});
-			}
-			return stmts;
-		}
-
-		// The source-line excerpt shown in a #Warn dialog: the offending line marked with ▶, then up to two following
-		// non-blank lines for context, plus a pointer to the docs — mirroring AHK's #Warn warning dialog. `file` is the
-		// #included file the line belongs to (null = the main script), and the excerpt MUST be read from it: quoting the
-		// main script at an included file's line number shows text that has nothing to do with the warning.
-		private string WarnLineContext(int line, string file, string where)
-		{
-			if (line <= 0)
-				return "";
-
-			var lines = SourceLines(file ?? _scriptPath);
-
-			if (lines == null || line > lines.Length)
-				return $"\n\nLine: {line}{where}";
-
-			var sb = new System.Text.StringBuilder("\n\n");
-
-			if (file != null)
-				sb.Append("In ").Append(System.IO.Path.GetFileName(file)).Append(":\n");
-
-			for (int i = line, shown = 0; i <= lines.Length && shown < 3; i++)
-			{
-				var text = lines[i - 1].Trim();
-				if (i != line && text.Length == 0)
-					continue;   // skip blank context lines (matching AHK)
-				sb.Append(i == line ? "▶\t" : "\t").Append(i).Append(": ").Append(text).Append('\n');
-				shown++;
-			}
-			sb.Append("\nFor more details, read the documentation for #Warn.");
-			return sb.ToString();
-		}
-
-		// Lines of a source file, split (and cached) only when a warning actually needs to quote one. Null when its text is
-		// unknown — the caller then falls back to a bare line number rather than misquoting.
-		private string[] SourceLines(string file)
-		{
-			if (!_sourceLines.TryGetValue(file, out var lines))
-				_sourceLines[file] = lines = _sourceTexts.GetValueOrDefault(file)?.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
-
-			return lines;
-		}
-
-		private static BlockSyntax AsBlock(StatementSyntax s) =>
-			s as BlockSyntax ?? SyntaxFactory.Block(s ?? SyntaxFactory.EmptyStatement());
-
 		// ---- expressions ----
 
 		private ExpressionSyntax LowerName(NameExpr n, string lower)
@@ -3782,14 +1833,10 @@ namespace Keysharp.Compilation.Syntax
 				case "false": return BoolLit(false);
 				case "unset": return Null;
 				case "super": return SuperTuple();
-				// A_LineNumber folds to a compile-time literal. A_LineFile for a main-script line follows the
-				// running script path; an included line follows the include for source and .cks runs.
-				case "a_linenumber" when !IsScopeVariable("a_linenumber"): return Num(n.Line.ToString());
+				case "a_linenumber" when !IsScopeVariable("a_linenumber"):
+					return Inv(Access("Keysharp.Runtime.Script.GetSourceLine"), SiteLocation(n));
 				case "a_linefile" when !IsScopeVariable("a_linefile"):
-					if (string.IsNullOrEmpty(n.File) || SourcePathComparer.Equals(n.File, _scriptPath)
-						|| _output == ScriptCompilationOutput.Executable)
-						return Access("Keysharp.Builtins.Accessors.A_ScriptFullPath");
-					return _output == ScriptCompilationOutput.Assembly ? AssemblyLineFile(n.File) : Str(n.File);
+					return Inv(Access("Keysharp.Runtime.Script.GetSourceFile"), SiteLocation(n));
 				// AutoHotkey evaluates a parameter default in the CALLER's frame, so A_ThisFunc there names
 				// the caller -- a name this lowering cannot know, since the default runs in the callee's
 				// prologue. Fold it to "", AutoHotkey's own answer for a top-level call, rather than leave
@@ -3799,20 +1846,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			return NameRef(lower);
-		}
-
-		private ExpressionSyntax AssemblyLineFile(string file)
-		{
-			var directory = _outputDirectory ?? _includeDir;
-			if (string.IsNullOrEmpty(directory))
-				return Access("Keysharp.Builtins.Accessors.A_ScriptFullPath");
-
-			var relative = System.IO.Path.GetRelativePath(directory, file);
-			if (System.IO.Path.IsPathRooted(relative))
-				return Access("Keysharp.Builtins.Accessors.A_ScriptFullPath");
-
-			return Inv(Access("System.IO.Path.GetFullPath"),
-				Inv(Access("System.IO.Path.Combine"), Access("Keysharp.Builtins.Accessors.A_ScriptDir"), Str(relative)));
 		}
 
 		private ExpressionSyntax LowerExpr(Expr e) => _receiverTemps == null ? FullExpression(e) : LowerExprCore(e);
@@ -3860,7 +1893,7 @@ namespace Keysharp.Compilation.Syntax
 							SyntaxFactory.ConditionalExpression(IfTest(LowerExpr(t.Cond)), LowerExpr(t.Then), LowerExpr(t.Else)));
 				// A chain permits only operands followed by ? to be unset.
 				case MemberExpr mem:
-					TrackLoadPackageMember(mem);
+					TrackRuntimeMember(mem);
 					if (ConstantMember(mem) is { } constant) return constant;
 					var opens = OpensFile(mem.Target);
 					var retain = opens || ReadsAddress(mem);
@@ -4078,7 +2111,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 			if (a.Target is not NameExpr tn)
 			{
-				Diag($"unsupported assignment target at {a.Line}:{a.Column}: {a.Target.GetType().Name}" + (a.Target is BinaryExpr be ? $" op={be.Op}" : a.Target is UnaryExpr ue ? $" op={ue.Op}" : ""));
+				Diag($"{NodeAnchor(a)}unsupported assignment target: {a.Target.GetType().Name}" + (a.Target is BinaryExpr be ? $" op={be.Op}" : a.Target is UnaryExpr ue ? $" op={ue.Op}" : ""));
 				return Str("");
 			}
 			if (ResolveWrite(tn, tn.Name, use, a.Op == "??=") is not { } target)
@@ -4130,22 +2163,12 @@ namespace Keysharp.Compilation.Syntax
 		{
 			var flag = NameMangler.StaticInitFlag(_scope.Impl, ++_staticInitCounter);
 			_staticFieldSink.Add(SyntaxFactory.FieldDeclaration(SyntaxFactory.VariableDeclaration(SyntaxFactory.PredefinedType(
-				SyntaxFactory.Token(SyntaxKind.BoolKeyword))).AddVariables(SyntaxFactory.VariableDeclarator(flag)))
+				SyntaxFactory.Token(SyntaxKind.BoolKeyword))).AddVariables(SyntaxFactory.VariableDeclarator(Tok(flag))))
 				.AddModifiers(PrivateTok, StaticTok, SyntaxFactory.Token(SyntaxKind.VolatileKeyword)));
 			assignments.Add(ExprStmt(Assign(Id(flag), BoolLit(true))));
 			return SyntaxFactory.IfStatement(SyntaxFactory.PrefixUnaryExpression(SyntaxKind.LogicalNotExpression, Id(flag)),
 				SyntaxFactory.Block(assignments));
 		}
-
-		// The variable name a declaration item refers to (`x`, `x := v`, `x += v`, `x++`).
-		private static string DeclItemName(Expr item) => item switch
-		{
-			NameExpr n => n.Name,
-			AssignExpr a when a.Target is NameExpr tn => tn.Name,
-			UnaryExpr u when (u.Op == "++" || u.Op == "--") && u.Operand is NameExpr un => un.Name,
-			_ => null
-		};
-
 
 		// a && b -> (KS_temp = a, IfTest(KS_temp) ? b : KS_temp);  a || b -> (KS_temp = a, IfTest(KS_temp) ? KS_temp : b).
 		// The temp captures the left operand once; the right is only evaluated when needed (true short-circuit),
@@ -4195,19 +2218,6 @@ namespace Keysharp.Compilation.Syntax
 				case "~": return propagate ? PropagateUnary(u.Operand, value => Op("BitwiseNot", value)) : Op("BitwiseNot", LowerExpr(u.Operand));
 				default: Diag($"unary '{u.Op}' not yet lowerable"); return Str("");
 			}
-		}
-
-		// `obj.name[args]` and `obj.%name%[args]` address the parameterized property itself, as the read folds them into
-		// GetPropertyValue(obj, name, args), so a write reaches its setter, COM propput or __Set with the index.
-		private static bool IsMemberIndex(IndexExpr ie, out Expr owner, out Expr dynamicName, out string name, bool allowOptional = false)
-		{
-			(owner, dynamicName, name) = ie.NullConditional || ie.Args.Count == 0 ? default : ie.Target switch
-			{
-				MemberExpr m when allowOptional || !m.NullConditional => (m.Target, (Expr)null, m.Name),
-				DynMemberExpr d when allowOptional || !d.NullConditional => (d.Target, d.NameExpr, null),
-				_ => default((Expr, Expr, string))
-			};
-			return owner != null;
 		}
 
 		// Postfix saves the value before applying the operator; receivers, indices and getters run once.
@@ -4272,7 +2282,7 @@ namespace Keysharp.Compilation.Syntax
 				case DerefExpr dr:
 					var operation = SyntaxFactory.ParenthesizedLambdaExpression()
 						.WithParameterList(SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(new[]
-						{ SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_operand")), SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_unused")) })))
+						{ SyntaxFactory.Parameter(Tok("KS_operand")), SyntaxFactory.Parameter(Tok("KS_unused")) })))
 						.WithExpressionBody(Op(op, Id("KS_operand")));
 					return Op("DerefUpdate", DerefScope, DerefTarget(dr.Name), operation, Null, BoolLit(u.Postfix));
 				default:
@@ -4292,44 +2302,6 @@ namespace Keysharp.Compilation.Syntax
 			return Op("MultiStatement", pre);
 		}
 
-		// IsSet(expr) must not throw when expr is an unset property/index/call: rewrite the argument's
-		// GetPropertyValue/GetIndex/Invoke to its *OrNull variant (which yields null instead of erroring),
-		// then IsSet's plain null-check works. Mirrors the canonical RewriteIsSetArgumentList.
-		private static readonly Dictionary<string, string> IsSetOrNull = new(System.StringComparer.Ordinal)
-		{ { "GetPropertyValue", "GetPropertyValueOrNull" }, { "GetIndex", "GetIndexOrNull" }, { "Invoke", "InvokeOrNull" },
-		  { "DerefGet", "DerefGetOrNull" } };
-
-		// The same rewrite for a fat-arrow body, for its outermost call alone. AutoHotkey v2.1 lets a fat arrow return
-		// the no value a call gave it, and raises for an item or property read which has none, as a block body does.
-		private static readonly Dictionary<string, string> ArrowOrNull = new(System.StringComparer.Ordinal)
-		{ { "Invoke", "InvokeOrNull" } };
-
-		// Groups and sequences preserve the final result; only explicit ? crosses an optional chain's conditional.
-		private static ExpressionSyntax RewriteToOrNull(ExpressionSyntax e, Dictionary<string, string> map = null, bool throughChain = false)
-		{
-			if (e is ParenthesizedExpressionSyntax paren)
-				return paren.WithExpression(RewriteToOrNull(paren.Expression, map, throughChain));
-			if (throughChain && e is ConditionalExpressionSyntax conditional)
-				return conditional.WithWhenTrue(RewriteToOrNull(conditional.WhenTrue, map, true))
-					.WithWhenFalse(RewriteToOrNull(conditional.WhenFalse, map, true));
-			if (e is not InvocationExpressionSyntax inv || inv.Expression is not MemberAccessExpressionSyntax ma)
-				return e;
-			if ((map ?? IsSetOrNull).TryGetValue(ma.Name.Identifier.Text, out var orNull))
-				return inv.WithExpression(ma.WithName(SyntaxFactory.IdentifierName(orNull)));
-			// The name InvokeAs carries is for the error this form does not raise.
-			if (ma.Name.Identifier.Text == "InvokeAs")
-				return inv.WithExpression(ma.WithName(SyntaxFactory.IdentifierName("InvokeOrNull")))
-					.WithArgumentList(inv.ArgumentList.WithArguments(inv.ArgumentList.Arguments.Replace(inv.ArgumentList.Arguments[1], SyntaxFactory.Argument(Null))));
-			if (ma.Name.Identifier.Text == "MultiStatement" && inv.ArgumentList.Arguments.Count > 0)
-			{
-				var args = inv.ArgumentList.Arguments;
-				var result = args[^1];
-				return inv.WithArgumentList(inv.ArgumentList.WithArguments(
-					args.Replace(result, result.WithExpression(RewriteToOrNull(result.Expression, map, throughChain)))));
-			}
-			return e;
-		}
-
 		// An expression whose unset result must not raise, either because the value is discarded (a statement, or a
 		// non-final item of a sequence) or because it becomes this function's own no-value return (a tail call, which
 		// propagates an implicit blank-unset return). Lowering a call the way a call-as-statement is lowered yields
@@ -4346,7 +2318,7 @@ namespace Keysharp.Compilation.Syntax
 		// build time across the whole built-in surface, which is where named arguments are most used.
 		private void CheckNamedArgs(CallExpr c)
 		{
-			if (_warnNamedArg == null || c.Callee is not NameExpr ne) return;
+			if (c.Callee is not NameExpr ne) return;
 
 			// Nothing to check unless the call actually names something. This runs for every bare-name call in the
 			// program, and resolving the callee below forces the callee's parameter map to be built -- so the test
@@ -4365,9 +2337,13 @@ namespace Keysharp.Compilation.Syntax
 			// The names the callee accepts, in parameter order -- the ordering matters, because a name resolving to
 			// a position the positional arguments already covered is the "supplied twice" case. A VARIADIC callee absorbs
 			// any name it does not declare and hands it on (see NamedArgBinder.Bind), so it leaves nothing to warn about.
-			var names = ParamNames(ResolveTarget(lower));
+			var target = ResolveTarget(lower);
+			var names = ParamNames(target);
 
 			if (names == null) return;
+			// Another module's are compared without case, as the surface has them, and spelled by the link step.
+			var shown = target is { Module: >= 0 and var owner, Decl: null } && (target.Function != null || target.Class != null)
+				? names.Select((_, index) => MarkParameter(owner, index, target.Class?.Name ?? target.Name ?? lower)).ToList() : names;
 
 			var at = ExprAnchor(c);   // carries the file too, so an #included call site reports its own path
 			// Positional arguments cover the leading parameters one for one -- but an OMITTED slot (`f(, x: 1)`)
@@ -4388,11 +2364,11 @@ namespace Keysharp.Compilation.Syntax
 				// The same two messages the runtime binder raises, from the same builders -- the warning and the
 				// error a script hits for one mistake must not read differently.
 				if (at1 < 0)
-					Warn(_warnNamedArg, at?.Line ?? 0,
-						 Keysharp.Internals.Invoke.NamedArgBinder.UnknownNameMessage(a.Name, ne.Name, names), at?.File);
+					Warn(WarningKind.NamedArg, at,
+						 Keysharp.Internals.Invoke.NamedArgBinder.UnknownNameMessage(a.Name, ne.Name, shown));
 				else if (at1 < positional && c.Args[at1].Value != null)
-					Warn(_warnNamedArg, at?.Line ?? 0,
-						 Keysharp.Internals.Invoke.NamedArgBinder.SuppliedTwiceMessage(a.Name, ne.Name), at?.File);
+					Warn(WarningKind.NamedArg, at,
+						 Keysharp.Internals.Invoke.NamedArgBinder.SuppliedTwiceMessage(a.Name, ne.Name));
 			}
 		}
 
@@ -4410,39 +2386,19 @@ namespace Keysharp.Compilation.Syntax
 
 			if (ps != null)
 				return ps.Any(p => p.Variadic) ? null : ps.Select(p => p.Name).ToList();
-			var inline = target?.InlineDeclaration switch
+			if (target?.InlineDeclaration is TypeDeclarationSyntax inlineType && InlineConstructor(inlineType) is { } inline)
+				return InlineParameterNames(inline, true);
+
+			// Another module's function or class, as the surface has its shape. An anonymous parameter has no name a call
+			// can give.
+			if (target?.Function != null || target?.Class != null)
 			{
-				MethodDeclarationSyntax method => method,
-				TypeDeclarationSyntax inlineType => inlineType.Members.OfType<MethodDeclarationSyntax>().FirstOrDefault(method =>
-					IsScriptVisible(method) && !InlineFacts(method).Hidden && !method.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword))
-					&& method.Identifier.ValueText == "__New"),
-				_ => null
-			};
-			if (inline != null)
-				return inline.ParameterList.Parameters.Any(IsObjectParams) ? null
-					: inline.ParameterList.Parameters.Select(parameter => InlineDeclaredName(parameter, parameter.Identifier.ValueText)).ToList();
+				var names = target.Function != null ? target.Function.Parameters : target.Class.Constructor;
+				return names.IsDefault ? null : [.. names];
+			}
 
 			return target?.Builtin is { } builtin && !(builtin is Type type && Script.IsModule(type))
 				? BuiltinParamNames(builtin) : null;
-		}
-
-		// The names a built-in function, or a built-in class's __New, binds by name, from the SAME MethodPropertyHolder
-		// the runtime binder uses, so the two cannot disagree (the receiver and the variadic tail are excluded there,
-		// once). Null when there is nothing to check: no function or class, or a variadic one.
-		private static List<string> BuiltinParamNames(System.Reflection.MemberInfo builtin)
-		{
-			var method = builtin switch
-			{
-				System.Reflection.MethodInfo function => function,
-				Type cls => Keysharp.Internals.Invoke.MethodPropertyHolder.FindConstructor(cls),
-				_ => null
-			};
-
-			if (method == null)
-				return null;
-
-			var mph = Keysharp.Internals.Invoke.MethodPropertyHolder.GetOrAdd(method);
-			return mph.variadicParamIndex >= 0 ? null : mph.ParamScan.Where(e => !e.Variadic).Select(e => e.Name).ToList();
 		}
 
 		private ExpressionSyntax LowerCall(CallExpr c, bool statement)
@@ -4451,8 +2407,9 @@ namespace Keysharp.Compilation.Syntax
 			// A statically visible imperative call does: a literal provider prefix is precise, while computed package
 			// names conservatively carry NuGet and let an unanticipated provider report its normal runtime error.
 			if (c.Callee is MemberExpr member && IsLoadPackageMember(member))
-				_ = _requiredProviders.Add(LoadPackageProvider(c));
-			if (c.Callee is MemberExpr calledMember && !IsLoadPackageMember(calledMember)) TrackLoadPackageMember(calledMember);
+				_result.Providers.Add(LoadPackageProvider(c));
+			else if (c.Callee is MemberExpr runtimeMember)
+				TrackRuntimeMember(runtimeMember);
 
 			if (c.Args.Count != 0) CheckNamedArgs(c);
 
@@ -4503,25 +2460,28 @@ namespace Keysharp.Compilation.Syntax
 		private bool WrittenOtherwise(NameExpr callee) => !IsValueKeyword(callee.Name) && ResolveTarget(callee.Name) switch
 		{
 			null => true,
+			// The code holds no other file's spelling, so such a call always passes the name as it is written.
+			{ Function: { IsCompiled: false, Field: not null, Spelling: null } } => true,
 			var target => FunctionName(target) is { } name && name != callee.Name
 		};
 
 		private static string FunctionName(NameTarget target) => target switch
 		{
 			{ Decl: FunctionDecl function } => function.Name,
+			{ Function.Spelling: { } spelling } => spelling,
 			{ Builtin: System.Reflection.MethodInfo method } => Script.GetUserDeclaredName(method) ?? method.Name,
 			_ => null
 		};
 
 		// Only an import makes a name constant, and most scripts have none, which spares them resolving every receiver twice.
-		private bool HasImports => _importMembers.Count != 0 || _importScopes.Count != 0 || _ahkModule != null;
+		private bool HasImports => _importMembers.Count != 0 || _importScopes.Count != 0 || _surface.Ahk >= 0;
 
 		// The field holding the function a chain of constants reaches, which a read-only module name cannot change, so a call
 		// need not look it up. Null for what only the receiver can answer: a variable, a class, a property, a #CSharp member, a
 		// name the module does not declare and a hidden built-in, which a dynamic lookup does not find.
 		private ExpressionSyntax FunctionField(NameTarget target) => target switch
 		{
-			{ Module: { } module, Decl: FunctionDecl function } => Access(ModuleOwner(module) + "." + NameMangler.Global(function.Name)),
+			{ Module: >= 0 and var module, Function.Field: { } field } => Access(ModuleOwner(module) + "." + field),
 			{ Builtin: System.Reflection.MethodInfo method } when !method.IsDefined(typeof(PublicHiddenFromUser), false) => BuiltinFieldRef(method),
 			_ => null
 		};
@@ -4563,7 +2523,7 @@ namespace Keysharp.Compilation.Syntax
 				// was built only to read, which IsDerefWrite settles by the callee's spelling.
 				if (Unparen(arg.Value) is DerefExpr deref ? _derefScope == false || MayYieldUnset(deref.Name) : !IsNativeStringVariable(arg.Value)) continue;
 
-				var reference = new UnaryExpr("&", arg.Value, false) { Line = arg.Value.Line, Column = arg.Value.Column, File = arg.Value.File };
+				var reference = At(new UnaryExpr("&", arg.Value, false), arg.Value);
 				_ = _implicitRefs.Add(reference);
 				result ??= new(call.Args);
 				result[i] = new(reference, false, arg.Name, arg.NameExpr);
@@ -4587,23 +2547,6 @@ namespace Keysharp.Compilation.Syntax
 			return temp;
 		}
 
-		// Only a lone argument, as StrPtr takes, or one a literal Str or WStr type precedes can qualify, which rules out
-		// most calls before their callee is resolved.
-		private static bool AtNativeStringPosition(CallExpr call, int i) =>
-			call.Args.Count == 1 || i > 0 && IsLiteralStringType(call.Args[i - 1].Value);
-
-		private static bool IsLiteralStringType(Expr type) => type is LiteralExpr { Kind: LiteralKind.String } literal
-			&& NativeType.Parse(DecodeString(literal.Raw).AsSpan().Trim()) is NativeTypeCode.Str or NativeTypeCode.WStr;
-
-		// The name a naked variable, a parenthesized one or an assignment to one gives, before it is bound.
-		private static NameExpr NakedVariable(Expr value) => value switch
-		{
-			NameExpr name => name,
-			GroupExpr group => NakedVariable(group.Inner),
-			AssignExpr assignment => NakedVariable(assignment.Target),
-			_ => null
-		};
-
 		// A File FileOpen returns straight into a member access is closed where AutoHotkey frees it, at the end of the full
 		// expression, so `FileOpen(p).Handle` stays open for the rest of it.
 		private bool OpensFile(Expr target) => target switch
@@ -4613,10 +2556,6 @@ namespace Keysharp.Compilation.Syntax
 				&& method.DeclaringType == typeof(Keysharp.Builtins.Files),
 			_ => false
 		};
-
-		// The Ptr or Handle of a call's result, kept valid until the full expression ends: `DllCall(f, "ptr", Buffer(16).Ptr)`.
-		private static bool ReadsAddress(MemberExpr member) => Unparen(member.Target) is CallExpr
-			&& (member.Name.Equals("Ptr", System.StringComparison.OrdinalIgnoreCase) || member.Name.Equals("Handle", System.StringComparison.OrdinalIgnoreCase));
 
 		// Keeps a temporary receiver until its full expression ends (see FullExpression), then frees it if it is unreachable.
 		private ExpressionSyntax TemporaryReceiver(Expr target, System.Func<ExpressionSyntax, ExpressionSyntax> access, bool free)
@@ -4642,17 +2581,17 @@ namespace Keysharp.Compilation.Syntax
 
 				var result = NewTemp(false);
 				var name = NewTemp(false);
-				var body = new List<StatementSyntax> { DeclLocal(ObjType, result, Null) };
+				var body = new List<StatementSyntax> { LocalDecl(ObjType, result, Null) };
 				StatementSyntax cleanup = null;
 				foreach (var (temp, free) in _receiverTemps)
 				{
-					body.Add(DeclLocal(ObjType, temp, Null));
+					body.Add(LocalDecl(ObjType, temp, Null));
 					var release = free ? ExprStmt(Op("ReleaseTemporary", Id(result), Id(temp))) : CallStmt("System.GC.KeepAlive", Id(temp));
 					cleanup = cleanup == null ? release : TryFinally(SyntaxFactory.Block(cleanup), SyntaxFactory.Block(release));
 				}
 
 				body.Add(TryFinally(SyntaxFactory.Block(SyntaxFactory.ReturnStatement(Assign(Id(result), value))), SyntaxFactory.Block(cleanup)));
-				_pendingScopeFuncs.Add(SyntaxFactory.LocalFunctionStatement(ObjType, SyntaxFactory.Identifier(name))
+				_pendingScopeFuncs.Add(SyntaxFactory.LocalFunctionStatement(ObjType, Tok(name))
 					.WithParameterList(EmptyParams()).WithBody(SyntaxFactory.Block(body)));
 				return Inv(Id(name));
 			}
@@ -4682,13 +2621,13 @@ namespace Keysharp.Compilation.Syntax
 			return variable.Storage is VarStorage.Local or VarStorage.ByRef || StaticField(lower, variable, writing: false) != null;
 		}
 
-		private void TrackLoadPackageMember(MemberExpr member)
+		private void TrackRuntimeMember(MemberExpr member)
 		{
 			if (IsLoadPackageMember(member))
-				_ = _requiredProviders.Add("nuget");
-			else if (StringComparer.OrdinalIgnoreCase.Equals(member.Name, nameof(Keysharp.Runtime.Module.Import))
-				&& NativeCallTarget(member.Target)?.Builtin is Type type && type == typeof(Keysharp.Runtime.Module))
-				_ = _requiredComponents.Add(ScriptingComponentIds.Compiler);
+				_result.Providers.Add("nuget");
+			else if (StringComparer.OrdinalIgnoreCase.Equals(member.Name, nameof(Module.Import))
+				&& NativeCallTarget(member.Target)?.Builtin is Type type && type == typeof(Module))
+				TrackRuntimeComponent(FindModuleMember(type, member.Name) as System.Reflection.MethodInfo);
 		}
 
 		private string LoadPackageProvider(CallExpr call)
@@ -4708,21 +2647,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			return "nuget";
-		}
-
-		private static bool IsLoadPackageMember(MemberExpr callee)
-		{
-			if (!StringComparer.OrdinalIgnoreCase.Equals(callee.Name, "LoadPackage"))
-				return false;
-
-			var target = callee.Target;
-
-			if (target is NameExpr direct)
-				return StringComparer.OrdinalIgnoreCase.Equals(direct.Name, "Clr");
-
-			return target is MemberExpr { Name: var clr, Target: NameExpr root }
-				   && StringComparer.OrdinalIgnoreCase.Equals(clr, "Clr")
-				   && StringComparer.OrdinalIgnoreCase.Equals(root.Name, "Ks");
 		}
 
 		private ExpressionSyntax LowerObject(ObjectExpr o)
@@ -4799,21 +2723,6 @@ namespace Keysharp.Compilation.Syntax
 			return list;//This is somewhat dangerous, but provides a large reduction in allocations. Revert back to a normal allocation if this ever causes errors.
 		}
 
-		// Splits an argument list at its first NAMED argument, which the parser has already kept trailing. Returns
-		// the positional head; `named` is null when the call names nothing, which is every ordinary call.
-		private static List<Argument> SplitNamed(List<Argument> args, out List<Argument> named)
-		{
-			for (var i = 0; i < args.Count; i++)
-				if (args[i].IsNamed)
-				{
-					named = args.GetRange(i, args.Count - i);
-					return args.GetRange(0, i);
-				}
-
-			named = null;
-			return args;
-		}
-
 		// One `Script.NamedArgs("n1", v1, "n2", v2)` carrying every name of a call, which the callers above append
 		// LAST. That is what lets the runtime find a call's names with a single test on the last element, and every
 		// forwarding hop -- a spread, a variadic collection, Func.Bind -- pass them along without knowing they are
@@ -4878,27 +2787,6 @@ namespace Keysharp.Compilation.Syntax
 			return block;
 		}
 
-		// AHK expands a loop's arguments before the loop sets A_Index, so a header reads the enclosing loop's A_Index and
-		// A_Loop* variables. A header that is not a literal is therefore evaluated into a local ahead of Loops.Push.
-		private static ExpressionSyntax LoopHeader(List<StatementSyntax> header, int id, ExpressionSyntax value)
-		{
-			if (value is LiteralExpressionSyntax)
-				return value;
-
-			var name = "KS_h" + id + "_" + header.Count;
-			header.Add(DeclLocal(ObjType, name, value));
-			return Id(name);
-		}
-
-		// Maps a specialized-loop sub-keyword to its (enumerator method, LoopType) pair.
-		private static readonly Dictionary<string, (string Method, string LoopType)> SpecialLoops = new(System.StringComparer.Ordinal)
-		{
-			{ "parse", ("LoopParse", "Parse") },
-			{ "files", ("LoopFile", "Directory") },
-			{ "read",  ("LoopRead", "File") },
-			{ "reg",   ("LoopRegistry", "Registry") },
-		};
-
 		// Loop Parse/Files/Read/Reg <args>: same Push/while(MoveNext)/Pop shape as LowerLoop, but the enumerator is
 		// the matching Loops.LoopXxx(args) and the pushed LoopType drives A_LoopField/A_LoopFile* accessors. The
 		// enumerator is disposed when the loop ends, so leaving it early closes its file, directory or registry handle.
@@ -4925,24 +2813,6 @@ namespace Keysharp.Compilation.Syntax
 			return LoopBlock(id, frame, loopType, SyntaxFactory.Block(ExprStmt(Assign(Id(ev), enumInit)), loop), sl.Else, header, ev);
 		}
 
-		private static bool IsLoopStmt(Stmt s) => s is WhileStmt or LoopStmt or SpecialLoopStmt or ForStmt;
-
-		// Labels separated from a loop only by non-executing declarations all name that loop.
-		private static List<string> LoopLabels(IReadOnlyList<Stmt> stmts, int index)
-		{
-			List<string> labels = null;
-
-			if (IsLoopStmt(stmts[index]))
-				for (var i = index - 1; i >= 0 && AddsNoLine(stmts[i]); i--)
-					if (stmts[i] is LabelStmt label)
-						(labels ??= []).Add(label.Name);
-
-			return labels;
-
-			static bool AddsNoLine(Stmt s) => s is LabelStmt or FunctionDecl or HotkeyDef or HotstringDef or RemapDef or DirectiveStmt
-				|| s is DeclStmt d && d.Items.All(item => item is NameExpr);
-		}
-
 		// Pushes a loop frame (consuming the labels naming this loop) and returns it.
 		private LoopFrame PushLoop(int id)
 		{
@@ -4952,54 +2822,6 @@ namespace Keysharp.Compilation.Syntax
 			return f;
 		}
 		private void PopLoop() => _loopFrames.RemoveAt(_loopFrames.Count - 1);
-
-		private static StatementSyntax NextLabel(int id) => Label("KS_e" + id + "_next");
-		private static StatementSyntax EndLabel(int id) => Label("KS_e" + id + "_end");
-		private static StatementSyntax Label(string name) => SyntaxFactory.LabeledStatement(name, SyntaxFactory.EmptyStatement());
-		private static StatementSyntax Goto(string label) => SyntaxFactory.GotoStatement(SyntaxKind.GotoStatement, Id(label));
-
-		// Unknown shapes retain the fallback return; reporting an endpoint as unreachable must agree with C#.
-		private static bool EndPointUnreachable(StatementSyntax statement)
-		{
-			switch (statement)
-			{
-				case ReturnStatementSyntax or ThrowStatementSyntax or GotoStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax:
-					return true;
-				case BlockSyntax block:
-					return block.Statements.Count > 0 && EndPointUnreachable(block.Statements[^1]);
-				case UsingStatementSyntax resource:
-					return EndPointUnreachable(resource.Statement);
-				case LabeledStatementSyntax labeled:
-					return EndPointUnreachable(labeled.Statement);
-				case IfStatementSyntax { Else: { } otherwise } branch:
-					return EndPointUnreachable(branch.Statement) && EndPointUnreachable(otherwise.Statement);
-				case SwitchStatementSyntax selection:
-					return selection.Sections.Any(section => section.Labels.Any(label => label is DefaultSwitchLabelSyntax))
-						&& selection.Sections.All(section => section.Statements.LastOrDefault() is { } last
-							&& last is not BreakStatementSyntax && EndPointUnreachable(last));
-				case TryStatementSyntax attempt:
-					if (!EndPointUnreachable(attempt.Block))
-						return false;
-
-					foreach (var handler in attempt.Catches)
-						if (!EndPointUnreachable(handler.Block))
-							return false;
-
-					return true;
-				default:
-					return false;
-			}
-		}
-
-		// A statement list ends where its last statement does; a local function declared after that runs nothing there.
-		private static bool EndPointUnreachable(List<StatementSyntax> statements)
-		{
-			for (var i = statements.Count - 1; i >= 0; i--)
-				if (statements[i] is not LocalFunctionStatementSyntax)
-					return EndPointUnreachable(statements[i]);
-
-			return false;
-		}
 		// A label's C# identifier. A callable declares each name once, and no generated label starts with KS_lbl_.
 		private static string LabelId(ScriptLabel label) => "KS_lbl_" + label.Name;
 
@@ -5098,52 +2920,6 @@ namespace Keysharp.Compilation.Syntax
 
 			if (isBreak) { frame.NeedsEnd = true; return Goto("KS_e" + frame.Id + "_end"); }
 			frame.NeedsNext = true; return Goto("KS_e" + frame.Id + "_next");
-		}
-
-		// A jump's target when the script loads: the text written after the keyword, or the value of a lone literal in the
-		// `keyword(...)` form. False for any other expression, which only a goto takes, and resolves when it runs.
-		private static bool ConstantJumpTarget(JumpStmt jump, out string target)
-		{
-			var expression = Unparen(jump.Expression);
-			target = expression switch
-			{
-				null => jump.Target,
-				LiteralExpr { Kind: LiteralKind.String } literal => DecodeString(literal.Raw),
-				LiteralExpr literal when TryParseAhkInt(literal.Raw, out var value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-				LiteralExpr literal => literal.Raw,
-				_ => null
-			};
-
-			if (target == "")
-				target = null;
-
-			return expression is null or LiteralExpr;
-		}
-
-		// Whether a break or continue target is a loop level, and which. AutoHotkey asks IsNumeric, which takes an optional
-		// `+` and decimal or 0x hex digits, then reads the level with _ttoi, which stops at the x, so `break 0x2` names level 0.
-		private static bool LoopLevel(string target, out int level)
-		{
-			level = 0;
-			var text = target.AsSpan().Trim(" \t");
-
-			if (text.StartsWith("+"))
-				text = text[1..];
-
-			var hex = text.Length > 2 && text[0] == '0' && (text[1] | 0x20) == 'x' && char.IsAsciiHexDigit(text[2]);
-			var digits = hex ? text[2..] : text;
-
-			if (digits.IsEmpty)
-				return false;
-
-			foreach (var c in digits)
-				if (hex ? !char.IsAsciiHexDigit(c) : !char.IsAsciiDigit(c))
-					return false;
-
-			if (!hex)
-				level = int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : int.MaxValue;
-
-			return true;
 		}
 
 		// As in AutoHotkey, a goto is checked when the script loads: its label must be one this function declares, and the jump
@@ -5280,7 +3056,7 @@ namespace Keysharp.Compilation.Syntax
 			var push = Inv(Access("Keysharp.Runtime.Loops.Push"), Access("Keysharp.Runtime.LoopType." + loopType));
 			var block = _scratchListStatements.Get();
 			if (header != null) block.AddRange(header);
-			if (disposedEnumerator != null) block.Add(DeclLocal(Ty("System.Collections.IEnumerator"), disposedEnumerator, Null));
+			if (disposedEnumerator != null) block.Add(LocalDecl(Ty("System.Collections.IEnumerator"), disposedEnumerator, Null));
 			block.Add(elseStmt != null ? LocalDeclVar(info, push) : ExprStmt(push));
 			if (backups != null) block.AddRange(backups);
 			var finallyStmts = _scratchListStatements.Get();
@@ -5433,7 +3209,7 @@ namespace Keysharp.Compilation.Syntax
 		{
 			var ex = "KS_ex" + (++_flowCounter);
 			var report = SyntaxFactory.CatchClause()
-				.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("Keysharp.Builtins.KeysharpException"), SyntaxFactory.Identifier(ex)))
+				.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("Keysharp.Builtins.KeysharpException"), Tok(ex)))
 				.WithBlock(SyntaxFactory.Block(CallStmt("Keysharp.Runtime.Flow.ReportPassed", Id(ex)), SyntaxFactory.ThrowStatement()));
 			// Nested, as an exception thrown by a catch block skips the other catches of its own try statement.
 			return SyntaxFactory.TryStatement().WithBlock(AsBlock(tryStmt)).AddCatches(report);
@@ -5449,7 +3225,7 @@ namespace Keysharp.Compilation.Syntax
 			{
 				var ex = "KS_ex" + (++_flowCounter);
 				catches.Add(SyntaxFactory.CatchClause()
-					.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("Keysharp.Builtins.KeysharpException"), SyntaxFactory.Identifier(ex)))
+					.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("Keysharp.Builtins.KeysharpException"), Tok(ex)))
 					.WithFilter(SyntaxFactory.CatchFilterClause(IsError(Member(Id(ex), "ThrownValue"))))
 					.WithBlock(SyntaxFactory.Block()));
 			}
@@ -5494,14 +3270,10 @@ namespace Keysharp.Compilation.Syntax
 				Inv(Access("Keysharp.Runtime.Flow.EnterCatch"), Id(ex)), block));
 
 			return SyntaxFactory.CatchClause()
-				.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("Keysharp.Builtins.KeysharpException"), SyntaxFactory.Identifier(ex)))
+				.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("Keysharp.Builtins.KeysharpException"), Tok(ex)))
 				.WithFilter(SyntaxFactory.CatchFilterClause(cond))
 				.WithBlock(block);
 		}
-
-		// A classic type test avoids Roslyn's pattern binding for the same isinst instruction.
-		private static ExpressionSyntax IsError(ExpressionSyntax value) =>
-			SyntaxFactory.BinaryExpression(SyntaxKind.IsExpression, value, Ty("Keysharp.Builtins.Error"));
 
 		// A value is a new throw site. A bare throw re-raises the active catch value and therefore lets finally blocks
 		// unwind before OnError; outside a catch it is a continuable Error in Return mode.
@@ -5538,6 +3310,7 @@ namespace Keysharp.Compilation.Syntax
 
 			isStruct = target is { Decl: ClassDecl { IsStruct: true } }
 				|| target?.InlineDeclaration is TypeDeclarationSyntax inline && InlineFacts(inline).StructClass
+				|| target?.Class is { IsStruct: true }
 				|| target is { Builtin: Type builtin } && typeof(Keysharp.Builtins.Struct).IsAssignableFrom(builtin);
 			return target?.Type == null ? null : target;
 		}
@@ -5548,18 +3321,16 @@ namespace Keysharp.Compilation.Syntax
 			var typeName = outerType == null ? NameMangler.ClassType(c.Name) : outerType + "." + NameMangler.ClassType(c.Name);
 			// Rooted, as an `extends` or `catch` inside a class with a nested class of the same name still names this one,
 			// which AutoHotkey resolves globally.
-			if (!_userClassByLower.TryAdd(lower, CurrentModuleOwner + "." + typeName) || _userFuncByLower.ContainsKey(lower))
+			if (ModuleFunctionName(lower) != null || !_userClasses.TryAdd(lower, new(Decl: c, Type: CurrentModuleOwner + "." + typeName)))
 			{
-				Diag($"{NodeAnchor(c)}This class declaration conflicts with an existing declaration: {c.Name}");
+				Diag(c, $"{NodeAnchor(c)}This class declaration conflicts with an existing declaration: {c.Name}");
 				return;
 			}
-			_userClassDeclByLower[lower] = c;
 			if (outerLower == null)   // only top-level classes get a global slot field; nested ones are static props of the parent
 			{
 				var id = NameMangler.Global(c.Name);
 				_fields[lower] = id;
-				_classFieldIds.Add(id);
-				_fieldDecls.Add(Declared(ObjArrowProp(id, TypeSingleton(typeName)), c.Name));
+				if (!_resolvingBases) _fieldDecls.Add(Declared(ObjArrowProp(id, TypeSingleton(typeName)), c.Name));
 			}
 			// Register nested classes under their dotted path (`Outer.Inner` -> `OuterType.InnerType`) so a sibling can
 			// extend them by qualified name (e.g. `class B extends Outer.A`, common in UIA.ahk).
@@ -5568,7 +3339,7 @@ namespace Keysharp.Compilation.Syntax
 
 		// The names a module field's simple name could bind to inside the class instead: its methods' and property
 		// accessors', and those its bases declare, a built-in's read by reflection. Null when C# the lowering cannot see,
-		// such as an inline block or a base not lowered yet, may declare one. The sets are shared and never changed.
+		// such as an inline block or a base in another module or not lowered yet, may declare one. The sets are shared and never changed.
 		private HashSet<string> ClassChainNames(ClassDecl c, NameTarget baseTarget)
 		{
 			if (HasInlineCSharp(c))
@@ -5602,27 +3373,6 @@ namespace Keysharp.Compilation.Syntax
 			}
 		}
 
-		// Members of every accessibility: more than C# lets a derived script class see, never fewer.
-		private static readonly ConcurrentDictionary<Type, HashSet<string>> BuiltinHidingNames = new();
-
-		private static HashSet<string> HidingNames(Type type) => BuiltinHidingNames.GetOrAdd(type, static type =>
-		{
-			const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
-				| System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
-			var names = new HashSet<string>();
-
-			for (var t = type; t != null; t = t.BaseType)
-				foreach (var member in t.GetMembers(flags))
-					if (CanHideModuleField(member.Name))
-						names.Add(member.Name);
-
-			return names;
-		});
-
-		// A module field's C# name has no ASCII capital (NameMangler.Global), or a KS_ prefix no class member has (BuiltinField),
-		// so a name with one cannot hide it.
-		private static bool CanHideModuleField(string name) => !name.AsSpan().ContainsAnyInRange('A', 'Z');
-
 		private MemberDeclarationSyntax LowerClass(ClassDecl c)
 		{
 			var baseType = c.IsStruct ? "Keysharp.Builtins.Struct" : "Keysharp.Builtins.KeysharpObject";
@@ -5640,7 +3390,6 @@ namespace Keysharp.Compilation.Syntax
 
 			var typeName = NameMangler.ClassType(c.Name);
 			var savedBase = _currentClassBase; _currentClassBase = baseType;
-			var savedCompat = _currentCompat;
 			// Static-locals of this class's methods/properties belong to THIS type, not the module class — redirect the
 			// sink so their backing fields are emitted as members of this class (a nested LowerClass redirects again to
 			// its own list and restores to ours). This both scopes them correctly and avoids cross-class name collisions.
@@ -5673,24 +3422,23 @@ namespace Keysharp.Compilation.Syntax
 					Diag($"{NodeAnchor(c)}This property declaration conflicts with an existing property: {property.Name}");
 			_scratchCaseInsensitiveHashStrings.Return(memberNames);
 			// An instance method named like a nested class would collide with that nested C# type, as with the class's own.
-			var memberTypeNames = _scratchCaseSensitiveHashStrings.Get();
+			var memberTypeNames = _scratchCaseInsensitiveHashStrings.Get();
 			memberTypeNames.AddRange(c.Nested.Select(nc => NameMangler.ClassType(nc.Name)));
 			_ = memberTypeNames.Add(typeName);
 			foreach (var m in c.Methods) members.Add(LowerMethod(m, memberTypeNames));
-			_scratchCaseSensitiveHashStrings.Return(memberTypeNames);
+			_scratchCaseInsensitiveHashStrings.Return(memberTypeNames);
 			var operatorType = CurrentTypePath;
 			var instanceOperators = _scratchListExpressions.Get();
 			var staticOperators = _scratchListExpressions.Get();
 			foreach (var method in c.Methods.Where(m => m.IsOperator))
 			{
-				_hasOperatorDeclarations = true;
 				var kind = ResolveOperator(method);
 				(method.Static ? staticOperators : instanceOperators).Add(
 					New("Keysharp.Runtime.OperatorDefinition", Access("Keysharp.Runtime.OperatorKind." + kind),
 						Access(operatorType + "." + OperatorMethodName(method.Static, kind))));
 			}
-			_operatorDeclarations.Add(New("Keysharp.Runtime.OperatorDeclaration", SyntaxFactory.TypeOfExpression(Ty(operatorType)),
-				OperatorDefinitions(instanceOperators), OperatorDefinitions(staticOperators)));
+			_result.Operators.Add(new(SiteOf(c), New("Keysharp.Runtime.OperatorDeclaration", SyntaxFactory.TypeOfExpression(Ty(operatorType)),
+				OperatorDefinitions(instanceOperators), OperatorDefinitions(staticOperators)), c.Methods.Any(m => m.IsOperator)));
 			_scratchListExpressions.Return(staticOperators);
 			_scratchListExpressions.Return(instanceOperators);
 			foreach (var pr in c.Properties) members.AddRange(LowerProperty(pr));
@@ -5704,9 +3452,8 @@ namespace Keysharp.Compilation.Syntax
 			// A class's typed fields are registered on the prototype (DefineStructFieldOnPrototype with the field's class) in the
 			// static initializer, so the runtime knows the struct layout.
 			var typedFields = c.Fields.Where(f => f.TypeExpr != null);
-			_structTypeName = typeName;
 			// Lowered by InitMethod as the static __Init's prologue, once, inside its scope and static-method context.
-			var staticPre = typedFields.Select(StructFieldDefineProp).Where(s => s != null);
+			var staticPre = typedFields.Any() ? StructFieldDefinitions(typedFields) : null;
 			if (statFields.Any() || typedFields.Any() || c.StaticInit.Count > 0)
 				members.Add(InitMethod(NameMangler.StaticInit(), null, c.StaticBackCompat, statFields, staticPre, c.StaticInit, staticCtx: true));
 
@@ -5719,7 +3466,7 @@ namespace Keysharp.Compilation.Syntax
 			_classMemberNames = savedMemberNames;
 			if (classFrame != null) _importScopes.RemoveAt(_importScopes.Count - 1);
 
-			var decl = SyntaxFactory.ClassDeclaration(typeName)
+			var decl = SyntaxFactory.ClassDeclaration(Tok(typeName))
 				.AddModifiers(PublicTok)
 				.WithBaseList(BaseList(baseType))
 				.WithMembers(SyntaxFactory.List(members));
@@ -5730,38 +3477,44 @@ namespace Keysharp.Compilation.Syntax
 			if (!string.Equals(typeName, c.Name, System.StringComparison.Ordinal))
 				decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.UserDeclaredName", Str(c.Name)));
 			_currentClassBase = savedBase;
-			_currentCompat = savedCompat;
 			_scratchListMembers.Return(members);
 			return decl;
+		}
+
+		// Registers each typed struct field on the prototype, which the static initializer looks up once.
+		private IEnumerable<StatementSyntax> StructFieldDefinitions(IEnumerable<ClassField> fields)
+		{
+			// In full, as a class nested in a base would hide the simple name, and only that base's file says whether one is.
+			yield return LocalDecl(ObjType, StructPrototypeLocal, SyntaxFactory.ElementAccessExpression(Access("MainScript.Vars.Prototypes"))
+				.WithArgumentList(SyntaxFactory.BracketedArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(SyntaxFactory.TypeOfExpression(Ty(CurrentTypePath)))))));
+			foreach (var field in fields)
+				yield return StructFieldDefineProp(field);
 		}
 
 		// Registers a typed struct field on the prototype. The type expression is evaluated at runtime in the
 		// class's static initializer, as required by v2.1-alpha.30.
 		private StatementSyntax StructFieldDefineProp(ClassField f)
 		{
-			var proto = SyntaxFactory.ElementAccessExpression(Access("MainScript.Vars.Prototypes"))
-				.WithArgumentList(SyntaxFactory.BracketedArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(SyntaxFactory.TypeOfExpression(Ty(_structTypeName))))));
+			var proto = Id(StructPrototypeLocal);
 			var typeValue = LowerExpr(f.TypeExpr);
 
 			// Pass the #StructPack alignment as a 4th argument when one is in effect (0 = default packing), and a union
 			// member's shared offset as a 5th.
-			ExpressionSyntax[] args = f.OffsetOf != null ? [proto, Str(f.Name), typeValue, Num(f.Pack.ToString(System.Globalization.CultureInfo.InvariantCulture)), Str(f.OffsetOf)]
-				: f.Pack != 0 ? [proto, Str(f.Name), typeValue, Num(f.Pack.ToString(System.Globalization.CultureInfo.InvariantCulture))]
+			var pack = f.Pack.ToString(System.Globalization.CultureInfo.InvariantCulture);
+			ExpressionSyntax[] args = f.OffsetOf != null ? [proto, Str(f.Name), typeValue, Num(pack), Str(f.OffsetOf)]
+				: f.Pack != 0 ? [proto, Str(f.Name), typeValue, Num(pack)]
 				: [proto, Str(f.Name), typeValue];
 			return ExprStmt(Inv(Access("Keysharp.Builtins.Objects.DefineStructFieldOnPrototype"), args));
 		}
 
-		private static bool HasInlineCSharp(ClassDecl c) =>
-			c.CSharpBlocks != null || c.Nested.Any(HasInlineCSharp);
-
 		// __Init / static__Init: optionally chain the base prototype's __Init, then run extra prologue statements
 		// (typed struct-field registrations) and set each field.
-		private MemberDeclarationSyntax InitMethod(string name, string baseProtoType, bool? backCompat, IEnumerable<ClassField> fields,
+		private MemberDeclarationSyntax InitMethod(string name, string baseProtoType, SourceMode backCompat, IEnumerable<ClassField> fields,
 			IEnumerable<StatementSyntax> prologue = null, List<Stmt> extra = null, bool staticCtx = false)
 		{
 			var savedStamped = _stamped; _stamped = false;
 			var savedCompat = _currentCompat;
-			_currentCompat = ModeVersion(backCompat);
+			_currentCompat = ModeVersion(ResolvedMode(backCompat));
 			var fieldList = fields as IList<ClassField> ?? fields.ToList();
 			var extraList = extra;
 			var savedThisFuncName = _currentThisFuncName;
@@ -5836,20 +3589,10 @@ namespace Keysharp.Compilation.Syntax
 				_inMethod = savedM; _currentMethodStatic = savedS;
 			}
 			stmts.Add(SyntaxFactory.ReturnStatement(Str("")));
-			int execStart = setupEnd, execEnd = stmts.Count;
-			// Temps an initializer needed (postfix ++/--, compound member assignment) belong to THIS scope.
-			for (int i = _scopeTemps.Count - 1; i >= 0; i--) stmts.Insert(0, DeclLocal(ObjType, _scopeTemps[i], Null));
-			execStart += _scopeTemps.Count; execEnd += _scopeTemps.Count;
-			stmts.AddRange(_pendingScopeFuncs);   // fat-arrow field values become local funcs that capture @this
-			stmts.InsertRange(setupEnd + _scopeTemps.Count, _pendingScopeClosureInits);
-			execStart += _pendingScopeClosureInits.Count; execEnd += _pendingScopeClosureInits.Count;
-			declared.Add(Receiver());
-			WrapBodyWithKeepAlive(stmts, declared, _scopeKeptTemps, execStart, execEnd);
-			InitializeParameters(stmts, [Receiver()]);
-			if (_stamped && DebugInstrumentation)
-				for (var i = 0; i < stmts.Count; i++) stmts[i] = (StatementSyntax)LeaveRewriter.Instance.Visit(stmts[i]);
-			if (_stamped) stmts.Insert(0, LocationDecl);
-			var block = Settle(SyntaxFactory.Block(stmts));
+			// A static initializer's receiver is the class object, which the statics table keeps for the whole run. An
+			// instance initializer's can be its last reference, as when a script calls __Init itself.
+			if (!staticCtx) declared.Add(Receiver());
+			var block = FinishCallableBody(stmts, setupEnd, setupEnd, declared, [Receiver()]);
 			_settlement = savedSettlement;
 			_derefScope = savedDeref;
 			_derefReferences = savedDerefReferences;
@@ -5884,21 +3627,6 @@ namespace Keysharp.Compilation.Syntax
 			return ExprStmt(Op("SetPropertyValue", LocalValue(Receiver()), Str(f.Name), v));
 		}
 
-		private static string OperatorMethodName(bool isStatic, Keysharp.Runtime.OperatorKind kind) =>
-			(isStatic ? "KS_StaticOperator" : "KS_Operator") + kind;
-
-		private static ExpressionSyntax OperatorDefinitions(IReadOnlyList<ExpressionSyntax> definitions) =>
-			definitions.Count == 0 ? Null : SyntaxFactory.ArrayCreationExpression(
-				ArrayOf(Ty("Keysharp.Runtime.OperatorDefinition")),
-				SyntaxFactory.InitializerExpression(SyntaxKind.ArrayInitializerExpression, SyntaxFactory.SeparatedList(definitions)));
-
-		private static Keysharp.Runtime.OperatorKind ResolveOperator(ClassMethod method)
-		{
-			if (method.IsOperator && Keysharp.Runtime.OperatorCatalog.TryResolve(method.Name, method.Params.Count + 1, out var kind))
-				return kind;
-			throw new InvalidOperationException($"Invalid operator AST '{method.Name}' with {method.Params.Count} explicit parameters.");
-		}
-
 		private MemberDeclarationSyntax LowerMethod(ClassMethod m, HashSet<string> typeNames)
 		{
 			var (paramLowers, byRefParams) = ParamSets(m.Params, hasReceiver: true);
@@ -5911,7 +3639,7 @@ namespace Keysharp.Compilation.Syntax
 			var saved = _inMethod; _inMethod = true;
 			var savedStatic = _currentMethodStatic; _currentMethodStatic = m.Static;
 			var savedCompat = _currentCompat;
-			_currentCompat = ModeVersion(m.BackCompat);
+			_currentCompat = ModeVersion(ResolvedMode(m.BackCompat));
 			var body = LowerCallableBody(paramLowers, m.Body, m.ArrowBody, implName,
 				thisFuncName, out var scope, byRefParams, m.Params);
 			_inMethod = saved; _currentMethodStatic = savedStatic;
@@ -5920,56 +3648,41 @@ namespace Keysharp.Compilation.Syntax
 			_currentCompat = savedCompat;
 			var parameters = ParamDecls(m.Params, includeThis: true);
 			if (m.IsOperator && m.Params.Count == 0)
-				parameters = parameters.AddParameters(SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_operatorRight")).WithType(ObjType));
+				parameters = parameters.AddParameters(SyntaxFactory.Parameter(Tok("KS_operatorRight")).WithType(ObjType));
 			return ObjMethod(implName, parameters, body, attrs);
 		}
 
 		private List<MemberDeclarationSyntax> LowerProperty(ClassProperty pr)
 		{
-			var savedCompat = _currentCompat;
 			var result = _scratchListMembersDangerous.Get();
 			result.Clear();
 			var (idxLowers, byRefParams) = ParamSets(pr.Params, hasReceiver: true);
 			if (pr.HasSet && idxLowers.Contains("value"))
 				Diag($"This property parameter declaration conflicts with the setter's value parameter: {pr.Name}");
-			ParameterSyntax[] IdxParams() => ParamDecls(pr.Params, includeThis: false).Parameters.ToArray();
 			// A static property's accessors get the ClassStaticPrefix (registered on the class's static object); `this`
 			// inside them is the static class object. Otherwise identical to instance-property accessors.
-			var getterName = pr.Static ? NameMangler.StaticGetter(pr.Name) : NameMangler.Getter(pr.Name);
-			var setterName = pr.Static ? NameMangler.StaticSetter(pr.Name) : NameMangler.Setter(pr.Name);
-
-			if (pr.HasGet)
-			{
-				_currentCompat = ModeVersion(pr.GetBackCompat);
-				var thisFuncName = ClassMemberFuncName(pr.Name, pr.Static) + ".Get";
-				var savedM = _inMethod; var savedS = _currentMethodStatic; _inMethod = true; _currentMethodStatic = pr.Static;
-				var body = LowerCallableBody(new HashSet<string>(idxLowers, StringComparer.OrdinalIgnoreCase), pr.GetBody, pr.GetArrow, getterName,
-					thisFuncName, out var scope, byRefParams, pr.Params);
-				_inMethod = savedM; _currentMethodStatic = savedS;
-				var ps = SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(Prepend(ThisParam(), IdxParams())));
-				result.Add(ObjMethod(getterName, ps, body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. CompatAttr(), .. scope.Labels]));
-			}
-			if (pr.HasSet)
-			{
-				_currentCompat = savedCompat;
-				_currentCompat = ModeVersion(pr.SetBackCompat);
-				var thisFuncName = ClassMemberFuncName(pr.Name, pr.Static) + ".Set";
-				var setParams = new HashSet<string>(idxLowers, StringComparer.OrdinalIgnoreCase) { "value" };
-				var savedM = _inMethod; var savedS = _currentMethodStatic; _inMethod = true; _currentMethodStatic = pr.Static;
-				var body = LowerCallableBody(setParams, pr.SetBody, pr.SetArrow, setterName,
-					thisFuncName, out var scope, byRefParams, pr.Params);
-				_inMethod = savedM; _currentMethodStatic = savedS;
-				var idx = IdxParams();
-				_scratchPropertyAll.Clear();
-				_scratchPropertyAll.Add(ThisParam());
-				_scratchPropertyAll.AddRange(idx);
-				_scratchPropertyAll.Add(SyntaxFactory.Parameter(SyntaxFactory.Identifier(NameMangler.Escape("value"))).WithType(ObjType));
-				result.Add(ObjMethod(setterName, SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(_scratchPropertyAll)),
-					body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. CompatAttr(), .. scope.Labels]));
-			}
-			_currentCompat = savedCompat;
+			if (pr.HasGet) Accessor(true);
+			if (pr.HasSet) Accessor(false);
 			_scratchListMembersDangerous.Return(result);//Dangerous: the caller must immediately use the returned list and not hold it across another LowerProperty call.
 			return result;
+
+			void Accessor(bool getter)
+			{
+				var name = getter ? pr.Static ? NameMangler.StaticGetter(pr.Name) : NameMangler.Getter(pr.Name)
+					: pr.Static ? NameMangler.StaticSetter(pr.Name) : NameMangler.Setter(pr.Name);
+				var thisFuncName = ClassMemberFuncName(pr.Name, pr.Static) + (getter ? ".Get" : ".Set");
+				var savedCompat = _currentCompat;
+				_currentCompat = ModeVersion(ResolvedMode(getter ? pr.GetBackCompat : pr.SetBackCompat));
+				var parameters = new HashSet<string>(idxLowers, StringComparer.OrdinalIgnoreCase);
+				if (!getter) parameters.Add("value");
+				var savedM = _inMethod; var savedS = _currentMethodStatic; _inMethod = true; _currentMethodStatic = pr.Static;
+				var body = LowerCallableBody(parameters, getter ? pr.GetBody : pr.SetBody, getter ? pr.GetArrow : pr.SetArrow, name,
+					thisFuncName, out var scope, byRefParams, pr.Params);
+				_inMethod = savedM; _currentMethodStatic = savedS;
+				result.Add(ObjMethod(name, ParamDecls(pr.Params, includeThis: true, setter: !getter),
+					body, [Attr("Keysharp.Runtime.UserDeclaredName", Str(pr.Name)), .. CompatAttr(), .. scope.Labels]));
+				_currentCompat = savedCompat;
+			}
 		}
 
 		// ---- functions ----
@@ -6003,11 +3716,11 @@ namespace Keysharp.Compilation.Syntax
 			bool hadAlias = aliasInBody && _inlineAliases.TryGetValue(selfName, out savedAlias);
 			if (aliasInBody) _inlineAliases[selfName] = () => ArrowSelfRef(implName);
 			var savedCompat = _currentCompat;
-			_currentCompat = ModeVersion(fa.BackCompat);
+			_currentCompat = ModeVersion(ResolvedMode(fa.BackCompat));
 			var body = LowerCallableBody(paramLowers, fa.BlockBody, fa.BlockBody == null ? fa.Body : null, implName,
 				thisFuncName, out var scope, byRefParams, fa.Params, capturing: true);
 			if (aliasInBody) { if (hadAlias) _inlineAliases[selfName] = savedAlias; else _inlineAliases.Remove(selfName); }
-			var localFunction = SyntaxFactory.LocalFunctionStatement(ObjType, SyntaxFactory.Identifier(implName))
+			var localFunction = SyntaxFactory.LocalFunctionStatement(ObjType, Tok(implName))
 				.WithParameterList(ParamDecls(fa.Params, includeThis: false))
 				.WithBody(body);
 			// Always stamped, "" for an anonymous lambda: Roslyn renames a local function to `<Outer>g__name|n_m`,
@@ -6057,11 +3770,11 @@ namespace Keysharp.Compilation.Syntax
 			var implName = "FN_" + nameLower + "_" + (++_lambdaCounter);
 			var (paramLowers, byRefParams) = ParamSets(fd.Params);
 			var savedCompat = _currentCompat;
-			_currentCompat = ModeVersion(fd.BackCompat);
+			_currentCompat = ModeVersion(ResolvedMode(fd.BackCompat));
 			var body = LowerCallableBody(paramLowers, fd.Body, fd.ArrowBody, implName, fd.Name,
 				out var scope, byRefParams, fd.Params, capturing: true, staticNested: fd.Static);
 			(_scope.Functions ??= new(StringComparer.OrdinalIgnoreCase))[nameLower] = scope;
-			var fn = SyntaxFactory.LocalFunctionStatement(ObjType, SyntaxFactory.Identifier(implName))
+			var fn = SyntaxFactory.LocalFunctionStatement(ObjType, Tok(implName))
 				.WithParameterList(ParamDecls(fd.Params, includeThis: false))
 				.WithBody(body)
 				.AddAttributeLists([Attr("Keysharp.Runtime.UserDeclaredName", Str(fd.Name)),
@@ -6074,65 +3787,13 @@ namespace Keysharp.Compilation.Syntax
 			return local;
 		}
 
-		// ---- hotkeys / hotstrings / remaps ----
-
-		private static readonly ExpressionSyntax UintZero = SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(0u));
-		private const string CopilotDeclarationAlias = "Copilot";
-		private const string CopilotDeclarationChord = "<#<+F23";
-		private const uint CopilotFirmwareModifiersLR = KeyboardUtils.MOD_LWIN | KeyboardUtils.MOD_LSHIFT;
-
-		// Restores a dangling backtick and resolves AHK escapes in a trigger (matches the canonical
-		// VisitHotkey/VisitHotstring trigger handling). The `::` is its own token, so there is none to strip.
-		private static string ProcessTriggerText(string trigger)
-		{
-			var t = trigger;
-			if (t.Length > 0 && t[^1] == '`' && (t.Length < 2 || t[^2] != '`')) t += '`';
-			return Keysharp.Parsing.Parser.EscapedString(t);
-		}
-
-		// Copilot is a declaration-time convenience alias, not a key name. Expanding it here keeps runtime
-		// APIs such as Send, KeyWait, GetKeyState and Hotkey() honest while still allowing the concise spelling
-		// in static hotkeys, custom combinations and remaps. Match a complete identifier only, so an ordinary
-		// name such as MyCopilot is left untouched.
-		private static string ExpandCopilotDeclarationAlias(string text, out bool usedAlias)
-		{
-			usedAlias = false;
-			var searchFrom = 0;
-
-			while (searchFrom < text.Length)
-			{
-				var index = text.IndexOf(CopilotDeclarationAlias, searchFrom, System.StringComparison.OrdinalIgnoreCase);
-
-				if (index < 0)
-					break;
-
-				var after = index + CopilotDeclarationAlias.Length;
-				var hasIdentifierBefore = index > 0 && (char.IsLetterOrDigit(text[index - 1]) || text[index - 1] == '_');
-				var hasIdentifierAfter = after < text.Length && (char.IsLetterOrDigit(text[after]) || text[after] == '_');
-
-				if (hasIdentifierBefore || hasIdentifierAfter)
-				{
-					searchFrom = after;
-					continue;
-				}
-
-				text = string.Concat(text.AsSpan(0, index), CopilotDeclarationChord, text.AsSpan(after));
-				searchFrom = index + CopilotDeclarationChord.Length;
-				usedAlias = true;
-			}
-
-			return text;
-		}
-
-		private static readonly List<Param> HotCallbackParams = [new Param("thishotkey", null, false, false, false)];
-
 		// Emits a callback method (`public static object <name>(object thishotkey) { … }`) in the declaring module.
-		private string EmitHotCallback(Block body, string name, bool? backCompat)
+		private string EmitHotCallback(Block body, string name, SourceMode backCompat)
 		{
-			var savedCompat = _currentCompat;
-			_currentCompat = ModeVersion(backCompat);
 			// AutoHotkey builds every hotkey, hotstring and #HotIf body from one `<Hotkey>(ThisHotkey)` template
 			// (Script::CreateHotFunc), so that is the name A_ThisFunc reports inside all three.
+			var savedCompat = _currentCompat;
+			_currentCompat = ModeVersion(ResolvedMode(backCompat));
 			var lowered = LowerCallableBody(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "thishotkey" }, body, null, name, "<Hotkey>", out var scope);
 			_hotMembers.Add(ObjMethod(name, ParamDecls(HotCallbackParams, includeThis: false), lowered, [.. CompatAttr(), .. scope.Labels]));
 			_currentCompat = savedCompat;
@@ -6141,7 +3802,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private void LowerHotkey(HotkeyDef hk)
 		{
-			_persistent = true;
+			_result.IsPersistent = true;
 			string fnName;
 			if (hk.Func != null)
 			{
@@ -6163,7 +3824,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private void LowerHotstring(HotstringDef hs)
 		{
-			_persistent = true;
+			_result.IsPersistent = true;
 			bool hasExpansion = hs.Expansion != null;
 			string expansionText = hasExpansion ? Keysharp.Parsing.Parser.EscapedString(hs.Expansion) : "";
 			ExpressionSyntax funcArg = Null;
@@ -6198,7 +3859,7 @@ namespace Keysharp.Compilation.Syntax
 		// resolves a remap with the layout in effect when the script loads, not the one it happened to be compiled under.
 		private void LowerRemap(RemapDef rm)
 		{
-			_persistent = true;
+			_result.IsPersistent = true;
 			// The lexer already split the remap into its source/target key text; just decode the backtick escapes.
 			var sourceKey = ExpandCopilotDeclarationAlias(Keysharp.Parsing.Parser.EscapedString(rm.Source), out var sourceUsesCopilotAlias);
 			var targetKey = ExpandCopilotDeclarationAlias(Keysharp.Parsing.Parser.EscapedString(rm.Target), out _);
@@ -6251,7 +3912,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 			var fnName = EmitHotCallback(new Block(new List<Stmt>
 			{
-				new ReturnStmt(cond) { Line = d.Line, Column = d.Column, File = d.File }
+				At(new ReturnStmt(cond), d)
 			}), "__HotIf_" + (++_hotCount), d.BackCompat);
 			AddDhhr(d, ExprStmt(Inv(Access("Keysharp.Builtins.Keyboard.HotIf"), FuncBind(CurrentModuleOwner + "." + fnName))));
 		}
@@ -6259,7 +3920,7 @@ namespace Keysharp.Compilation.Syntax
 		private MemberDeclarationSyntax LowerFunction(FunctionDecl f)
 		{
 			var savedCompat = _currentCompat;
-			_currentCompat = ModeVersion(f.BackCompat);
+			_currentCompat = ModeVersion(ResolvedMode(f.BackCompat));
 			var (paramLowers, byRefParams) = ParamSets(f.Params);
 			var implName = NameMangler.FunctionMethod(f.Name);
 			var body = LowerCallableBody(paramLowers, f.Body, f.ArrowBody, implName, f.Name, out var scope, byRefParams, f.Params);
@@ -6271,7 +3932,7 @@ namespace Keysharp.Compilation.Syntax
 
 		// Emits a C# parameter list. name:=literal -> [Optional, DefaultParameterValue]; name? -> [Optional];
 		// name* -> [Variadic] object. The forwarder supplies its Keysharp Array; '&name' receives a VarRef.
-		private ParameterListSyntax ParamDecls(List<Param> ps, bool includeThis)
+		private ParameterListSyntax ParamDecls(List<Param> ps, bool includeThis, bool setter = false)
 		{
 			_scratchParameterList.Clear();
 
@@ -6279,8 +3940,12 @@ namespace Keysharp.Compilation.Syntax
 				_scratchParameterList.Add(ThisParam());
 			foreach (var p in ps)
 			{
-				var ident = SyntaxFactory.Identifier(NameMangler.Escape(p.Name));
-				var param = SyntaxFactory.Parameter(ident).WithType(ObjType);
+				// A bare `*` is the parser's parameter, not the script's, so its name is already the compiler's.
+				var csName = p.Anonymous ? p.Name : NameMangler.Local(p.Name);
+				var param = SyntaxFactory.Parameter(Tok(csName)).WithType(ObjType);
+				// A name the compiler's own prefix had to be doubled on keeps its own for named arguments.
+				if (NameMangler.MetadataName(csName) != p.Name)
+					param = param.AddAttributeLists(Attr("Keysharp.Runtime.UserDeclaredName", Str(p.Name)));
 				if (p.Variadic)
 					param = param.AddAttributeLists(Attr("Keysharp.Runtime.Variadic"));
 				else
@@ -6301,6 +3966,7 @@ namespace Keysharp.Compilation.Syntax
 				}
 				_scratchParameterList.Add(param);
 			}
+			if (setter) _scratchParameterList.Add(SyntaxFactory.Parameter(Tok(NameMangler.Escape("value"))).WithType(ObjType));
 			return SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(_scratchParameterList));
 		}
 
@@ -6444,26 +4110,9 @@ namespace Keysharp.Compilation.Syntax
 				setupEnd++;
 			}
 
-			int execStart = setupEnd, execEnd = body.Count;
-			// Declare any temps introduced by postfix ++/-- at the top of the scope.
-			for (int i = _scopeTemps.Count - 1; i >= 0; i--) body.Insert(0, DeclLocal(ObjType, _scopeTemps[i], Null));
-			execStart += _scopeTemps.Count; execEnd += _scopeTemps.Count;
-			// Emit fat-arrow local functions for this scope (C# hoists them, so position doesn't matter).
-			body.AddRange(_pendingScopeFuncs);
-			// Bind named nested functions just below the local hoists (so captured locals are definitely-assigned before
-			// a closure is converted to a delegate — C# CS0165) but above the parameter defaults and the body, which may
-			// name them, as in AutoHotkey.
-			body.InsertRange(scopeAt + _scopeTemps.Count, _pendingScopeClosureInits);
-			execStart += _pendingScopeClosureInits.Count; execEnd += _pendingScopeClosureInits.Count;
 			declared.AddRange(paramLowers.Select(scope.Find));
-			WrapBodyWithKeepAlive(body, declared, _scopeKeptTemps, execStart, execEnd);
-			InitializeParameters(body, paramLowers.Select(scope.Find));
-			if (_inMethod && !capturing) InitializeParameters(body, [Receiver()]);
-			if (_stamped && DebugInstrumentation)
-				for (var i = 0; i < body.Count; i++) body[i] = (StatementSyntax)LeaveRewriter.Instance.Visit(body[i]);
-			if (_stamped) body.Insert(0, LocationDecl);
-			var block = SyntaxFactory.Block(body);
-			if (scope.Parent == null) block = Settle(block);
+			var block = FinishCallableBody(body, setupEnd, scopeAt, declared, paramLowers.Select(scope.Find),
+				receiver: _inMethod && !capturing, settle: scope.Parent == null);
 
 			if (_settlement != savedSettlement)
 			{
@@ -6498,41 +4147,21 @@ namespace Keysharp.Compilation.Syntax
 		private string ClassMemberFuncName(string memberName, bool isStatic) =>
 			$"{_currentClassUserPath}.{(isStatic ? "" : "Prototype.")}{memberName}";
 
-		// AHK keeps locals alive to scope exit; the JIT may otherwise collect a Buffer after its last managed
-		// read while native code still uses its Ptr. KeepAlive restores that lifetime on every exit path.
-		private static void WrapBodyWithKeepAlive(List<StatementSyntax> body, IEnumerable<ScopeVar> declared, List<string> keptTemps, int execStart, int execEnd)
-		{
-			var roots = declared.Select(LifetimeRoot).Concat(keptTemps.Select(Id));
-
-			if (!roots.Any() || execEnd <= execStart)
-				return;
-
-			var keep = roots.Chunk(8).Select(chunk =>
-				ExprStmt(Inv(Access(chunk.Length == 1 ? "System.GC.KeepAlive" : "Keysharp.Runtime.Lifetime.KeepAlive"), chunk)));
-
-			var inner = body.GetRange(execStart, execEnd - execStart);
-			body.RemoveRange(execStart, execEnd - execStart);
-			body.Insert(execStart, SyntaxFactory.TryStatement(
-										SyntaxFactory.Block(inner),
-										default,
-										SyntaxFactory.FinallyClause(SyntaxFactory.Block(keep))));
-		}
-
 		// `new FuncScope(name, reader, writer, declarations, assumeGlobal)`. The reader and writer match script names;
 		// a name the function does not hold yields FuncScope.Undeclared, or FuncScope.Global in an assume-global function.
 		// The writer is null when the body writes no dynamic name.
 		private ExpressionSyntax NewScope(string name, bool withWriter)
 		{
 			var arms = DerefArms();
-			var reader = SyntaxFactory.SimpleLambdaExpression(SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_name")), BuildScopeLookup(arms, isWriter: false));
+			var reader = SyntaxFactory.SimpleLambdaExpression(SyntaxFactory.Parameter(Tok("KS_name")), BuildScopeLookup(arms, isWriter: false));
 			var writer = withWriter
 				? SyntaxFactory.ParenthesizedLambdaExpression(
-					SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(new[] { SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_name")), SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_val")) })),
+					SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(new[] { SyntaxFactory.Parameter(Tok("KS_name")), SyntaxFactory.Parameter(Tok("KS_val")) })),
 					BuildScopeLookup(arms, isWriter: true))
 				: Null;
 			var arguments = new List<ExpressionSyntax> { Str(name), reader, writer, ScopeDeclarationsLambda(arms), BoolLit(_scope.AssumeGlobal) };
 			if (_derefReferences)
-				arguments.Add(SyntaxFactory.SimpleLambdaExpression(SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_name")),
+				arguments.Add(SyntaxFactory.SimpleLambdaExpression(SyntaxFactory.Parameter(Tok("KS_name")),
 					ScopeLookup(arms.Where(arm => arm.Reference != null).Select(arm => (arm.Key, arm.Reference)), Access("Keysharp.Runtime.FuncScope.Undeclared"))));
 			return New("Keysharp.Runtime.FuncScope", CollectionsMarshal.AsSpan(arguments));
 		}
@@ -6549,8 +4178,8 @@ namespace Keysharp.Compilation.Syntax
 			SyntaxFactory.InvocationExpression(Access("Keysharp.Runtime.Script.DerefGetForWrite"), SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(new[]
 			{
 				Arg(DerefScope), Arg(LowerExpr(RequireWriter(name))),
-				Arg(SyntaxFactory.DeclarationExpression(Ty("var"), SyntaxFactory.SingleVariableDesignation(SyntaxFactory.Identifier(current)))).WithRefKindKeyword(SyntaxFactory.Token(SyntaxKind.OutKeyword)),
-				Arg(SyntaxFactory.DeclarationExpression(Ty("var"), SyntaxFactory.SingleVariableDesignation(SyntaxFactory.Identifier(target)))).WithRefKindKeyword(SyntaxFactory.Token(SyntaxKind.OutKeyword))
+				Arg(SyntaxFactory.DeclarationExpression(Ty("var"), SyntaxFactory.SingleVariableDesignation(Tok(current)))).WithRefKindKeyword(SyntaxFactory.Token(SyntaxKind.OutKeyword)),
+				Arg(SyntaxFactory.DeclarationExpression(Ty("var"), SyntaxFactory.SingleVariableDesignation(Tok(target)))).WithRefKindKeyword(SyntaxFactory.Token(SyntaxKind.OutKeyword))
 			})));
 		// The target of a dynamic write, found before its value is evaluated.
 		private ExpressionSyntax DerefTarget(Expr name) => Op("DerefTarget", DerefScope, LowerExpr(RequireWriter(name)));
@@ -6617,7 +4246,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 			void ImportArm(string key, ImportBinding binding, bool wildcard)
 			{
-				var writable = binding.Writable && (!wildcard || binding.Bound.Source?.Script != null);
+				var writable = binding.Writable && (!wildcard || binding.Bound.Source.Module >= 0);
 				Arm(key, wildcard && binding.Target is { } target ? FieldlessMemberRead(target) : binding.Read(), writable ? binding.Write(Id("KS_val")) : null,
 					!wildcard || writable ? binding.Bound.Name ?? key : null, writable ? VarKind.Global : VarKind.Constant,
 					_derefReferences && writable && binding.Target != null ? MemberReference(binding.Target) : null);
@@ -6639,18 +4268,6 @@ namespace Keysharp.Compilation.Syntax
 			return arms;
 		}
 
-		// Returns the value of the first arm whose name KS_name matches, else `unmatched`. A switch expression would bind
-		// Roslyn's decision DAG, which a script without patterns does not otherwise need, and nested conditionals overflow
-		// Roslyn's stack in a function holding a few thousand variables, so the arms are a flat run of ifs.
-		private static BlockSyntax ScopeLookup(IEnumerable<(string Name, ExpressionSyntax Value)> arms, ExpressionSyntax unmatched) =>
-			SyntaxFactory.Block(arms.Select(arm => (StatementSyntax)SyntaxFactory.IfStatement(
-					Inv(Access("System.String.Equals"), Id("KS_name"), Str(arm.Name), Access("System.StringComparison.OrdinalIgnoreCase")),
-					SyntaxFactory.ReturnStatement(arm.Value)))
-				.Append(SyntaxFactory.ReturnStatement(unmatched)));
-
-		private static ParameterSyntax Param(string name, TypeSyntax type) =>
-			SyntaxFactory.Parameter(SyntaxFactory.Identifier(name)).WithType(type);
-
 		// `() => new FuncScope.Declaration[] { ... }` over the names the function holds, for errors, write checks and ListVars.
 		// Non-capturing, so the C# compiler caches the delegate.
 		private static ExpressionSyntax ScopeDeclarationsLambda(List<DerefArm> arms) =>
@@ -6658,47 +4275,6 @@ namespace Keysharp.Compilation.Syntax
 				SyntaxFactory.ArrayCreationExpression(ArrayOf(Ty("Keysharp.Runtime.FuncScope.Declaration")),
 					SyntaxFactory.InitializerExpression(SyntaxKind.ArrayInitializerExpression, SyntaxFactory.SeparatedList(
 						arms.Where(a => a.Name != null).Select(a => New("Keysharp.Runtime.FuncScope.Declaration", Str(a.Name), Access("Keysharp.Runtime.VarKind." + a.Kind)))))));
-		// Scope passes share structural children, but declarations, callbacks, and lambdas own separate bodies.
-		private static AstChildren.ChildEnumerable ScopeChildren(Node node) =>
-			node is FunctionDecl or ClassDecl or HotkeyDef or HotstringDef or FatArrowExpr || node is DirectiveStmt and not StartupDirective ? default : AstChildren.Of(node);
-
-		private static bool AnyNode(Node node, Func<Expr, bool> pred)
-		{
-			if (node is Expr expression && pred(expression)) return true;
-			foreach (var child in ScopeChildren(node))
-				if (AnyNode(child, pred)) return true;
-			return false;
-		}
-
-		// A %name% dereference — in-body reads and writes route through the function's scope (DerefGet, DerefTarget).
-		private static bool IsDeref(Expr e) => e is DerefExpr;
-		private static bool IsDerefReference(Expr e) => e is UnaryExpr { Op: "&" } reference && Unparen(reference.Operand) is DerefExpr;
-
-		// Calls to builtins that consume the executing-function scope, even when the body never uses %name%.
-		// RegExMatch/RegExReplace: a callout can resolve this function's closures by name — but only worth a scope when
-		// the function actually has closures (gated at the call site). ListVars: display this function's locals.
-		private static readonly HashSet<string> RegexTriggerCallees = new(StringComparer.OrdinalIgnoreCase)
-		{ "RegExMatch", "RegExReplace" };
-		private static bool IsRegexTrigger(Expr e) => e is CallExpr c && c.Callee is NameExpr ne && RegexTriggerCallees.Contains(ne.Name);
-		private static bool IsListVarsTrigger(Expr e) => e is CallExpr c && c.Callee is NameExpr ne && StringComparer.OrdinalIgnoreCase.Equals(ne.Name, "ListVars");
-
-		// An assignment to a dynamically-named variable (`%n% := v` / `%n% op= v`, `%n%++/--`, `&%n%`) — i.e. the scope
-		// needs a WRITER, not just a reader. NativeStringArguments makes `StrPtr(%n%)` and a Str argument `%n%` into `&%n%`.
-		private static bool IsDerefWrite(Expr e) =>
-			(e is AssignExpr a && Unparen(a.Target) is DerefExpr)
-			|| (e is UnaryExpr u && (u.Op == "++" || u.Op == "--" || u.Op == "&") && Unparen(u.Operand) is DerefExpr)
-			|| (e is CallExpr { Callee: NameExpr callee } c && NativeStringCallees.Contains(callee.Name)
-				&& c.Args.Where((arg, i) => Unparen(arg.Value) is DerefExpr && AtNativeStringPosition(c, i)).Any());
-
-		private static readonly HashSet<string> NativeStringCallees = new(StringComparer.OrdinalIgnoreCase) { "StrPtr", "DllCall", "ComCall" };
-
-		// Parentheses change no target: `&(%n%)` writes as `&%n%` does.
-		private static Expr Unparen(Expr e)
-		{
-			while (e is GroupExpr g)
-				e = g.Inner;
-			return e;
-		}
 
 		// As AutoHotkey's ParseAndAddLine does, a declaration may not name a parameter, nor give a variable a second scope;
 		// an exact duplicate stands, as for two code paths. receiver says the callable's `this` is a parameter.
@@ -6720,7 +4296,7 @@ namespace Keysharp.Compilation.Syntax
 				return;
 
 			// AutoHotkey checks each line as it reads it, while a switch keeps its default section after its cases.
-			declarations.Sort((left, right) => left.SourceOrder.CompareTo(right.SourceOrder));
+			declarations.Sort((left, right) => Order(left).CompareTo(Order(right)));
 			Dictionary<string, VarKind> kinds = null;
 
 			foreach (var d in declarations)
@@ -6882,7 +4458,12 @@ namespace Keysharp.Compilation.Syntax
 			}
 
 			foreach (var st in body ?? emptyStmts)
+			{
+				var first = named.Count;
 				_ = AnyNode(st, Collect);
+				// An arrow has no order of its own, so its statement's places it among the directives.
+				for (var i = first; i < named.Count; i++) _orders[named[i]] = Order(st);
+			}
 
 			_ = AnyNode(arrow, Collect);
 			return named;
@@ -6892,8 +4473,7 @@ namespace Keysharp.Compilation.Syntax
 		private FunctionDecl ArrowDecl(FatArrowExpr fa)
 		{
 			if (!_arrowDecls.TryGetValue(fa, out var fd))
-				_arrowDecls[fa] = fd = new(fa.Name, fa.Params, fa.BlockBody, fa.BlockBody == null ? fa.Body : null)
-				{ BackCompat = fa.BackCompat, Line = fa.Line, Column = fa.Column, File = fa.File };
+				_arrowDecls[fa] = fd = At(new FunctionDecl(fa.Name, fa.Params, fa.BlockBody, fa.BlockBody == null ? fa.Body : null) { BackCompat = fa.BackCompat }, fa);
 
 			return fd;
 		}
@@ -6908,372 +4488,67 @@ namespace Keysharp.Compilation.Syntax
 			_staticFieldSink.Add(ObjField(field, Null));
 		}
 
-		// ---- collect assigned (local) names ----
+		// Whether this module or one nested in it has inline C#, which the unit's surface has for each of its modules.
+		private bool HasInlineCSharpWithin() => _surface.Own.Any(own => own.BlockSymbols.Length != 0
+			&& (own.Module == _number || CodeName(own.Module).StartsWith(_currentModuleClass + ".", StringComparison.Ordinal)));
 
-		private static void CollectAssigned(Node node, List<string> acc, HashSet<string> seen)
+		// What the module declares is its fields and properties, and what it imports is in its compiled interface, so only inline
+		// C#'s functions and classes need naming.
+		private ClassDeclarationSyntax AddBindingMetadata(ClassDeclarationSyntax declaration)
 		{
-			void Add(string name)
-			{
-				if (name != null && seen.Add(name)) acc.Add(name);
-			}
-
-			if (node is ForStmt loop)
-				foreach (var name in loop.Vars) Add(name);
-			else if (node is TryStmt attempt)
-				foreach (var catcher in attempt.Catches) Add(catcher.Var);
-
-			var assigned = node switch
-			{
-				AssignExpr { Target: NameExpr name } => name,
-				UnaryExpr unary when unary.Op is "&" or "++" or "--" && unary.Operand is NameExpr name => name,
-				_ => null
-			};
-			if (assigned != null)
-			{
-				var lower = assigned.Name;
-				if (!IsBuiltinVariable(lower) && seen.Add(lower)) acc.Add(lower);
-			}
-
-			foreach (var child in ScopeChildren(node)) CollectAssigned(child, acc, seen);
+			var groups = _own.Bindings
+				.Where(binding => binding.Value.IsOwn && binding.Value.Target is { IsInline: true, Storage: ModuleBindingKind.Function or ModuleBindingKind.Class })
+				.GroupBy(binding => (binding.Value.Target.Owner, binding.Value.Target.Storage));
+			return declaration.AddAttributeLists([.. groups.Select(group => Attr("Keysharp.Runtime.ModuleBindings",
+				[BindingOwner(group.First().Value.Target), BindingKind(group.Key.Storage),
+				.. group.SelectMany(binding => new[] { Str(binding.Key), binding.Value.Target.Member == null ? Null : MemberLit(binding.Value.Target.Member) })]))]);
 		}
 
-		// ---- scaffold ----
-
-		// Builds a `className : Keysharp.Runtime.Module` class: import bindings, fields, member functions, lambdas,
-		// hotkey callbacks, then its AutoExecSection and constructor.
-		private ClassDeclarationSyntax BuildModuleClass(ModInfo module, List<MemberDeclarationSyntax> fieldDecls,
-			List<MemberDeclarationSyntax> members, List<MemberDeclarationSyntax> lambdas,
-			List<MemberDeclarationSyntax> hotMembers, List<StatementSyntax> autoStmts, List<StatementSyntax> declarations, List<MemberDeclarationSyntax> importMembers,
-			Semver.SemVersion compat = null, AttributeListSyntax[] labels = null)
+		private ClassDeclarationSyntax BuildModuleClass(List<MemberDeclarationSyntax> fieldDecls,
+			List<MemberDeclarationSyntax> members,
+			List<MemberDeclarationSyntax> hotMembers, List<StatementSyntax> autoStmts, List<StatementSyntax> declarations,
+			List<MemberDeclarationSyntax> importMembers, Semver.SemVersion compat = null, AttributeListSyntax[] labels = null)
 		{
-			var className = module.ClassName;
+			var className = _currentModuleClass[(_currentModuleClass.LastIndexOf('.') + 1)..];
 			var mm = new List<MemberDeclarationSyntax>();
+			var hasTypeInitializer = _inlineBlocks.Any(block => block.ClassPath == null
+				&& Parsed(block.Dir).Members.OfType<ConstructorDeclarationSyntax>()
+				.Any(ctor => ctor.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword))));
+			if (!hasTypeInitializer) mm.Add(TypeInitializer(className));
 			if (importMembers != null) mm.AddRange(importMembers);
 			mm.AddRange(fieldDecls);
 			// Avoid building the collision index for scripts without inline C#.
-			if (_inlineBlocks != null)
+			if (_inlineBlocks.Count != 0)
 			{
 				// Runtime variable lookup is case-insensitive even though C# member lookup is not.
 				var globals = new HashSet<string>(fieldDecls.OfType<FieldDeclarationSyntax>()
 											 .SelectMany(f => f.Declaration.Variables).Select(v => v.Identifier.Text),
 											 StringComparer.OrdinalIgnoreCase);
-				foreach (var statement in _boundModule.Body)
+				foreach (var statement in _body)
 					VisitScope(statement, node =>
 					{
 						if (node is DeclStmt { Keyword: "global" } declaration)
 							foreach (var item in declaration.Items)
 								if (DeclItemName(item) is { } declared) globals.Add(declared);
 					});
-				(_moduleGlobals ??= new(System.StringComparer.Ordinal))[module.CodeName] = globals;
+				_moduleGlobals = globals;
 			}
 			mm.AddRange(members);
-			if (lambdas != null) mm.AddRange(lambdas);
 			if (hotMembers != null) mm.AddRange(hotMembers);
 			mm.Add(ObjMethod(NameMangler.DeclarationsMethod, EmptyParams(), ModuleBody(declarations)));
 			mm.Add(ObjMethod(NameMangler.AutoExecMethod, EmptyParams(), ModuleBody(autoStmts), labels ?? []));
-			var decl = SyntaxFactory.ClassDeclaration(className)
+			var decl = SyntaxFactory.ClassDeclaration(Tok(className))
 				.AddModifiers(PublicTok).WithBaseList(BaseList("Keysharp.Runtime.Module"))
-				.AddAttributeLists(Attr("Keysharp.Runtime.CompatibilityMode", Str((compat ?? Keysharp.Runtime.Script.DefaultCompatibilityVersion).ToString())))
+				.AddAttributeLists(Attr("Keysharp.Runtime.CompatibilityMode", Str((compat ?? DefaultCompatibilityVersion).ToString())))
 				.WithMembers(SyntaxFactory.List(mm));
-			// The inline tree adds to a module class, and to its enclosing ones, as it does to Program.
-			if (_inlineBlocks != null) decl = decl.AddModifiers(PartialTok);
-			if (className != module.DeclaredName) decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.UserDeclaredName", Str(module.DeclaredName)));
-			if (module == module.Group.Root) decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.ModuleFile", Str(LookupPath(module.Group.Path ?? "*"))));
-			if (module.Extension != null) decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.ModuleExtension", SyntaxFactory.TypeOfExpression(Ty(module.Extension.FullName.Replace('+', '.')))));
-			return AddBindingMetadata(decl, _boundModule);
+			// The inline tree adds to a module class, and to its enclosing ones, as it does to Program. Only those are
+			// partial, so inline C# elsewhere in the program leaves this module's code unchanged.
+			if (HasInlineCSharpWithin())
+				decl = decl.AddModifiers(PartialTok);
+			if (_own.DeclaredName is { } declaredName)
+				decl = decl.AddAttributeLists(Attr("Keysharp.Runtime.UserDeclaredName", Str(declaredName)));
+			return AddBindingMetadata(WithCheckpoints(decl));
 		}
-
-		// Wraps the module classes in the Program class (with Main, MainScript and the outer AutoExecSection that drives
-		// DHHR + per-module auto-exec in execution order) and the compilation unit (+ #Assembly* attributes).
-		private CompilationUnitSyntax AssembleProgram(string name, List<MemberDeclarationSyntax> moduleClasses, List<string> execOrder)
-		{
-			// The Script constructor reads the manifest (hook mutex name, tray icon, theme, …) from the Program
-			// type's assembly itself, so nothing manifest-driven is passed here.
-			var mainScriptField = SyntaxFactory.FieldDeclaration(
-				SyntaxFactory.VariableDeclaration(Ty("Keysharp.Runtime.Script")).AddVariables(
-					SyntaxFactory.VariableDeclarator(SyntaxFactory.Identifier("MainScript")).WithInitializer(SyntaxFactory.EqualsValueClause(
-						SyntaxFactory.ObjectCreationExpression(Ty("Keysharp.Runtime.Script"))
-							.WithArgumentList(SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(
-								new[] { Arg(SyntaxFactory.TypeOfExpression(Id("Program"))) })))))))
-				.AddModifiers(PrivateTok, StaticTok);
-
-			if (Import != null) mainScriptField = mainScriptField.WithDeclaration(mainScriptField.Declaration.WithVariables(
-				SyntaxFactory.SingletonSeparatedList(mainScriptField.Declaration.Variables[0].WithInitializer(
-					SyntaxFactory.EqualsValueClause(Access("Keysharp.Runtime.Script.TheScript"))))));
-			var programMembers = Import == null ? new List<MemberDeclarationSyntax> { BuildMain(name), mainScriptField } : [mainScriptField];
-			if (_hasOperatorDeclarations)
-				programMembers.Add(SyntaxFactory.FieldDeclaration(
-					SyntaxFactory.VariableDeclaration(Ty("Keysharp.Runtime.OperatorManifest")).AddVariables(
-						SyntaxFactory.VariableDeclarator(NameMangler.OperatorManifestField).WithInitializer(
-							SyntaxFactory.EqualsValueClause(New("Keysharp.Runtime.OperatorManifest", CollectionsMarshal.AsSpan(_operatorDeclarations))))))
-					.AddModifiers(PrivateTok, StaticTok, SyntaxFactory.Token(SyntaxKind.ReadOnlyKeyword)));
-			programMembers.AddRange(moduleClasses);
-			programMembers.Add(BuildOuterAuto(execOrder));
-
-			InlineSources = BuildInlineSources();
-			var programClass = WithCheckpoints(SyntaxFactory.ClassDeclaration("Program").AddModifiers(PublicTok).WithMembers(SyntaxFactory.List(programMembers))
-				.AddAttributeLists(SourceFilesAttribute()));
-			if (_inlineBlocks != null) programClass = programClass.AddModifiers(PartialTok);
-			var ns = SyntaxFactory.NamespaceDeclaration(SyntaxFactory.ParseName(ProgramNamespace)).AddMembers(programClass);
-			// No using directives: generated code qualifies framework names in full from global:: (see Access).
-			var unit = SyntaxFactory.CompilationUnit().AddMembers(ns);
-			// #App metadata keys -> `[assembly: System.Reflection.Assembly*Attribute("value")]` on the compiled unit
-			// (A_Assembly* read them back at runtime).
-			foreach (var (attr, value) in ManifestAssemblyAttributes())
-				unit = unit.AddAttributeLists(SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(
-						SyntaxFactory.Attribute(QName(attr)).WithArgumentList(SyntaxFactory.AttributeArgumentList(
-							SyntaxFactory.SingletonSeparatedList(SyntaxFactory.AttributeArgument(Str(value)))))))
-					.WithTarget(SyntaxFactory.AttributeTargetSpecifier(SyntaxFactory.Token(SyntaxKind.AssemblyKeyword))));
-			return unit;
-		}
-
-		private IEnumerable<(string Attr, string Value)> ManifestAssemblyAttributes()
-		{
-			if (_manifest.Title != null) yield return ("System.Reflection.AssemblyTitleAttribute", _manifest.Title);
-			if (_manifest.Description != null) yield return ("System.Reflection.AssemblyDescriptionAttribute", _manifest.Description);
-			if (_manifest.Configuration != null) yield return ("System.Reflection.AssemblyConfigurationAttribute", _manifest.Configuration);
-			if (_manifest.Company != null) yield return ("System.Reflection.AssemblyCompanyAttribute", _manifest.Company);
-			if (_manifest.Product != null) yield return ("System.Reflection.AssemblyProductAttribute", _manifest.Product);
-			if (_manifest.Copyright != null) yield return ("System.Reflection.AssemblyCopyrightAttribute", _manifest.Copyright);
-			if (_manifest.Trademark != null) yield return ("System.Reflection.AssemblyTrademarkAttribute", _manifest.Trademark);
-
-			if (_manifest.Version != null)
-			{
-				yield return ("System.Reflection.AssemblyVersionAttribute", _manifest.Version);
-				yield return ("System.Reflection.AssemblyFileVersionAttribute", _manifest.Version);   // A_AssemblyVersion reads FileVersion
-			}
-		}
-
-		private MemberDeclarationSyntax BuildMain(string name)
-		{
-			// SetName(<"*" for stdin, else null>[, <startup name>]); the 2nd arg only when a distinct name was given.
-			// We deliberately do NOT bake the absolute compile-time path: emitting null for a file lets SetName pick up
-			// the launcher-supplied runtime path (or the host exe), so A_ScriptFullPath/A_ScriptDir track where the
-			// script actually runs (correct for a relocated .cks) and no build path is embedded in the assembly.
-			var setNameArgs = new List<ExpressionSyntax>
-			{
-				_scriptPath == "*" ? Str("*") : SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)
-			};
-			var fileName = _scriptPath == "*" ? null : System.IO.Path.GetFileName(_scriptPath);
-			// For a real file, derive A_ScriptName from the path (don't override with the build name); for a from-string
-			// compile, the explicit startup name (or the build name) becomes A_ScriptName.
-			var givenName = _startupName ?? (_scriptPath == "*" ? name : null);
-			if (givenName != null && givenName != fileName) setNameArgs.Add(Str(givenName));
-			var tryStmts = new List<StatementSyntax>
-			{
-				ExprStmt(Inv(Member(Id("MainScript"), "SetName"), CollectionsMarshal.AsSpan(setNameArgs))),
-			};
-			// NoTrayIcon, the tray icon and the theme need no emission here: the Script constructor
-			// applies them from the manifest embedded in this very assembly, before any chrome exists.
-			tryStmts.Add(CallStmt("Keysharp.Builtins.Env.HandleCommandLineParams", Id("args")));
-			// After the arguments, so a compiled host given --script checks only the script it runs. Without the directive a
-			// script acts as Prompt, as in AHK, which runs source read from stdin as Off.
-			if ((_manifest.SingleInstance ?? (_scriptPath == "*" ? null : "Prompt")) is string singleInstance)
-				tryStmts.Add(SyntaxFactory.IfStatement(
-					Inv(Access("Keysharp.Runtime.Script.HandleSingleInstance"),
-						Member(Id("MainScript"), "ScriptName"), Access("Keysharp.Runtime.eScriptInstance." + singleInstance), BoolLit(_errorStdOutActive)),
-					SyntaxFactory.ReturnStatement(Access("System.Environment.ExitCode"))));
-			// Load after runtime identity/error options, but before JITting auto-exec can resolve package-backed fields.
-			if (EmitPackageLoad() is StatementSyntax loadPackages) tryStmts.Add(loadPackages);
-
-			// The reload handshake runs before auto-execution applies #ErrorStdOut, so Main passes the declaration itself.
-			tryStmts.Add(ExprStmt(Inv(Member(Id("MainScript"), "RunMainWindow"), Member(Id("MainScript"), "ScriptName"), Id(NameMangler.AutoExecMethod), False, BoolLit(_errorStdOutActive))));
-			var catchStmts = new List<StatementSyntax>
-			{
-				SyntaxFactory.IfStatement(Op("ReportUncaught", Id("mainex")), SyntaxFactory.ReturnStatement(Access("System.Environment.ExitCode"))),
-				ExprStmt(Op("SafeExit", IntLit(1))),
-			};
-			var catchClause = SyntaxFactory.CatchClause()
-				.WithDeclaration(SyntaxFactory.CatchDeclaration(Ty("System.Exception"), SyntaxFactory.Identifier("mainex")))
-				.WithBlock(SyntaxFactory.Block(catchStmts));
-			var body = SyntaxFactory.Block(
-				SyntaxFactory.TryStatement().WithBlock(SyntaxFactory.Block(tryStmts)).WithCatches(SyntaxFactory.SingletonList(catchClause)),
-				SyntaxFactory.ReturnStatement(Access("System.Environment.ExitCode")));
-
-			return SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.IntKeyword)), NameMangler.EntryPointMethod)
-				.AddModifiers(PublicTok, StaticTok)
-				.AddAttributeLists(Attr("System.STAThread"))
-				.WithParameterList(SyntaxFactory.ParameterList(SyntaxFactory.SingletonSeparatedList(
-					SyntaxFactory.Parameter(SyntaxFactory.Identifier("args")).WithType(
-						ArrayOf(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.StringKeyword)))))))
-				.WithBody(body);
-		}
-
-		private MemberDeclarationSyntax BuildOuterAuto(List<string> execOrder)
-		{
-			var stmts = new List<StatementSyntax>();
-			// #Warn output runs first (at load time, before any script logic), per the configured mode.
-			stmts.AddRange(EmitWarnings());
-			// Bootstrap runs in module context before native input or capability checks can need its providers.
-			if (_startupModules.Count > 0)
-			{
-				if (_errorStdOutActive) stmts.Add(ExprStmt(Assign(Access("MainScript.ErrorStdOut"), BoolLit(true))));
-				if (_hasOperatorDeclarations)
-					stmts.Add(ExprStmt(Inv(Access("MainScript.Operators.Register"), Id(NameMangler.OperatorManifestField))));
-				foreach (var module in execOrder)
-					if (_startupModules.Contains(module))
-						stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack.RunModule"),
-							SyntaxFactory.TypeOfExpression(Ty("Program." + module)), Access("Program." + module + "." + NameMangler.StartupMethod), BoolLit(true))));
-			}
-			if (_capabilityRequirements.Count > 0)
-			{
-				// The batched check runs before module auto-exec reaches its directives.
-				if (_capabilityErrorStdOut) stmts.Add(ExprStmt(Assign(Access("MainScript.ErrorStdOut"), BoolLit(true))));
-				var check = Inv(Access("Keysharp.Runtime.Script." + (Import == null ? "RequireCapabilities" : "CheckCapabilities")),
-					_capabilityRequirements.Select(Str).ToArray());
-				stmts.Add(Import == null ? ExprStmt(check) : SyntaxFactory.IfStatement(
-					SyntaxFactory.PrefixUnaryExpression(SyntaxKind.LogicalNotExpression, check), SyntaxFactory.ReturnStatement(Str(""))));
-			}
-			// Resolve operators before any hook registration, class initialization or module auto-execution can use them.
-			if (_hasOperatorDeclarations && _startupModules.Count == 0)
-				stmts.Add(ExprStmt(Inv(Access("MainScript.Operators.Register"), Id(NameMangler.OperatorManifestField))));
-			foreach (var module in _declarationModules)
-				stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack.RunModuleDeclarations"),
-					SyntaxFactory.TypeOfExpression(Ty("Program." + module)), Access("Program." + module + "." + NameMangler.DeclarationsMethod))));
-			if (_persistent) stmts.Add(CallStmt("Keysharp.Builtins.Flow.Persistent"));
-			stmts.Add(CallStmt("Keysharp.Runtime.Keyboard.HotkeyDefinition.ManifestAllHotkeysHotstringsHooks"));
-			// Run each module's auto-exec in dependency order, in a call stack frame of its own and under that module. AHK's
-			// and __Main's run in the auto-execute thread, where a setting is a script default. Any other is a thread of its own.
-			foreach (var mod in execOrder)
-			{
-				var run = Import == null && (mod == _mainGroup.Root.CodeName || mod == _ahkModule?.CodeName) ? "RunModule" : "RunModuleThread";
-				var arguments = new List<ExpressionSyntax> { SyntaxFactory.TypeOfExpression(Ty("Program." + mod)),
-					Access("Program." + mod + "." + NameMangler.AutoExecMethod) };
-				if (Import != null) arguments.Add(BoolLit(false));
-				stmts.Add(ExprStmt(Inv(Access("Keysharp.Runtime.CallStack." + run), CollectionsMarshal.AsSpan(arguments))));
-			}
-			stmts.Add(SyntaxFactory.ReturnStatement(Str("")));
-			return ObjMethod(NameMangler.AutoExecMethod, EmptyParams(), SyntaxFactory.Block(stmts));
-		}
-
-		// ---- SyntaxFactory helpers ----
-
-		private static readonly SyntaxToken PublicTok = SyntaxFactory.Token(SyntaxKind.PublicKeyword);
-		private static readonly SyntaxToken StaticTok = SyntaxFactory.Token(SyntaxKind.StaticKeyword);
-		// The separate inline tree supplies matching partial declarations.
-		private static readonly SyntaxToken PartialTok = SyntaxFactory.Token(SyntaxKind.PartialKeyword);
-		private static readonly SyntaxToken PrivateTok = SyntaxFactory.Token(SyntaxKind.PrivateKeyword);
-		private static readonly TypeSyntax ObjType = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.ObjectKeyword));
-		private static ArrayTypeSyntax ArrayOf(TypeSyntax elem) => SyntaxFactory.ArrayType(elem,
-			SyntaxFactory.SingletonList(SyntaxFactory.ArrayRankSpecifier(SyntaxFactory.SingletonSeparatedList<ExpressionSyntax>(SyntaxFactory.OmittedArraySizeExpression()))));
-		private static readonly TypeSyntax ObjArrayType = ArrayOf(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.ObjectKeyword)));
-		private static ExpressionSyntax Null => SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression);
-		private static ExpressionSyntax False => SyntaxFactory.LiteralExpression(SyntaxKind.FalseLiteralExpression);
-
-		private static IdentifierNameSyntax Id(string n) => SyntaxFactory.IdentifierName(n);
-
-		// Framework paths and those through the program class or its script field start at global::, which binds them
-		// without walking every enclosing scope and keeps a script local or member of the same name from hiding their root.
-		private static ExpressionSyntax Access(string dotted) =>
-			ProgramPath(IsRuntimePath(dotted) ? QualifiedSyntaxCache<ExpressionSyntax>.Get(dotted, BuildAccess) : BuildAccess(dotted), dotted);
-
-		private static ExpressionSyntax BuildAccess(string dotted)
-		{
-			ExpressionSyntax e = null;
-			dotted = Rooted(dotted);
-			foreach (var part in dotted.AsSpan().Split('.'))
-			{
-				var id = Id(dotted.AsSpan(part).ToString());
-				e = e == null ? Root(id) : SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, e, id);
-			}
-			return e;
-		}
-
-		private static NameSyntax QName(string dotted) =>
-			ProgramPath(IsRuntimePath(dotted) ? QualifiedSyntaxCache<NameSyntax>.Get(dotted, BuildName) : BuildName(dotted), dotted);
-
-		private static NameSyntax BuildName(string dotted)
-		{
-			NameSyntax n = null;
-			dotted = Rooted(dotted);
-			foreach (var part in dotted.AsSpan().Split('.'))
-			{
-				var id = Id(dotted.AsSpan(part).ToString());
-				n = n == null ? Root(id) : SyntaxFactory.QualifiedName(n, id);
-			}
-			return n;
-		}
-
-		private static string Rooted(string dotted) =>
-			dotted.StartsWith("Program.", StringComparison.Ordinal) ? Keywords.MainNamespaceName + "." + dotted
-			: dotted.StartsWith("MainScript.", StringComparison.Ordinal) ? Keywords.MainNamespaceName + ".Program." + dotted
-			: dotted;
-
-		private static readonly IdentifierNameSyntax GlobalAlias = SyntaxFactory.IdentifierName(SyntaxFactory.Token(SyntaxKind.GlobalKeyword));
-
-		private static NameSyntax Root(IdentifierNameSyntax first) => first.Identifier.ValueText is "Keysharp" or "System"
-			? SyntaxFactory.AliasQualifiedName(GlobalAlias, first) : first;
-
-		private static bool IsRuntimePath(string dotted) =>
-			dotted.StartsWith("Keysharp.Runtime.", StringComparison.Ordinal) || dotted.StartsWith("Keysharp.Builtins.", StringComparison.Ordinal)
-			|| dotted.StartsWith("System.", StringComparison.Ordinal) || dotted.StartsWith("MainScript.", StringComparison.Ordinal);
-
-		// Detached syntax is immutable. Bound the shared caches because inline C# can introduce names under these roots.
-		private static class QualifiedSyntaxCache<T> where T : SyntaxNode
-		{
-			private const int Capacity = 512;
-			private static readonly ConcurrentDictionary<string, T> nodes = new(StringComparer.Ordinal);
-			private static readonly Lock gate = new();
-
-			internal static T Get(string dotted, Func<string, T> build)
-			{
-				if (nodes.TryGetValue(dotted, out var node)) return node;
-				if (nodes.Count >= Capacity) return build(dotted);
-				lock (gate)
-				{
-					if (nodes.TryGetValue(dotted, out node)) return node;
-					if (nodes.Count >= Capacity) return build(dotted);
-					return nodes[dotted] = build(dotted);
-				}
-			}
-		}
-
-		private static TypeSyntax Ty(string dotted) => QName(dotted);
-		private static ExpressionSyntax Member(ExpressionSyntax e, string name) =>
-			SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, e, Id(name));
-		private static ArgumentSyntax Arg(ExpressionSyntax e) => SyntaxFactory.Argument(e);
-
-		private static InvocationExpressionSyntax Inv(ExpressionSyntax callee, params ReadOnlySpan<ExpressionSyntax> args) =>
-			SyntaxFactory.InvocationExpression(callee, ArgList(args));
-
-		private static ExpressionSyntax New(string dottedType, params ReadOnlySpan<ExpressionSyntax> args) =>
-			SyntaxFactory.ObjectCreationExpression(Ty(dottedType)).WithArgumentList(ArgList(args));
-
-		private static readonly ArgumentListSyntax EmptyArgList = SyntaxFactory.ArgumentList();
-		private static ArgumentListSyntax ArgList(List<ExpressionSyntax> args) => ArgList(CollectionsMarshal.AsSpan(args));
-
-		private static ArgumentListSyntax ArgList(ReadOnlySpan<ExpressionSyntax> args)
-		{
-			if (args.Length == 0) return EmptyArgList;
-			if (args.Length == 1) return SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(args[0])));
-
-			// A sized collection avoids Roslyn growing its list builder for a lazy sequence.
-			var nodes = new ArgumentSyntax[args.Length];
-
-			for (var i = 0; i < nodes.Length; i++)
-				nodes[i] = Arg(args[i]);
-
-			return SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(nodes));
-		}
-
-		// A Script helper is named on nearly every operation, so its access expression is built once per name; a
-		// detached syntax node is immutable and may be shared between trees.
-		private static readonly ConcurrentDictionary<string, ExpressionSyntax> scriptAccess = new(StringComparer.Ordinal);
-
-		private static ExpressionSyntax Op(string method, params ReadOnlySpan<ExpressionSyntax> args) =>
-			Inv(scriptAccess.GetOrAdd(method, static m => BuildAccess("Keysharp.Runtime.Script." + m)), args);
-
-		private static ExpressionSyntax RefSet(ExpressionSyntax reference, ExpressionSyntax value, string name) =>
-			Inv(Access("Keysharp.Builtins.Refs.SetValue"), reference, value, Str(name));
-
-		// AHK's `??` / `??=`: yield the left operand if it is set (non-null), otherwise the right. Lowered to C#'s native
-		// null-coalescing operator so the right operand is NOT evaluated when the left is set (true short-circuit) — a plain
-		// helper call would eagerly evaluate both, e.g. `b ?? MsgBox()` would always call MsgBox(). The left is cast to
-		// object so a value-type operand (e.g. a numeric literal) is still a valid `??` left-hand side. Callers pass an
-		// unset-permissive (RewriteToOrNull) left so an unset read yields null rather than raising.
-		private static ExpressionSyntax Coalesce(ExpressionSyntax left, ExpressionSyntax right) =>
-			SyntaxFactory.ParenthesizedExpression(SyntaxFactory.BinaryExpression(SyntaxKind.CoalesceExpression,
-				SyntaxFactory.CastExpression(ObjType, SyntaxFactory.ParenthesizedExpression(left)), right));
 
 		// The new value for a compound assignment `target op= rhs`, where `read` is the lowered current value of the target.
 		// `??=` short-circuits via Coalesce (skipping rhs when the target is already set) and reads the target leniently so
@@ -7282,22 +4557,6 @@ namespace Keysharp.Compilation.Syntax
 			baseOp == "??" ? Coalesce(RewriteToOrNull(read), rhs)
 			: BinOps.TryGetValue(baseOp, out var m) ? Op(m, read, rhs)
 			: null;
-
-		private static ExpressionSyntax IfTest(ExpressionSyntax cond) => Op("IfTest", cond);
-		private static ExpressionSyntax Assign(ExpressionSyntax target, ExpressionSyntax value) =>
-			SyntaxFactory.AssignmentExpression(SyntaxKind.SimpleAssignmentExpression, target, value);
-
-		private static StatementSyntax ExprStmt(ExpressionSyntax e) => SyntaxFactory.ExpressionStatement(e);
-		private static StatementSyntax CallStmt(string dotted, params ReadOnlySpan<ExpressionSyntax> args) => ExprStmt(Inv(Access(dotted), args));
-
-		private static StatementSyntax TryFinally(BlockSyntax tryBody, BlockSyntax finallyBody) =>
-			SyntaxFactory.TryStatement().WithBlock(tryBody).WithFinally(SyntaxFactory.FinallyClause(finallyBody));
-
-		private static StatementSyntax LocalDecl(TypeSyntax type, string name, ExpressionSyntax init) =>
-			SyntaxFactory.LocalDeclarationStatement(SyntaxFactory.VariableDeclaration(type).AddVariables(
-				SyntaxFactory.VariableDeclarator(SyntaxFactory.Identifier(name)).WithInitializer(SyntaxFactory.EqualsValueClause(init))));
-		private static StatementSyntax LocalDeclVar(string name, ExpressionSyntax init) => LocalDecl(SyntaxFactory.IdentifierName("var"), name, init);
-		private static StatementSyntax DeclLocal(TypeSyntax type, string name, ExpressionSyntax init) => LocalDecl(type, name, init);
 
 		// Keysharp.Builtins.Functions.Func((<delegateType>)<methodPath>)
 		private ExpressionSyntax FuncBind(string methodPath, List<Param> parameters = null) =>
@@ -7313,36 +4572,8 @@ namespace Keysharp.Compilation.Syntax
 		private TypeSyntax FuncType(List<Param> parameters) =>
 			parameters is { Count: <= 16 } && parameters.Exists(static p => !p.Variadic && (p.Optional || p.Default != null))
 				? _funcTypes[parameters.Count] ??= SyntaxFactory.QualifiedName(Root(Id("System")),
-					SyntaxFactory.GenericName(SyntaxFactory.Identifier("Func"), SyntaxFactory.TypeArgumentList(
+					SyntaxFactory.GenericName(Tok("Func"), SyntaxFactory.TypeArgumentList(
 						SyntaxFactory.SeparatedList(Enumerable.Repeat(ObjType, parameters.Count + 1))))) : Ty("System.Delegate");
-
-		// MainScript.Vars.Statics[typeof(T)]
-		private static ExpressionSyntax TypeSingleton(string typeFullName) =>
-			SyntaxFactory.ElementAccessExpression(Access("MainScript.Vars.Statics"))
-				.WithArgumentList(SyntaxFactory.BracketedArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(SyntaxFactory.TypeOfExpression(Ty(typeFullName))))));
-
-		// Keysharp.Builtins.Misc.MakeVarRef(() => getter, (KS_value) => setter, name)
-		private static ExpressionSyntax MakeVarRefGS(ExpressionSyntax getter, ExpressionSyntax setter, string name) =>
-			Inv(Access("Keysharp.Builtins.Misc.MakeVarRef"), SyntaxFactory.ParenthesizedLambdaExpression().WithExpressionBody(getter), SetterLambda(setter), Str(name));
-
-		// Keysharp.Builtins.Misc.FieldRef(typeof(type), "field", () => getter, (KS_value) => setter)
-		private static ExpressionSyntax FieldRefGS(string type, string field, ExpressionSyntax getter, ExpressionSyntax setter) =>
-			Inv(Access("Keysharp.Builtins.Misc.FieldRef"), SyntaxFactory.TypeOfExpression(Ty(type)), Str(field),
-				SyntaxFactory.ParenthesizedLambdaExpression().WithExpressionBody(getter), SetterLambda(setter));
-
-		// (KS_value) => body
-		private static ExpressionSyntax SetterLambda(ExpressionSyntax body) =>
-			SyntaxFactory.ParenthesizedLambdaExpression()
-				.WithParameterList(SyntaxFactory.ParameterList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_value")))))
-				.WithExpressionBody(body);
-
-		// A VarRef that ignores writes — used for omitted for-loop variables (`for (, v in arr)`).
-		private static ExpressionSyntax DiscardVarRef() =>
-			Inv(Access("Keysharp.Builtins.Misc.MakeVarRef"),
-				SyntaxFactory.ParenthesizedLambdaExpression().WithExpressionBody(Str("")),
-				SyntaxFactory.ParenthesizedLambdaExpression()
-					.WithParameterList(SyntaxFactory.ParameterList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Parameter(SyntaxFactory.Identifier("KS_value")))))
-					.WithBlock(SyntaxFactory.Block()));
 
 		// A maybe-named target, `obj.%name?%` or `%name?%`, has nothing to write to when the name is unset, which
 		// AutoHotkey rejects at load time.
@@ -7394,165 +4625,8 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		// The module class being lowered and the C# type within it, rooted at Program so no enclosing class can hide them.
-		private string CurrentModuleOwner => "Program." + _currentModuleClass;
+		private string CurrentModuleOwner => Keywords.MainClassName + "." + _currentModuleClass;
 		private string CurrentTypePath => _currentClassPath == null ? CurrentModuleOwner : CurrentModuleOwner + "." + _currentClassPath;
-
-		private static FieldDeclarationSyntax ObjField(string name, ExpressionSyntax init) =>
-			SyntaxFactory.FieldDeclaration(SyntaxFactory.VariableDeclaration(ObjType).AddVariables(
-				SyntaxFactory.VariableDeclarator(SyntaxFactory.Identifier(name)).WithInitializer(SyntaxFactory.EqualsValueClause(init))))
-			.AddModifiers(PublicTok, StaticTok);
-
-		private static PropertyDeclarationSyntax ObjArrowProp(string name, ExpressionSyntax expr) =>
-			SyntaxFactory.PropertyDeclaration(ObjType, SyntaxFactory.Identifier(name)).AddModifiers(PublicTok, StaticTok)
-				.WithExpressionBody(SyntaxFactory.ArrowExpressionClause(expr)).WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken));
-
-		// `public static object name { get => access; set => access = value; }`
-		private static PropertyDeclarationSyntax ObjGetSetProp(string name, ExpressionSyntax access) =>
-			SyntaxFactory.PropertyDeclaration(ObjType, name).AddModifiers(PublicTok, StaticTok).AddAccessorListAccessors(
-				SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithExpressionBody(SyntaxFactory.ArrowExpressionClause(access)).WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken)),
-				SyntaxFactory.AccessorDeclaration(SyntaxKind.SetAccessorDeclaration).WithExpressionBody(SyntaxFactory.ArrowExpressionClause(Assign(access, Id("value")))).WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken)));
-
-		private static MethodDeclarationSyntax ObjMethod(string name, ParameterListSyntax pl, BlockSyntax body, params AttributeListSyntax[] attrs)
-		{
-			var m = SyntaxFactory.MethodDeclaration(ObjType, SyntaxFactory.Identifier(name)).AddModifiers(PublicTok, StaticTok).WithParameterList(pl).WithBody(body);
-			return attrs.Length > 0 ? m.AddAttributeLists(attrs) : m;
-		}
-
-		private static AttributeListSyntax Attr(string dottedName, params ExpressionSyntax[] args)
-		{
-			var attr = SyntaxFactory.Attribute(QName(dottedName));
-			if (args.Length > 0)
-				attr = attr.WithArgumentList(SyntaxFactory.AttributeArgumentList(SyntaxFactory.SeparatedList(args.Select(a => SyntaxFactory.AttributeArgument(a)))));
-			return SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(attr));
-		}
-
-		private static BaseListSyntax BaseList(string typeName) =>
-			SyntaxFactory.BaseList(SyntaxFactory.SingletonSeparatedList<BaseTypeSyntax>(SyntaxFactory.SimpleBaseType(Ty(typeName))));
-
-		private static ParameterSyntax ThisParam() => SyntaxFactory.Parameter(SyntaxFactory.Identifier("@this")).WithType(ObjType);
-		private static ParameterListSyntax ParamThis() => SyntaxFactory.ParameterList(SyntaxFactory.SingletonSeparatedList(ThisParam()));
-		private static ParameterListSyntax EmptyParams() => SyntaxFactory.ParameterList();
-
-		private static ExpressionSyntax IntLit(int n) => SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(n));
-		private static ExpressionSyntax Str(string value) => SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(value));
-
-		private static ExpressionSyntax BoolLit(bool v) => SyntaxFactory.LiteralExpression(v ? SyntaxKind.TrueLiteralExpression : SyntaxKind.FalseLiteralExpression);
-		private static ExpressionSyntax NumLit(long v) => SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(v));
-		private static ExpressionSyntax NumLit(double v) => SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(v));
-
-		// True if the lowered expression is a numeric (or true/false) C# literal, returning its value.
-		private static bool TryGetNumLit(ExpressionSyntax e, out bool isDouble, out double dbl, out long lng)
-		{
-			isDouble = false; dbl = 0; lng = 0;
-			if (e is not LiteralExpressionSyntax lit) return false;
-			if (lit.IsKind(SyntaxKind.TrueLiteralExpression)) { lng = 1; return true; }
-			if (lit.IsKind(SyntaxKind.FalseLiteralExpression)) { lng = 0; return true; }
-			if (!lit.IsKind(SyntaxKind.NumericLiteralExpression)) return false;
-			switch (lit.Token.Value) { case long l: lng = l; return true; case double d: isDouble = true; dbl = d; return true; }
-			return false;
-		}
-
-		// True if the lowered expression is a literal that can be concatenated (string/number/true/false/null).
-		private static bool TryGetConcatLit(ExpressionSyntax e, out object value)
-		{
-			value = null;
-			if (e is not LiteralExpressionSyntax lit) return false;
-			if (lit.IsKind(SyntaxKind.StringLiteralExpression)) { value = lit.Token.Value as string ?? ""; return true; }
-			if (lit.IsKind(SyntaxKind.NumericLiteralExpression)) { value = lit.Token.Value; return true; }
-			if (lit.IsKind(SyntaxKind.TrueLiteralExpression)) { value = true; return true; }
-			if (lit.IsKind(SyntaxKind.FalseLiteralExpression)) { value = false; return true; }
-			if (lit.IsKind(SyntaxKind.NullLiteralExpression)) { value = null; return true; }
-			return false;
-		}
-
-		// Constant-folds a binary op over already-lowered LITERAL operands (matches the canonical TryFoldBinaryExpression):
-		// `1 + 2` -> `3L`, `1 . "a"` -> `"1a"`. Returns null when not foldable (non-literal operand, div-by-zero, etc.).
-		private static ExpressionSyntax TryFoldBinary(string op, ExpressionSyntax le, ExpressionSyntax re)
-		{
-			if (op == ".")
-			{
-				if (TryGetConcatLit(le, out var lv) && TryGetConcatLit(re, out var rv) && rv != null)   // Concat() raises on null right
-					return Str((lv.TryCoerceString(out var ls) ? ls : "") + (rv.TryCoerceString(out var rs) ? rs : ""));
-				return null;
-			}
-			if (!TryGetNumLit(le, out var lD, out var ld, out var ll) || !TryGetNumLit(re, out var rD, out var rd, out var rl))
-				return null;
-			bool useD = lD || rD;
-			double L() => lD ? ld : ll;
-			double R() => rD ? rd : rl;
-			switch (op)
-			{
-				case "+": return useD ? NumLit(L() + R()) : NumLit(ll + rl);
-				case "-": return useD ? NumLit(L() - R()) : NumLit(ll - rl);
-				case "*": return useD ? NumLit(L() * R()) : NumLit(ll * rl);
-				case "/": return R() == 0 ? null : NumLit(L() / R());
-				case "//": return useD || rl == 0 ? null : NumLit(rl == -1 ? unchecked(-ll) : ll / rl);
-				// Only what is always defined folds; the runtime raises for the rest.
-				case "**":
-					if (useD)
-						return L() > 0 ? NumLit(System.Math.Pow(L(), R())) : null;
-					return rl < 0 || (ll == 0 && rl == 0) ? null : NumLit((long)Keysharp.Runtime.Script.Power(ll, rl));
-				case "<<": return useD || rl < 0 || rl > 63 ? null : NumLit(ll << (int)rl);
-				case ">>": return useD || rl < 0 || rl > 63 ? null : NumLit(ll >> (int)rl);
-				case ">>>": return useD || rl < 0 || rl > 63 ? null : NumLit((long)((ulong)ll >> (int)rl));
-				case "&": return useD ? null : NumLit(ll & rl);
-				case "|": return useD ? null : NumLit(ll | rl);
-				case "^": return useD ? null : NumLit(ll ^ rl);
-				default: return null;
-			}
-		}
-
-		private static ExpressionSyntax Num(string raw)
-		{
-			var t = raw.Replace("_", "");
-			if (t.EndsWith("n") || t.EndsWith("N")) t = t[..^1];
-			if (TryParseAhkInt(t, out var v)) return SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(v));
-			if (double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d))
-				return SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(d));
-			return SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(0L));
-		}
-
-		private static bool TryParseAhkInt(string t, out long v)
-		{
-			v = 0;
-			if (t.Length == 0) return false;
-			try
-			{
-				if (t.StartsWith("0x") || t.StartsWith("0X")) { v = System.Convert.ToInt64(t[2..], 16); return true; }
-				if (t.StartsWith("0b") || t.StartsWith("0B")) { v = System.Convert.ToInt64(t[2..], 2); return true; }
-				if (t.StartsWith("0o") || t.StartsWith("0O")) { v = System.Convert.ToInt64(t[2..], 8); return true; }
-				if (t.IndexOfAny(new[] { '.', 'e', 'E' }) >= 0) return false;
-				return long.TryParse(t, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v);
-			}
-			catch { return false; }
-		}
-
-		private static string DecodeString(string raw) => raw.Length < 2 ? "" : Parser.DecodeEscapes(raw.AsSpan(1, raw.Length - 2));
-
-		private static ExpressionSyntax[] Cons(ExpressionSyntax head, List<ExpressionSyntax> tail)
-		{
-			var arr = new ExpressionSyntax[tail.Count + 1];
-			arr[0] = head;
-			tail.CopyTo(arr, 1);
-			return arr;
-		}
-
-		private static ExpressionSyntax[] Cons2(ExpressionSyntax a, ExpressionSyntax b, List<ExpressionSyntax> tail)
-		{
-			var arr = new ExpressionSyntax[tail.Count + 2];
-			arr[0] = a;
-			arr[1] = b;
-			tail.CopyTo(arr, 2);
-			return arr;
-		}
-
-		private static ParameterSyntax[] Prepend(ParameterSyntax head, ParameterSyntax[] tail)
-		{
-			var arr = new ParameterSyntax[tail.Length + 1];
-			arr[0] = head;
-			tail.CopyTo(arr, 1);
-			return arr;
-		}
 
 		private (HashSet<string> All, HashSet<string> ByRef) ParamSets(List<Param> ps, bool hasReceiver = false)
 		{
@@ -7578,10 +4652,65 @@ namespace Keysharp.Compilation.Syntax
 			return (all, byRef);
 		}
 
-		private void Diag(string msg)
+		// Closure objects are bound after local declarations but before parameter defaults, which can call them.
+		// Keep-alive covers the executable body, with parameter boxing and the location frame outside it.
+		private BlockSyntax FinishCallableBody(List<StatementSyntax> body, int setupEnd, int closureAt, List<ScopeVar> declared,
+			IEnumerable<ScopeVar> parameters, bool receiver = false, bool settle = true)
 		{
-			_errorStdOutAtDiagnostic ??= _errorStdOutActive;
-			Diagnostics.Add(msg);
+			int execStart = setupEnd, execEnd = body.Count;
+			for (int i = _scopeTemps.Count - 1; i >= 0; i--) body.Insert(0, LocalDecl(ObjType, _scopeTemps[i], Null));
+			body.AddRange(_pendingScopeFuncs);
+			body.InsertRange(closureAt + _scopeTemps.Count, _pendingScopeClosureInits);
+			var added = _scopeTemps.Count + _pendingScopeClosureInits.Count;
+			WrapBodyWithKeepAlive(body, declared, _scopeKeptTemps, execStart + added, execEnd + added);
+			InitializeParameters(body, parameters);
+			if (receiver) InitializeParameters(body, [Receiver()]);
+			if (_stamped && DebugInstrumentation)
+			{
+				var leave = new LeaveRewriter();
+				for (var i = 0; i < body.Count; i++) body[i] = (StatementSyntax)leave.Visit(body[i]);
+			}
+			if (_stamped) body.Insert(0, LocationDecl);
+			var block = SyntaxFactory.Block(body);
+			return settle ? Settle(block) : block;
 		}
+
+		// AHK keeps locals alive to scope exit; the JIT may otherwise collect a Buffer after its last managed
+		// read while native code still uses its Ptr. KeepAlive restores that lifetime on every exit path.
+		private static void WrapBodyWithKeepAlive(List<StatementSyntax> body, IEnumerable<ScopeVar> declared, List<string> keptTemps, int execStart, int execEnd)
+		{
+			var roots = declared.Select(LifetimeRoot).Concat(keptTemps.Select(Id));
+
+			if (!roots.Any() || execEnd <= execStart)
+				return;
+
+			var keep = roots.Chunk(8).Select(chunk =>
+				ExprStmt(Inv(Access(chunk.Length == 1 ? "System.GC.KeepAlive" : "Keysharp.Runtime.Lifetime.KeepAlive"), chunk)));
+
+			var inner = body.GetRange(execStart, execEnd - execStart);
+			body.RemoveRange(execStart, execEnd - execStart);
+			body.Insert(execStart, SyntaxFactory.TryStatement(
+										SyntaxFactory.Block(inner),
+										default,
+										SyntaxFactory.FinallyClause(SyntaxFactory.Block(keep))));
+		}
+
+		private BlockSyntax ModuleBody(List<StatementSyntax> body)
+		{
+			List<StatementSyntax> statements = EndPointUnreachable(body) ? body : [.. body, SyntaxFactory.ReturnStatement(Str(""))];
+			if (DebugInstrumentation)
+			{
+				var leave = new LeaveRewriter();
+				statements = [.. statements.Select(statement => (StatementSyntax)leave.Visit(statement))];
+			}
+			return SyntaxFactory.Block((StatementSyntax[])[LocationDecl, .. statements]);
+		}
+
+		// A user-authored #Error/#Warning message, positioned like every other diagnostic ("[file:]line:col: text") so
+		// it points at the directive rather than the top of the main script. Positioning is also what makes it SAFE:
+		// the reader that splits a diagnostic apart takes the leading line:col, so an unpositioned message that itself
+		// began "10:30:" would be reported as coming from line 10 of the script.
+		private string DirectiveMessage(DirectiveStmt d, string args, string whenEmpty) =>
+			NodeAnchor(d) + (string.IsNullOrWhiteSpace(args) ? whenEmpty : args.Trim());
 	}
 }

@@ -1,12 +1,11 @@
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using Keysharp.Components.Scripting;
 
 
 namespace Keysharp.Internals.Os
 {
-	internal sealed record ScriptSupportFile(string Source, string RelativePath);
-
 	/// <summary>
 	/// The files of Keysharp's deployment and the one way to read and load them. Below the application folder, an executable built by
 	/// --compile:exe also has the files it carries inside itself: its scripting components, package providers and package
@@ -21,13 +20,31 @@ namespace Keysharp.Internals.Os
 		private static readonly Lazy<Payload> payload = new(Payload.Open);
 
 		/// <summary>Whether <paramref name="relative"/> names a file below whatever folder it is combined with.</summary>
-		private static bool IsSafeRelative(string relative) =>
+		internal static bool IsSafeRelative(string relative) =>
 			!string.IsNullOrEmpty(relative) && !Path.IsPathRooted(relative) && !(OperatingSystem.IsWindows() && relative.Contains(':'))
 			&& !relative.Split('/', '\\').Contains("..");
 
 		internal static string SafePath(string root, string relative) => IsSafeRelative(relative)
 			? Path.GetFullPath(Path.Combine(root, relative))
 			: throw new InvalidDataException($"'{relative}' is not a path inside the deployment.");
+
+		internal static string ExistingPath(string root, string relative)
+		{
+			var path = SafePath(root, relative);
+			return Exists(path) ? path : throw new InvalidDataException($"'{relative}', listed by the descriptor in '{root}', is missing.");
+		}
+
+		internal static string HashFile(string path)
+		{
+			using var stream = File.OpenRead(path);
+			return Convert.ToHexString(SHA256.HashData(stream));
+		}
+
+		internal static bool MatchesHash(string path, string expected)
+		{
+			try { return HashFile(path).Equals(expected, StringComparison.OrdinalIgnoreCase); }
+			catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+		}
 
 		/// <summary>Whether a single-file executable carries the file at <paramref name="path"/> inside itself.</summary>
 		internal static bool IsCarried(string path) => payload.Value?.Find(path) != null;
@@ -53,16 +70,16 @@ namespace Keysharp.Internals.Os
 			? carried.Load(context, path) : context.LoadFromAssemblyPath(path);
 
 		/// <summary>The path of Keysharp.Core.dll, virtual when the single-file host serves it from the executable.</summary>
-		internal static string CorePath
+		internal static string CorePath => PathOf(typeof(DeploymentPaths).Assembly);
+
+		internal static string PathOf(Assembly assembly)
 		{
-			get
-			{
-				var core = typeof(DeploymentPaths).Assembly;
-				if (core.Location is { Length: > 0 } location)
-					return location;
-				var path = Path.Combine(AppContext.BaseDirectory, core.GetName().Name + ".dll");
-				return BundledAssembly(path) == core ? path : null;
-			}
+			if (assembly == null || assembly.IsDynamic) return null;
+			if (!string.IsNullOrEmpty(assembly.Location)) return assembly.Location;
+			if (payload.Value is not { } carried) return null;
+			if (carried.PathOf(assembly) is { } path) return path;
+			path = Path.Combine(AppContext.BaseDirectory, assembly.GetName().Name + ".dll");
+			return BundledAssembly(path) == assembly ? path : null;
 		}
 
 		/// <summary>The folder Keysharp.Core is in, or that a single-file executable carries it in: the application folder.</summary>
@@ -112,7 +129,7 @@ namespace Keysharp.Internals.Os
 		internal static void UseNativeResolver(Assembly assembly, Func<string, bool> ours, DllImportResolver resolver)
 		{
 			lock (nativeResolvers) if (nativeResolvers.TryGetValue(assembly, out _)) return;
-			if (assembly.IsDynamic || RawMetadata(assembly) is not { } metadata || ImportedNative(metadata, ours) is not { } imported)
+			if (assembly.IsDynamic || DeclaredMembers.MetadataOf(assembly) is not { } metadata || ImportedNative(metadata, ours) is not { } imported)
 				return;
 			var refusal = new InvalidOperationException($"{assembly.GetName().Name} imports the native library {imported}, which Keysharp loads for it, "
 				+ "but resolves its native libraries itself, which could load another file of that name. Above medium integrity and in an "
@@ -134,9 +151,6 @@ namespace Keysharp.Internals.Os
 				nativeResolvers.Add(assembly, null);
 			}
 		}
-
-		private static unsafe MetadataReader RawMetadata(Assembly assembly) =>
-			assembly.TryGetRawMetadata(out var blob, out var length) ? new MetadataReader(blob, length) : null;
 
 		// The first native library the metadata imports that ours names, or null.
 		private static string ImportedNative(MetadataReader metadata, Func<string, bool> ours)
@@ -170,7 +184,10 @@ namespace Keysharp.Internals.Os
 			path = Path.GetFullPath(path);
 #if WINDOWS
 			const uint searchDllLoadDir = 0x100, searchSystem32 = 0x800;
-			var handle = LoadLibraryExW(path, 0, searchDllLoadDir | searchSystem32);
+			nint handle;
+			// NativeLibrary.Load does the same: without it a damaged file opens a modal "Bad Image" box.
+			using (new Mapper.Windows.Drive.CriticalErrorsFail())
+				handle = LoadLibraryExW(path, 0, searchDllLoadDir | searchSystem32);
 			return handle != 0 ? handle
 				: throw new DllNotFoundException($"{path} or a library it imports cannot be loaded (error {Marshal.GetLastPInvokeError()}).");
 #else
@@ -220,11 +237,17 @@ namespace Keysharp.Internals.Os
 			if (name is "libkeysharp-input.so.1" or "libkeysharp-desktop.so.1")
 			{
 				if (NativeLibrary.TryLoad(name, assembly, search, out var loaded)) return loaded;
-				if (NativeLibrary.TryLoad(Path.Combine("/run/current-system/sw/lib", name), out loaded)) return loaded;
+				return ResolveNativeFallback(name);
 			}
 #endif
 			return 0;
 		}
+
+#if LINUX
+		internal static nint ResolveNativeFallback(string name) =>
+			name is "libkeysharp-input.so.1" or "libkeysharp-desktop.so.1"
+				&& NativeLibrary.TryLoad(Path.Combine("/run/current-system/sw/lib", name), out var loaded) ? loaded : 0;
+#endif
 		/// <summary>Where a single-file executable carries a copy of its program, which a run-time import compiles against.</summary>
 		internal const string ProgramCopy = ".keysharp/program.dll";
 

@@ -33,7 +33,7 @@ namespace Keysharp.Builtins.COM
 
 				foreach (var kv in script.ReflectionsData.typeToStringStaticMethods[script.CurrentModuleType])
 				{
-					if (string.Equals(kv.Key, Keysharp.Language.Keywords.AutoExecSectionName, StringComparison.OrdinalIgnoreCase))
+					if (Keysharp.Language.Keywords.InlineReservedModuleNames.Contains(kv.Key))
 						continue;
 
 					if (kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))

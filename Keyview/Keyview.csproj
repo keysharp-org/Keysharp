@@ -30,6 +30,11 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<WarningLevel>8</WarningLevel>
 		<NoWin32Manifest>true</NoWin32Manifest>
+		<!-- Keyview compiles in its own process, so it takes the compile daemon's runtime settings (see CompileClient.TrySpawnServer):
+		     under workstation GC Roslyn's parallel binding waits on collections, and a cold compile of a large library took
+		     about twice as long. Concurrent GC stays on for the editor. -->
+		<ServerGarbageCollection>true</ServerGarbageCollection>
+		<TieredPGO>false</TieredPGO>
 	<SatelliteResourceLanguages>en</SatelliteResourceLanguages>
 	</PropertyGroup>
 
@@ -97,7 +102,6 @@
 	<ItemGroup>
 		<ProjectReference Include="..\Keysharp\Keysharp.csproj" ReferenceOutputAssembly="false" />
 		<ProjectReference Include="..\Keysharp.Core\Keysharp.Core.csproj" />
-		<ProjectReference Include="..\Keysharp.Components\Scripting\Contracts\Keysharp.Components.Scripting.csproj" />
 	</ItemGroup>
 
 	<!-- Populates the Keyview.app in the *build* output with Keysharp's runtime files, purely so Keyview can be

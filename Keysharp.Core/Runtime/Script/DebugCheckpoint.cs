@@ -9,8 +9,8 @@ namespace Keysharp.Runtime
 		/// <summary>Records the location, as a normal stamp does, then lets an attached debugger stop there.</summary>
 		public static void Hit(CallStack.Frame frame, int location, int column)
 		{
+			// Exported C# keeps this signature; the debugger reads the column from source metadata.
 			frame.Location = location;
-			frame.DebugColumn = column;
 
 			if (Script.TheScript?.debugger is { } session)
 				session.OnCheckpoint(frame);

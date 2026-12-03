@@ -79,6 +79,16 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Compile Include="..\Keyview\KeyviewCompilerRunner.cs" Link="Keyview\KeyviewCompilerRunner.cs" />
+		<Compile Include="..\Keyview\KeyviewDocumentState.cs" Link="Keyview\KeyviewDocumentState.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- A transpiled C# project, which CSharpProjectExportTests builds on its own. -->
+		<Compile Remove="Code\export-guard\project\**" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<None Update="Code\Gui\killbill.png">
 			<CopyToOutputDirectory>Never</CopyToOutputDirectory>
 		</None>

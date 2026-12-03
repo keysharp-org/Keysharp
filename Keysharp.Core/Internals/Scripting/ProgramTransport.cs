@@ -1,65 +1,53 @@
-using Keysharp.Components.Scripting;
-
 namespace Keysharp.Internals.Scripting;
 
-internal sealed record ProgramLaunchContext(string SourcePath, string IncludeDirectory, string[] Defines)
-{
-	internal static ProgramLaunchContext From(ScriptCompileRequest request) => new(
-		request.ScriptPath == null ? null : Path.GetFullPath(request.ScriptPath),
-		Path.GetFullPath(request.IncludeDirectory ?? (request.ScriptPath == null ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(Path.GetFullPath(request.ScriptPath)))),
-		[.. request.Defines ?? []]);
-}
-
-/// <summary>A single compiled assembly, framed so the rest of stdin remains the script's input.</summary>
+/// <summary>A compiled program payload, framed so the rest of stdin remains the script's input.</summary>
 internal static class ProgramTransport
 {
 	private static ReadOnlySpan<byte> Magic => "KSPE"u8;
-	private const int Version = 1;
+	private const int Version = 2;
 
-	internal static byte[] Pack(byte[] assembly, ProgramLaunchContext context)
+	internal static byte[] Pack(Action<Stream> writeProgram)
 	{
-		ArgumentNullException.ThrowIfNull(assembly);
+		ArgumentNullException.ThrowIfNull(writeProgram);
 		using var output = new MemoryStream();
 		using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
 		writer.Write(Magic);
 		writer.Write(Version);
-		writer.Write(assembly.Length);
-		writer.Write(context.SourcePath ?? "");
-		writer.Write(context.IncludeDirectory ?? "");
-		writer.Write(context.Defines.Length);
-		foreach (var define in context.Defines) writer.Write(define);
-		writer.Write(assembly);
+		writer.Write(0);
+		writeProgram(output);
+		output.Position = Magic.Length + sizeof(int);
+		writer.Write(checked((int)output.Length - Magic.Length - 2 * sizeof(int)));
 		return output.ToArray();
 	}
 
-	internal static byte[] Read(Stream input, out ProgramLaunchContext context)
+	internal static byte[] Read(Stream input)
 	{
 		Span<byte> head = stackalloc byte[4];
 		var read = input.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-		context = null;
 		if (!head[..read].SequenceEqual(Magic))
 		{
+			const int limit = CompiledUnitFormat.MaximumArtifactBytes;
+			if (input.CanSeek && input.Length - input.Position > limit - read)
+				throw new InvalidDataException("The compiled program exceeds the artifact size limit.");
 			using var legacy = new MemoryStream();
 			legacy.Write(head[..read]);
-			input.CopyTo(legacy);
+			var buffer = new byte[81920];
+			int count;
+			while ((count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, limit + 1L - legacy.Length))) != 0)
+			{
+				legacy.Write(buffer, 0, count);
+				if (legacy.Length > limit) throw new InvalidDataException("The compiled program exceeds the artifact size limit.");
+			}
 			return legacy.ToArray();
 		}
 		using var reader = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
 		if (reader.ReadInt32() != Version)
 			throw new InvalidDataException("The compiled program transport version is not supported.");
 		var length = reader.ReadInt32();
-		if (length <= 0 || length > System.Array.MaxLength)
+		if (length <= 0 || length > CompiledUnitFormat.MaximumArtifactBytes)
 			throw new InvalidDataException("The compiled program has an invalid assembly length.");
-		var source = reader.ReadString();
-		var includes = reader.ReadString();
-		var count = reader.ReadInt32();
-		if (count < 0 || count > 65536)
-			throw new InvalidDataException("The compiled program has an invalid define count.");
-		var defines = new string[count];
-		for (var i = 0; i < count; i++) defines[i] = reader.ReadString();
 		var assembly = new byte[length];
 		input.ReadExactly(assembly);
-		context = new(source.Length == 0 ? null : source, includes.Length == 0 ? null : includes, defines);
 		return assembly;
 	}
 }

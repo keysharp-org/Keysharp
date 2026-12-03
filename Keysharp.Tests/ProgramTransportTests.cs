@@ -31,6 +31,28 @@ public class ProgramTransportTests : TestRunner
 		Assert.That(result.Error, Is.Empty);
 	}
 
+	[TestCase(-1), TestCase(0), TestCase(CompiledUnitFormat.MaximumArtifactBytes + 1), TestCase(int.MaxValue)]
+	public void ProgramRejectsInvalidFrameLengths(int length)
+	{
+		var frame = ProgramTransport.Pack(stream => stream.WriteByte(1));
+		BitConverter.TryWriteBytes(frame.AsSpan(8, sizeof(int)), length);
+		using var input = new MemoryStream(frame);
+		Assert.That(() => ProgramTransport.Read(input), Throws.InstanceOf<InvalidDataException>().With.Message.Contains("length"));
+	}
+
+	[Test]
+	public void ProgramRejectsOversizedLegacyInput()
+	{
+		using var input = new OversizedLegacyInput();
+		Assert.That(() => ProgramTransport.Read(input), Throws.InstanceOf<InvalidDataException>().With.Message.Contains("size limit"));
+		Assert.That(input.Position, Is.EqualTo(4), "the advertised length is rejected before copying the payload");
+	}
+
+	private sealed class OversizedLegacyInput() : MemoryStream([0x4d, 0x5a, 0, 0])
+	{
+		public override long Length => CompiledUnitFormat.MaximumArtifactBytes + 1L;
+	}
+
 	[Test]
 	public async Task AssemblyInput()
 	{
@@ -62,13 +84,15 @@ public class ProgramTransportTests : TestRunner
 		};
 		var compilation = new CompilerComponent().Compile(request);
 		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
-		var program = Runner.ChildProgram(compilation.AssemblyBytes, request);
+		var program = Runner.ChildProgram(compilation.WriteRuntimeGraph, request);
 		using (var input = new MemoryStream(program))
 		{
-			Assert.That(ProgramTransport.Read(input, out var context), Is.EqualTo(compilation.AssemblyBytes));
-			Assert.That(context.SourcePath, Is.EqualTo(source));
-			Assert.That(context.IncludeDirectory, Is.EqualTo(Path.GetDirectoryName(source)));
-			Assert.That(context.Defines, Is.EqualTo(request.Defines));
+			using var payload = new MemoryStream(ProgramTransport.Read(input));
+			_ = CompiledUnitLoader.Snapshot.Read(payload);
+			using var reader = new BinaryReader(payload, Encoding.UTF8, leaveOpen: true);
+			var childRequest = CompileDaemonProtocol.ReadRequest(reader, AppContext.BaseDirectory);
+			Assert.That((childRequest.ScriptPath, childRequest.Defines), Is.EqualTo((source, request.Defines)));
+			Assert.That(payload.Position, Is.EqualTo(payload.Length));
 		}
 		var result = await Run(program);
 		Assert.That(result.ExitCode, Is.Zero, result.Error);
@@ -98,7 +122,7 @@ public class ProgramTransportTests : TestRunner
 			Assert.That(process.ExitCode, Is.Zero, await error.WaitAsync(Deadline));
 			Assert.That(await output.WaitAsync(Deadline), Is.EqualTo("sisend-é🙂"));
 		}
-		finally { Stop(process); info.Close(); }
+		finally { TestProcess.Stop(process); info.Close(); }
 	}
 
 	[TestCase(false), TestCase(true)]
@@ -108,7 +132,7 @@ public class ProgramTransportTests : TestRunner
 		var result = await Run(request ? program[..^1] : program[..2]);
 		Assert.That(result.ExitCode, Is.Not.Zero);
 		Assert.That(result.Output, Is.Empty);
-		Assert.That(result.Error, Does.Contain("Execution error"));
+		Assert.That(result.Error, Does.Contain("is not a valid compiled script").And.Not.Contain("   at "));
 	}
 
 	[Test]
@@ -136,7 +160,7 @@ public class ProgramTransportTests : TestRunner
 		}
 		finally
 		{
-			Stop(watcher);
+			TestProcess.Stop(watcher);
 			_ = info.Close();
 		}
 	}
@@ -170,7 +194,7 @@ public class ProgramTransportTests : TestRunner
 		}
 		finally
 		{
-			if (!exited) Stop(process);
+			if (!exited) TestProcess.Stop(process);
 			_ = info.Close();
 		}
 	}
@@ -187,25 +211,16 @@ public class ProgramTransportTests : TestRunner
 		};
 		var compilation = new CompilerComponent().Compile(request);
 		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
-		return Task.FromResult(Runner.ChildProgram(compilation.AssemblyBytes, request));
+		return Task.FromResult(Runner.ChildProgram(compilation.WriteRuntimeGraph, request));
 	}
 	private ProcessStartInfo StartInfo(params string[] arguments)
 	{
-		var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp"))
-		{
-			WorkingDirectory = directory,
-			UseShellExecute = false,
-			CreateNoWindow = true,
-			RedirectStandardInput = true,
-			RedirectStandardOutput = true,
-			RedirectStandardError = true,
-			StandardInputEncoding = new UTF8Encoding(false),
-			StandardOutputEncoding = Encoding.UTF8,
-			StandardErrorEncoding = Encoding.UTF8,
-		};
+		var start = TestProcess.StartInfo(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp"), directory, arguments);
+		start.RedirectStandardInput = true;
+		start.StandardInputEncoding = new UTF8Encoding(false);
+		start.StandardOutputEncoding = start.StandardErrorEncoding = Encoding.UTF8;
 		start.Environment["KEYSHARP_DAEMON"] = "0";
 		start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
-		foreach (var argument in arguments) start.ArgumentList.Add(argument);
 		return start;
 	}
 
@@ -222,15 +237,7 @@ public class ProgramTransportTests : TestRunner
 			await process.WaitForExitAsync().WaitAsync(Deadline);
 			return (process.ExitCode, await output.WaitAsync(Deadline), await error.WaitAsync(Deadline));
 		}
-		finally { Stop(process); }
+		finally { TestProcess.Stop(process); }
 	}
 
-	private static void Stop(Process process)
-	{
-		if (!process.HasExited)
-		{
-			process.Kill(entireProcessTree: true);
-			Assert.That(process.WaitForExit(5000), Is.True, "The owned child did not stop.");
-		}
-	}
 }

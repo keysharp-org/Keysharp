@@ -21,7 +21,7 @@ public partial class FlowTests
 		var readyPath = Path.Combine(directory, "ready");
 		var exitsPath = Path.Combine(directory, "exits");
 		var vetoPath = Path.Combine(directory, "veto-complete");
-		File.WriteAllText(scriptPath, "#ErrorStdOut\n#Warn All, StdOut\n#NoTrayIcon\n" + """
+		File.WriteAllText(scriptPath, "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n" + """
 			exitCount := 0
 			OnExit(Exiting)
 			FileAppend('ready', A_ScriptDir '/ready')
@@ -38,13 +38,8 @@ public partial class FlowTests
 			}
 			""");
 
-		var startInfo = new ProcessStartInfo(launcher)
-		{
-			UseShellExecute = false,
-			CreateNoWindow = true,
-			RedirectStandardError = true,
-			ArgumentList = { scriptPath },
-		};
+		var startInfo = TestProcess.StartInfo(launcher, arguments: [scriptPath]);
+		startInfo.Environment["KEYSHARP_DAEMON"] = "0";
 		startInfo.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
 		using var process = Process.Start(startInfo);
 
@@ -88,7 +83,7 @@ public partial class FlowTests
 		var enteredPath = Path.Combine(directory, "veto-entered");
 		var releasePath = Path.Combine(directory, "release");
 		var exitsPath = Path.Combine(directory, "exits");
-		File.WriteAllText(scriptPath, "#ErrorStdOut\n#Warn All, StdOut\n#NoTrayIcon\n" + """
+		File.WriteAllText(scriptPath, "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n" + """
 			exitCount := 0
 			OnExit(Exiting)
 			FileAppend('ready', A_ScriptDir '/ready')
@@ -112,13 +107,8 @@ public partial class FlowTests
 			}
 			""");
 
-		var startInfo = new ProcessStartInfo(launcher)
-		{
-			UseShellExecute = false,
-			CreateNoWindow = true,
-			RedirectStandardError = true,
-			ArgumentList = { scriptPath },
-		};
+		var startInfo = TestProcess.StartInfo(launcher, arguments: [scriptPath]);
+		startInfo.Environment["KEYSHARP_DAEMON"] = "0";
 		startInfo.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
 		using var process = Process.Start(startInfo);
 

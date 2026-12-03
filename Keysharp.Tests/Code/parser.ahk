@@ -8,6 +8,12 @@ AssertEq(2 + 3 - 4, 1, A_LineNumber)
 AssertEq(2 ** 3 ** 2, 512, A_LineNumber)
 AssertEq(-2 ** 2, -4, A_LineNumber)
 
+prefixValue := 2
+AssertEq(++prefixValue ** 2, 9, A_LineNumber)
+AssertEq(--prefixValue ** 2, 4, A_LineNumber)
+AssertEq(++prefixValue ? 11 : 22, 11, A_LineNumber)
+AssertEq((++prefixValue, prefixValue + 3), 7, A_LineNumber)
+
 a := 5
 b := 3
 c := 1
@@ -161,6 +167,27 @@ AssertEq(contHits, "coalesce ternary arrow member trailing ", A_LineNumber)
 AssertEq(ContNegate(2), -2, A_LineNumber)
 AssertEq(contDouble(3), 6, A_LineNumber)
 AssertEq(contFlag, true, A_LineNumber)
+
+; Comment-only lines leave separate newline tokens after trivia is removed.
+blankRun := 3
+; first gap
+
+; second gap
+blankValue := blankRun
+; first continuation gap
+
+; second continuation gap
+    + 4
+AssertEq(blankValue, 7, A_LineNumber)
+
+class ParserBlankOperators {
+    Value := 8
+    ; first declaration gap
+
+    ; second declaration gap
+    +(Right) => this.Value + Right
+}
+AssertEq(ParserBlankOperators() + 2, 10, A_LineNumber)
 
 escaped := "a`"b ; not comment"
 AssertEq(escaped, 'a"b ; not comment', A_LineNumber)

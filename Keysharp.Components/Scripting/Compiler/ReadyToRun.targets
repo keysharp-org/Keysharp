@@ -12,6 +12,8 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(ShipsScriptingComponents)' == 'true'">
+    <!-- A fresh cache trains the compiler every time; both cleanup paths need its evaluated identity. -->
+    <_CompilerProfileCache Include="$(_CompilerProfileDirectory)cache-$([System.Guid]::NewGuid().ToString('N'))" />
     <!-- Roslyn uses its compilation profile instead of the SDK's full assembly precompilation. -->
     <ScriptingCompilerPartialReadyToRun Include="Microsoft.CodeAnalysis.dll;Microsoft.CodeAnalysis.CSharp.dll" />
     <PublishReadyToRunExclude Include="@(ScriptingCompilerPartialReadyToRun)" />
@@ -55,7 +57,7 @@
     <ItemGroup>
       <_CompilerProfileScript Include="$(MSBuildThisFileDirectory)../../../Keysharp.Install/payload/Template.ks;$(MSBuildThisFileDirectory)../../../Keysharp/Scripts/WindowSpy.ks;$(MSBuildThisFileDirectory)../../../Keysharp.Install/payload/Packages.ks;$(MSBuildThisFileDirectory)../../../Keysharp.Install/payload/Dash.ks;$(MSBuildThisFileDirectory)../../../demos/ClipboardHistory.ks;$(MSBuildThisFileDirectory)../../../demos/InputHUD.ks;$(MSBuildThisFileDirectory)../../../demos/WindowGrab.ks;$(MSBuildThisFileDirectory)../../../demos/WindowTiler.ks" />
       <_CompilerProfileInclude Include="$(MSBuildThisFileDirectory)../../../demos/Shell.ks" />
-      <_CompilerProfileBinary Include="@(_CompilerProfileHost);$(_CompilerProfileHostDirectory)Keysharp.Core.dll;$(_CompilerProfileHostDirectory)Keysharp.Components.Scripting.dll;$(_CompilerProfileHostDirectory)Keysharp.deps.json;$(_CompilerProfileHostDirectory)Keysharp.runtimeconfig.json;@(_BundledComponentPayload)" />
+      <_CompilerProfileBinary Include="@(_CompilerProfileHost);$(_CompilerProfileHostDirectory)Keysharp.Core.dll;$(_CompilerProfileHostDirectory)Keysharp.deps.json;$(_CompilerProfileHostDirectory)Keysharp.runtimeconfig.json;@(_BundledComponentPayload)" />
       <_CompilerProfileConfiguration Include="$(NETCoreSdkVersion)|$([System.Environment]::Version)|$(NETCoreSdkRuntimeIdentifier)|$(_CompilerProfileTool)" />
       <_CompilerProfileConfiguration Include="@(_CompilerProfileBinary->'%(FullPath)');@(_CompilerProfileScript->'%(FullPath)');@(_CompilerProfileInclude->'%(FullPath)')" />
       <FileWrites Include="$(ScriptingCompilerProfile);$(_CompilerProfileDirectory)inputs.txt" />
@@ -74,20 +76,46 @@
     <MakeDir Directories="$(_CompilerProfileDirectory)corpus" />
     <Copy SourceFiles="@(_CompilerProfileScript)" DestinationFolder="$(_CompilerProfileDirectory)corpus" />
     <Copy SourceFiles="@(_CompilerProfileInclude)" DestinationFolder="$(_CompilerProfileDirectory)corpus" />
-    <WriteLinesToFile File="$(_CompilerProfileDirectory)prelude.ahk" Lines="#ErrorStdOut;#Warn All, StdOut" Overwrite="true" />
-    <Delete Files="$(_CompilerProfileDirectory)compile.nettrace;$(_CompilerProfileDirectory)compile.etlx;$(_CompilerProfileDirectory)pending.mibc" />
-    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;@(_CompilerProfileHost)&quot; --errorstdout --compile asm --include &quot;$(_CompilerProfileDirectory)prelude.ahk&quot; @(_CompilerProfileScript->'&quot;$(_CompilerProfileDirectory)corpus/%(Filename)%(Extension)&quot;', ' ')"
+    <WriteLinesToFile File="$(_CompilerProfileDirectory)prelude.ahk" Lines="#ErrorStdOut;#Warn StdOut;#Warn All, StdOut" Overwrite="true" />
+    <ItemGroup>
+      <_CompilerProfileTrace Include="$(_CompilerProfileDirectory)compile.nettrace;@(_CompilerProfileScript->'$(_CompilerProfileDirectory)validate-%(Filename).nettrace')" />
+      <_CompilerProfileScratch Include="@(_CompilerProfileTrace);@(_CompilerProfileTrace->'%(RootDir)%(Directory)%(Filename).etlx');@(_CompilerProfileTrace->'%(RootDir)%(Directory)%(Filename).pass.mibc')" />
+    </ItemGroup>
+    <MakeDir Directories="@(_CompilerProfileCache)" />
+    <MakeDir Directories="@(_CompilerProfileCache->'%(Identity)/AppData/Local')" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PropertyGroup>
+      <_CompilerProfileCacheEnvironment Condition="$([MSBuild]::IsOSPlatform('Windows'))">USERPROFILE=@(_CompilerProfileCache)</_CompilerProfileCacheEnvironment>
+      <_CompilerProfileCacheEnvironment Condition="$([MSBuild]::IsOSPlatform('Linux'))">XDG_CACHE_HOME=@(_CompilerProfileCache)</_CompilerProfileCacheEnvironment>
+      <_CompilerProfileCacheEnvironment Condition="$([MSBuild]::IsOSPlatform('OSX'))">HOME=@(_CompilerProfileCache)</_CompilerProfileCacheEnvironment>
+    </PropertyGroup>
+    <Delete Files="@(_CompilerProfileScratch);$(_CompilerProfileDirectory)pending.mibc" />
+    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;@(_CompilerProfileHost)&quot; --errorstdout --compile --include &quot;$(_CompilerProfileDirectory)prelude.ahk&quot; @(_CompilerProfileScript->'&quot;$(_CompilerProfileDirectory)corpus/%(Filename)%(Extension)&quot;', ' ')"
           WorkingDirectory="$(_CompilerProfileDirectory)corpus" Timeout="180000"
-          EnvironmentVariables="KEYSHARP_DAEMON=0;KEYSHARP_FORCE_HEADLESS=1;DOTNET_ReadyToRun=1;COMPlus_ReadyToRun=1;DOTNET_EnableEventPipe=1;DOTNET_EventPipeOutputPath=$(_CompilerProfileDirectory)compile.nettrace;DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1C000080018:5" />
+          EnvironmentVariables="$(_CompilerProfileCacheEnvironment);KEYSHARP_DAEMON=0;KEYSHARP_FORCE_HEADLESS=1;DOTNET_ReadyToRun=1;COMPlus_ReadyToRun=1;DOTNET_EnableEventPipe=1;DOTNET_EventPipeOutputPath=$(_CompilerProfileDirectory)compile.nettrace;DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1C000080018:5" />
+    <!-- Compiling to an assembly emits one unit per script, while a source run's compile, which validation does without running
+         the script, emits a unit per file against the images of the units it binds. Validation takes one script, so each has
+         its own trace. -->
+    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;@(_CompilerProfileHost)&quot; --errorstdout --validate --include &quot;$(_CompilerProfileDirectory)prelude.ahk&quot; &quot;$(_CompilerProfileDirectory)corpus/%(_CompilerProfileScript.Filename)%(_CompilerProfileScript.Extension)&quot;"
+          WorkingDirectory="$(_CompilerProfileDirectory)corpus" Timeout="180000"
+          EnvironmentVariables="$(_CompilerProfileCacheEnvironment);KEYSHARP_DAEMON=0;KEYSHARP_FORCE_HEADLESS=1;DOTNET_ReadyToRun=1;COMPlus_ReadyToRun=1;DOTNET_EnableEventPipe=1;DOTNET_EventPipeOutputPath=$(_CompilerProfileDirectory)validate-%(_CompilerProfileScript.Filename).nettrace;DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1C000080018:5" />
+    <CallTarget Targets="RemoveScriptingCompilerProfileCache" />
     <!-- Shared generics can first JIT during runtime startup and then be reused by the compiler. -->
-    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;$(_CompilerProfileTool)&quot; create-mibc -t &quot;$(_CompilerProfileDirectory)compile.nettrace&quot; -o &quot;$(_CompilerProfileDirectory)pending.mibc&quot; --compressed"
+    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;$(_CompilerProfileTool)&quot; create-mibc -t &quot;%(_CompilerProfileTrace.FullPath)&quot; -o &quot;%(_CompilerProfileTrace.RootDir)%(_CompilerProfileTrace.Directory)%(_CompilerProfileTrace.Filename).pass.mibc&quot;"
+          Timeout="180000" />
+    <Exec Command="&quot;$(_CompilerProfileDotnet)&quot; &quot;$(_CompilerProfileTool)&quot; merge @(_CompilerProfileTrace->'-i &quot;%(RootDir)%(Directory)%(Filename).pass.mibc&quot;', ' ') -o &quot;$(_CompilerProfileDirectory)pending.mibc&quot; --compressed"
           Timeout="180000" />
     <!-- Keep the completed cache intact if training or conversion fails. -->
     <Move SourceFiles="$(_CompilerProfileDirectory)pending.mibc" DestinationFiles="$(ScriptingCompilerProfile)" />
-    <Delete Files="$(_CompilerProfileDirectory)compile.nettrace;$(_CompilerProfileDirectory)compile.etlx" />
+    <Delete Files="@(_CompilerProfileScratch)" />
     <ItemGroup>
       <FileWrites Include="$(_CompilerProfileDirectory)**/*" />
     </ItemGroup>
+    <OnError ExecuteTargets="RemoveScriptingCompilerProfileCache" />
+  </Target>
+
+  <Target Name="RemoveScriptingCompilerProfileCache">
+    <RemoveDir Directories="@(_CompilerProfileCache)"
+               Condition="'@(_CompilerProfileCache->'%(RootDir)%(Directory)')' == '$(_CompilerProfileDirectory)'" />
   </Target>
 
   <Target Name="PreparePartialRoslynReadyToRun"

@@ -116,13 +116,18 @@ internal static class CompileDaemonSecurity
 	internal static bool IsAtClientLevelOrAbove(SafePipeHandle pipe) => GetLabelLevel(pipe) >= ownLevel;
 
 	/// <summary>Whether a process is this user's and at or below a level. False when either cannot be read.</summary>
-	internal static bool IsOwnUserAtOrBelow(nint process, uint? level)
+	internal static bool IsOwnUserAtOrBelow(nint process, uint? level) => OwnUserIntegrityLevel(process) <= level;
+
+	/// <summary>Whether a process is this user's and at or above a level. False when either cannot be read.</summary>
+	internal static bool IsOwnUserAtOrAbove(nint process, uint? level) => OwnUserIntegrityLevel(process) >= level;
+
+	private static uint? OwnUserIntegrityLevel(nint process)
 	{
 		if (!OpenProcessToken(process, TokenQuery, out var token))
-			return false;
+			return null;
 		using (token)
 		using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-			return identity.User.Value == AccountId && GetIntegrityLevel(token) <= level;
+			return identity.User.Value == AccountId ? GetIntegrityLevel(token) : null;
 	}
 
 	/// <summary>

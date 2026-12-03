@@ -30,6 +30,8 @@ internal partial class Keyview : Form
 
 	private readonly Button btnCopyFullCode = new();
 
+	private readonly Button btnExportProject = new();
+
 	private readonly Button btnRunScript = new();
 
 	private readonly Dictionary<string, string> btnRunScriptText = new()
@@ -44,11 +46,15 @@ internal partial class Keyview : Form
 
 	private readonly KeyviewCompileScheduler compileScheduler = new(TimeSpan.FromSeconds(1));
 
+	private readonly ToolStripControlHost compileScriptHost;
+
 	private readonly CSharpStyler csStyler = new();
 
 	private readonly KeyviewDocumentState document = new();
 
 	private readonly ToolStripLabel documentStatusLabel = new();
+
+	private readonly ToolStripControlHost exportProjectHost;
 
 	private readonly string lastrun;
 
@@ -92,40 +98,28 @@ internal partial class Keyview : Form
 		Icon = Script.TheScript.normalIcon;
 		btnCopyFullCode.Text = "Copy full code";
 		btnCopyFullCode.Click += CopyFullCode_Click;
-		btnCopyFullCode.Margin = new Padding(15);
-		var host = new ToolStripControlHost(btnCopyFullCode)
-		{
-			Alignment = ToolStripItemAlignment.Right
-		};
-		_ = toolStrip1.Items.Add(host);
+		_ = AddStatusControl(btnCopyFullCode);
 		chkFullCode.Text = "Full code";
 		chkFullCode.CheckStateChanged += chkFullCode_CheckStateChanged;
-		host = new ToolStripControlHost(chkFullCode)
-		{
-			Alignment = ToolStripItemAlignment.Right
-		};
-		_ = toolStrip1.Items.Add(host);
+		_ = AddStatusControl(chkFullCode);
 		Text += $" {Assembly.GetExecutingAssembly().GetName().Version}";
 		baseTitle = Text;
 		btnRunScript.Text = btnRunScriptText["Run"];
-		btnRunScript.Margin = new Padding(15);
-		host = new ToolStripControlHost(btnRunScript)
-		{
-			Alignment = ToolStripItemAlignment.Right
-		};
-		_ = toolStrip1.Items.Add(host);
+		_ = AddStatusControl(btnRunScript);
 		btnRunScript.Enabled = false;
 		btnRunScript.Click += RunScript_Click;
+		btnExportProject.Text = "Transpile to C#";
+		new ToolTip(components ??= new System.ComponentModel.Container()).SetToolTip(btnExportProject, "Create a buildable C# project");
+		btnExportProject.Click += (_, _) => ExportDocument();
+		exportProjectHost = AddStatusControl(btnExportProject);
 		btnCompileScript.Text = "Compile .cks";
-		btnCompileScript.Margin = new Padding(15);
 		btnCompileScript.Click += (_, _) => CompileDocument();
-		host = new ToolStripControlHost(btnCompileScript);
-		_ = toolStrip1.Items.Add(host);
+		compileScriptHost = AddStatusControl(btnCompileScript);
 		documentStatusLabel.Alignment = ToolStripItemAlignment.Left;
 		documentStatusLabel.AutoSize = false;
-		documentStatusLabel.Width = 600;
 		documentStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
 		toolStrip1.Items.Insert(0, documentStatusLabel);
+		toolStrip1.Layout += (_, _) => FitDocumentStatusLabel();
 
 		if (!string.IsNullOrWhiteSpace(initialFile) && !initialFile.IsNamedPipe() && File.Exists(initialFile))
 		{
@@ -155,6 +149,16 @@ internal partial class Keyview : Form
 
 	[System.Runtime.InteropServices.LibraryImport("uxtheme.dll", EntryPoint = "SetWindowTheme", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf16)]
 	private static partial int SetWindowTheme(nint window, string subAppName, string subIdList);
+
+	// The strip lays out right-aligned items from its right edge in the order they are added, and ignores a hosted
+	// control's own Margin, so the gap between the controls goes on the host.
+	private ToolStripControlHost AddStatusControl(Control control)
+	{
+		var host = new ToolStripControlHost(control) { Alignment = ToolStripItemAlignment.Right };
+		host.Margin = new Padding(LogicalToDeviceUnits(4), host.Margin.Top, 0, host.Margin.Bottom);
+		_ = toolStrip1.Items.Add(host);
+		return host;
+	}
 
 	private void AutosaveScratchDocument()
 	{
@@ -201,21 +205,27 @@ internal partial class Keyview : Form
 
 	private void collapseAllToolStripMenuItem_Click(object sender, EventArgs e) => txtOut.FoldAll(FoldAction.Contract);
 
-	private async void CompileDocument()
+	private void CompileDocument() => BuildDocument("Writing .cks...", "Compile failed", KeyviewDocumentCompiler.TryCompile, true);
+
+	private void ExportDocument() => BuildDocument("Transpiling to a C# project...", "Transpiling to a C# project failed", KeyviewDocumentCompiler.TryExportProject, false);
+
+	// A failed compile replaces the code view and what Run would run; an export can fail for its folder alone, so its
+	// failure is reported beside them.
+	private async void BuildDocument(string progress, string failure, KeyviewDocumentBuild build, bool replacesCompile)
 	{
 		if (compileScheduler.IsCompiling || !document.CanCompile || (!document.IsScratch && txtIn.Modified && !SaveDocument()))
 			return;
 		if (!compileScheduler.TryBeginExplicit())
 			return;
 		UpdateDocumentUi();
-		tslCodeStatus.Text = "Writing .cks...";
+		tslCodeStatus.Text = progress;
 		var sourcePath = document.CurrentFilePath;
 		var version = compileScheduler.EditVersion;
 		try
 		{
 			var result = await Task.Run(() =>
 			{
-				var success = KeyviewDocumentCompiler.TryCompile(sourcePath, ch, out var path, out var error);
+				var success = build(sourcePath, ch, out var path, out var error);
 				return (success, path, error);
 			});
 			if (closing || !compileScheduler.IsCurrent(version, sourcePath, document.CurrentFilePath))
@@ -227,12 +237,17 @@ internal partial class Keyview : Form
 			}
 			else
 			{
+				tslCodeStatus.ForeColor = SyntaxPalette.ToColor(SyntaxPalette.StatusError);
+				tslCodeStatus.Text = failure;
+				if (!replacesCompile)
+				{
+					_ = MessageBox.Show(this, result.error, failure, MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
 				compiledBytes = null;
 				trimmedCode = result.error;
 				lastCompile = new(null, result.error, new Lazy<string>(() => result.error), result.error, TimeSpan.Zero);
 				btnRunScript.Enabled = scriptRunner.IsRunning;
-				tslCodeStatus.ForeColor = SyntaxPalette.ToColor(SyntaxPalette.StatusError);
-				tslCodeStatus.Text = "Compile failed";
 				SetTxtOut(result.error);
 			}
 		}
@@ -245,6 +260,8 @@ internal partial class Keyview : Form
 	}
 
 	private void compileToolStripMenuItem_Click(object sender, EventArgs e) => CompileDocument();
+
+	private void exportToolStripMenuItem_Click(object sender, EventArgs e) => ExportDocument();
 
 	private bool ConfirmDiscardChanges()
 	{
@@ -287,6 +304,22 @@ internal partial class Keyview : Form
 	private void expandAllToolStripMenuItem_Click(object sender, EventArgs e) => txtOut.FoldAll(FoldAction.Expand);
 
 	private void findToolStripMenuItem_Click(object sender, EventArgs e) => OpenSearch();
+
+	// A ToolStrip has no spring item, so the document label is given the width the right-hand items leave, at the
+	// strip's DPI, and clips its text there. It runs before each layout of the strip, which a resize, a shown or hidden
+	// item, or a button's new text causes.
+	private void FitDocumentStatusLabel()
+	{
+		var used = documentStatusLabel.Margin.Horizontal;
+		foreach (ToolStripItem item in toolStrip1.Items)
+			if (item != documentStatusLabel && item.Available)
+				used += (item.AutoSize ? item.GetPreferredSize(Size.Empty).Width : item.Width) + item.Margin.Horizontal;
+
+		var size = new Size(Math.Max(LogicalToDeviceUnits(80), toolStrip1.DisplayRectangle.Width - used - LogicalToDeviceUnits(8)),
+			documentStatusLabel.GetPreferredSize(Size.Empty).Height);
+		if (documentStatusLabel.Size != size)
+			documentStatusLabel.Size = size;
+	}
 
 	private void GenerateKeystrokes(string keys)
 	{
@@ -806,9 +839,10 @@ internal partial class Keyview : Form
 		}
 
 		saveToolStripMenuItem.Enabled = !document.IsScratch && dirty;
-		compileToolStripMenuItem.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
-		btnCompileScript.Visible = !document.IsScratch;
-		btnCompileScript.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
+		compileToolStripMenuItem.Enabled = exportToolStripMenuItem.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
+		// The hosts, not the buttons: the strip sets a hosted control's Visible itself whenever it places the item.
+		compileScriptHost.Visible = exportProjectHost.Visible = !document.IsScratch;
+		btnCompileScript.Enabled = btnExportProject.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
 	}
 
 	private void UpdateNumberMarginWidth(Scintilla txt)
@@ -895,6 +929,7 @@ internal sealed class Keyview : Eto.Forms.Form
 	private readonly Button copyFullCodeButton = new () { Text = "Copy full code" };
 	private readonly Button runScriptButton = new () { Text = "▶ Run script (F9)" };
 	private readonly Button compileScriptButton = new () { Text = "Compile .cks" };
+	private readonly Button exportProjectButton = new () { Text = "Transpile to C#", ToolTip = "Create a buildable C# project" };
 	private readonly Label codeStatusLabel = new () { Text = "", Wrap = WrapMode.None };
 	private readonly Label documentStatusLabel = new () { Text = "", Wrap = WrapMode.None };
 	private readonly Panel searchPanel = new ();
@@ -906,6 +941,7 @@ internal sealed class Keyview : Eto.Forms.Form
 	private readonly ButtonMenuItem saveMenuItem = new () { Text = "&Save", Shortcut = Eto.Forms.Keys.Control | Eto.Forms.Keys.S };
 #endif
 	private readonly ButtonMenuItem compileMenuItem = new () { Text = "&Compile .cks" };
+	private readonly ButtonMenuItem exportMenuItem = new () { Text = "&Transpile to a C# project" };
 	private Splitter editorSplitter;
 	private StackLayout statusRightCluster;
 	private readonly UITimer timer = new ();
@@ -1036,7 +1072,8 @@ internal sealed class Keyview : Eto.Forms.Form
 		openItem.Click += (_, _) => OpenFile();
 		saveMenuItem.Click += (_, _) => SaveDocument();
 		compileMenuItem.Click += (_, _) => CompileDocument();
-		fileMenu.Items.AddRange(new MenuItem[] { openItem, saveMenuItem, compileMenuItem });
+		exportMenuItem.Click += (_, _) => ExportDocument();
+		fileMenu.Items.AddRange(new MenuItem[] { openItem, saveMenuItem, compileMenuItem, exportMenuItem });
 
 		var editMenu = new ButtonMenuItem { Text = "&Edit" };
 		undoMenuItem.Click += (_, _) => Undo();
@@ -1250,6 +1287,7 @@ internal sealed class Keyview : Eto.Forms.Form
 		runScriptButton.Click += (_, _) => RunStopScript();
 		runScriptButton.Enabled = false;
 		compileScriptButton.Click += (_, _) => CompileDocument();
+		exportProjectButton.Click += (_, _) => ExportDocument();
 		// No fixed width: the filename label is the only flexible item in the status bar and is
 		// allowed to shrink down to the window minimum. See InitializeLayout and
 		// LockStatusBarMinimums for how the right-hand controls are kept at their natural size.
@@ -1291,6 +1329,7 @@ internal sealed class Keyview : Eto.Forms.Form
 				fullCodeCheck,
 				copyFullCodeButton,
 				compileScriptButton,
+				exportProjectButton,
 				runScriptButton
 			}
 		};
@@ -2025,19 +2064,25 @@ internal sealed class Keyview : Eto.Forms.Form
 		}
 	}
 
-	private async void CompileDocument()
+	private void CompileDocument() => BuildDocument("Writing .cks...", "Compile failed", KeyviewDocumentCompiler.TryCompile, true);
+
+	private void ExportDocument() => BuildDocument("Transpiling to a C# project...", "Transpiling to a C# project failed", KeyviewDocumentCompiler.TryExportProject, false);
+
+	// A failed compile replaces the code view and what Run would run; an export can fail for its folder alone, so its
+	// failure is reported beside them.
+	private async void BuildDocument(string progress, string failure, KeyviewDocumentBuild build, bool replacesCompile)
 	{
 		if (compileScheduler.IsCompiling || !document.CanCompile || (document.IsDirty(lastText) && !SaveDocument())) return;
 		if (!compileScheduler.TryBeginExplicit()) return;
 		UpdateDocumentUi();
-		codeStatusLabel.Text = "Writing .cks...";
+		codeStatusLabel.Text = progress;
 		var sourcePath = document.CurrentFilePath;
 		var version = compileScheduler.EditVersion;
 		try
 		{
 			var result = await Task.Run(() =>
 			{
-				var success = KeyviewDocumentCompiler.TryCompile(sourcePath, ch, out var path, out var error);
+				var success = build(sourcePath, ch, out var path, out var error);
 				return (success, path, error);
 			});
 			if (closing || !compileScheduler.IsCurrent(version, sourcePath, document.CurrentFilePath)) return;
@@ -2048,12 +2093,17 @@ internal sealed class Keyview : Eto.Forms.Form
 			}
 			else
 			{
+				SetCodeStatusTone(StatusTone.Error);
+				codeStatusLabel.Text = failure;
+				if (!replacesCompile)
+				{
+					MessageBox.Show(this, result.error, failure, MessageBoxButtons.OK, MessageBoxType.Error);
+					return;
+				}
 				compiledBytes = null;
 				trimmedCode = result.error;
 				lastCompile = new(null, result.error, new Lazy<string>(() => result.error), result.error, TimeSpan.Zero);
 				runScriptButton.Enabled = scriptRunner.IsRunning;
-				SetCodeStatusTone(StatusTone.Error);
-				codeStatusLabel.Text = "Compile failed";
 				SetOutputText(result.error);
 			}
 		}
@@ -2076,9 +2126,9 @@ internal sealed class Keyview : Eto.Forms.Form
 			displayedDocumentPath = document.CurrentFilePath;
 		}
 		saveMenuItem.Enabled = !document.IsScratch && dirty;
-		compileMenuItem.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
-		compileScriptButton.Visible = !document.IsScratch;
-		compileScriptButton.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
+		compileMenuItem.Enabled = exportMenuItem.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
+		compileScriptButton.Visible = exportProjectButton.Visible = !document.IsScratch;
+		compileScriptButton.Enabled = exportProjectButton.Enabled = document.CanCompile && !compileScheduler.IsCompiling;
 	}
 
 #if OSX
@@ -2266,48 +2316,4 @@ internal static class KeyviewPaths
 
 	/// <summary>The scratch buffer autosave: the never-saved document Keyview reopens on next launch.</summary>
 	internal static string ScratchDocument => Path.Combine(DataDir, "lastkeyviewrun.txt");
-}
-
-internal static class KeyviewDocumentCompiler
-{
-	internal static bool TryCompile(string sourcePath, IScriptCompiler compiler, out string outputPath, out string error)
-	{
-		outputPath = Path.ChangeExtension(sourcePath, ".cks");
-		error = null;
-
-		try
-		{
-			var sourceDirectory = Path.GetDirectoryName(sourcePath);
-			var nameNoExt = Path.GetFileNameWithoutExtension(sourcePath);
-			// Explicit builds may restore packages; live validation opts out above.
-			var result = compiler.Compile(new ScriptCompileRequest
-			{
-				ScriptPath = sourcePath,
-				CompilationName = nameNoExt,
-				RuntimeDirectory = Path.GetFullPath(Path.GetDirectoryName(Environment.ProcessPath)),
-				IncludeDirectory = sourceDirectory,
-				Output = ScriptCompilationOutput.Assembly,
-			});
-
-			if (!result.Success)
-			{
-				error = result.ErrorText;
-				return false;
-			}
-
-			File.WriteAllBytes(outputPath, result.AssemblyBytes);
-			if (compiler.DeploySupportFiles(result, sourceDirectory) is { } deploymentError)
-			{
-				error = deploymentError;
-				return false;
-			}
-
-			return true;
-		}
-		catch (Exception ex)
-		{
-			error = ex.ToString();
-			return false;
-		}
-	}
 }

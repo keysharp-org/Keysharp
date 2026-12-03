@@ -14,9 +14,6 @@ namespace Keysharp.Runtime
 		private const int StackTailReserve = 20;
 		private const int MaxEntries = 128;
 
-		// A location is `file index << LineBits | line`, which generated code writes as one constant.
-		internal const int LineBits = 20;
-
 		// A script constructs an object by calling its class, which reaches the class's Call through Object.Call.
 		private static readonly MethodInfo objectCall = typeof(KeysharpObject).GetMethod(Keywords.ClassStaticPrefix + "Call", BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
 
@@ -113,9 +110,7 @@ namespace Keysharp.Runtime
 		/// </summary>
 		internal static string Excerpt(string file, long line)
 		{
-			var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-			var index = System.Array.FindIndex(TheScript?.SourceFiles ?? [], name => name.Equals(file, comparison));
-			return SourceOf(index, line) is { } lines ? Excerpt(lines, (int)line) : null;
+			return TheScript?.Units.GetSourceLines(file, line) is { } lines ? Excerpt(lines, (int)line) : null;
 		}
 
 		/// <summary>
@@ -210,7 +205,6 @@ namespace Keysharp.Runtime
 			var frame = all[depth];
 			frame.Function = function;
 			frame.Location = 0;
-			frame.DebugColumn = 0;
 			Depth = depth + 1;
 			return depth;
 		}
@@ -457,7 +451,7 @@ namespace Keysharp.Runtime
 
 					_ = sb.Append('[').Append(Name(frames[i].Function)).Append(']');
 
-					if (SourceOf(at >>> LineBits, line) is { } lines && lines[line - 1].AsSpan().Trim() is { Length: > 0 } text)
+					if (TheScript?.Units.GetSourceLines(at) is { } lines && lines[(int)line - 1].AsSpan().Trim() is { Length: > 0 } text)
 						_ = sb.Append(' ').Append(text);
 				}
 
@@ -492,15 +486,10 @@ namespace Keysharp.Runtime
 			return null;
 		}
 
-		// The file a location names, from the script's SourceFilesAttribute.
-		private static string FileOf(int location) =>
-			location != 0 && TheScript?.SourceFiles is { } files && (uint)(location >>> LineBits) < (uint)files.Length ? files[location >>> LineBits] : "";
+		// The file named by a bound source site.
+		private static string FileOf(int location) => TheScript?.Units.Resolve(location).File ?? "";
 
-		private static long LineOf(int location) => location & ((1 << LineBits) - 1);
-
-		// The lines of a file, when the script carries its source and the line is among them.
-		private static string[] SourceOf(int index, long line) =>
-			TheScript?.SourceLines is { } files && (uint)index < (uint)files.Length && (ulong)(line - 1) < (ulong)files[index].Length ? files[index] : null;
+		private static long LineOf(int location) => TheScript?.Units.Resolve(location).Line ?? 0;
 
 		// The __New or __Init an error runs as it is constructed: a builtin's, or a script subclass's own.
 		private static bool IsConstruction(MethodPropertyHolder function, Type errorType) =>
@@ -537,7 +526,6 @@ namespace Keysharp.Runtime
 
 			/// <summary>Where the function is running, which generated code writes before each statement it runs.</summary>
 			public int Location;
-			internal int DebugColumn;
 
 			internal FuncScope Scope;
 			internal string Description;

@@ -24,9 +24,9 @@ namespace Keysharp.Runtime.Debugging
 
 		private bool HasBreakpoints => armed.Count != 0;
 
-		private (int File, int Line, int Column) Site(int location, int column = 0) =>
-			location != 0 && (uint)(location >>> CallStack.LineBits) < (uint)script.SourceFiles.Length
-				? (location >>> CallStack.LineBits, location & ((1 << CallStack.LineBits) - 1), column) : (-1, 0, 0);
+		private (int File, int Line, int Column) Site(int location) =>
+			script.Units.Resolve(location) is { FileIndex: >= 0 } site
+				? (script.Units.CanonicalFileIndex(site.FileIndex), site.Line, script.Units.GetSourceColumn(location)) : (-1, 0, 0);
 
 		private bool TakeBreakpoint(int file, int line)
 		{
@@ -70,7 +70,7 @@ namespace Keysharp.Runtime.Debugging
 		// The first line at or after the one asked for that has a statement, in the file, as AutoHotkey places a breakpoint.
 		private int CodeLine(int file, int line)
 		{
-			var programs = script.Imports.ProgramTypes;
+			var programs = script.Units.ProgramTypes;
 			var table = codeLines;
 
 			if (table.Programs != programs.Length)
@@ -78,7 +78,7 @@ namespace Keysharp.Runtime.Debugging
 				const BindingFlags any = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
 				var lines = new Dictionary<int, SortedSet<int>>();
 
-				foreach (var type in programs)
+				foreach (var type in CheckpointOwners(script))
 					if (type.GetNestedType(Keywords.CheckpointsClassName, any)?.GetField(Keywords.CheckpointsFieldName, any)?.GetValue(null) is int[] locations)
 						foreach (var location in locations)
 							if (Site(location) is { File: >= 0 } site)

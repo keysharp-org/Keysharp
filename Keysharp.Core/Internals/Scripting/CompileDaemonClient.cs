@@ -29,33 +29,28 @@ internal static class CompileDaemonClient
 #else
 		?? true;
 #endif
-
-	internal static bool ShouldRetryLocally(DaemonReply reply, bool allowPackageRestore) =>
-		reply == null || reply.Status == CompileDaemonStatus.Unavailable
-		|| (reply.Status == CompileDaemonStatus.PackageRestoreNeeded && allowPackageRestore);
-
 	// Wait for a recorded owner's pipe between requests, without delaying local compilation when no daemon exists.
-	internal static DaemonReply TryCompile(ScriptCompileRequest request, int connectTimeoutMs = 50) =>
+	internal static CompileOutcome TryCompile(ScriptCompileRequest request, int connectTimeoutMs = 50) =>
 		CompileDaemonOwner.Read() is { } owner && installedEndpoint.Value is { } endpoint && owner.Pipe == endpoint.PipeName
-			? TryCompile(request, endpoint, connectTimeoutMs) : DaemonReply.Unavailable;
+			? TryCompile(request, endpoint, connectTimeoutMs) : CompileOutcome.Unavailable;
 
-	internal static DaemonReply TryCompile(ScriptCompileRequest request, CompileDaemonEndpoint endpoint,
-		int connectTimeoutMs = 0, string workingDirectory = null)
+	internal static CompileOutcome TryCompile(ScriptCompileRequest request, CompileDaemonEndpoint endpoint,
+		int connectTimeoutMs)
 	{
-		if (!IsPermitted || endpoint?.PipeName == null || request.Output != ScriptCompilationOutput.InMemory || request.EmitGeneratedCode)
-			return DaemonReply.Unavailable;
+		if (!IsPermitted || endpoint?.PipeName == null || request.EmitGeneratedCode)
+			return CompileOutcome.Unavailable;
 #if WINDOWS
 		using var client = new NamedPipeClientStream(".", endpoint.PipeName, PipeDirection.InOut,
-			PipeOptions.None, TokenImpersonationLevel.Identification);
+			PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
 #else
-		using var client = new NamedPipeClientStream(".", endpoint.PipeName, PipeDirection.InOut, PipeOptions.CurrentUserOnly);
+		using var client = new NamedPipeClientStream(".", endpoint.PipeName, PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
 #endif
 		try
 		{
 			client.Connect(connectTimeoutMs);
 #if WINDOWS
 			if (!CompileDaemonSecurity.IsExpectedServer(client, endpoint.PipeName, endpoint.ImagePath, endpoint.LauncherAssembly, endpoint.AlternateImagePath))
-				return DaemonReply.Unavailable;
+				return CompileOutcome.Unavailable;
 #endif
 		}
 		catch (Exception ex) when (ex is TimeoutException or IOException)
@@ -64,53 +59,79 @@ internal static class CompileDaemonClient
 		}
 		catch (Exception ex) when (ex is UnauthorizedAccessException or Win32Exception or ArgumentException or InvalidOperationException or EntryPointNotFoundException or DllNotFoundException)
 		{
-			return DaemonReply.Unavailable;
+			return CompileOutcome.Unavailable;
 		}
 
 		using var serialized = new MemoryStream();
 		using var writer = new BinaryWriter(serialized, Encoding.UTF8, leaveOpen: true);
-		using var reader = new BinaryReader(client, Encoding.UTF8, leaveOpen: true);
+		// Leave time to receive a reply completed just before the daemon's watchdog expires.
+		using var deadline = new CancellationTokenSource(CompileDaemonProtocol.RequestDeadline + TimeSpan.FromSeconds(5));
+		using var exchange = new RequestStream(client, deadline.Token);
+		using var reader = new BinaryReader(exchange, Encoding.UTF8, leaveOpen: true);
 		try
 		{
-			var fromStdin = request.SourceText != null;
-			writer.Write(fromStdin);
-			writer.Write(fromStdin ? request.SourceText : Path.GetFullPath(request.ScriptPath));
-			writer.Write(workingDirectory ?? Directory.GetCurrentDirectory());
-			writer.Write(request.CompilationName != null);
-			if (request.CompilationName != null)
-				writer.Write(request.CompilationName);
-			writer.Write(request.IncludeDirectory ?? "");
-			CompileDaemonProtocol.WriteStrings(writer, request.Defines);
-			CompileDaemonProtocol.WriteStrings(writer, request.AdditionalComponents);
-			CompileDaemonProtocol.WriteStrings(writer, request.ExcludedComponents);
-			writer.Write(request.CodePage);
-			writer.Write(request.IncludeFile ?? "");
-			writer.Write(request.DebugInstrumentation);
+			CompileDaemonProtocol.WriteRequest(writer, request);
+			writer.Write(Directory.GetCurrentDirectory());
+			writer.Write(CompileInputs.Variable(CompileInputs.ProcessDirectory) ?? "");
+			writer.Write(CompileInputs.Variable("A_AhkPath") ?? "");
+			writer.Write(CompileInputs.Variable("A_IsCompiled") == bool.TrueString);
 			CompileDaemonProtocol.WriteStrings(writer, System.Array.ConvertAll(CompileDaemonProtocol.CompileEnvironment,
 				name => Environment.GetEnvironmentVariable(name) ?? ""));
 			writer.Flush();
-			serialized.WriteTo(client);
+			serialized.WriteTo(exchange);
 
 			switch ((CompileDaemonStatus)reader.ReadByte())
 			{
 				case CompileDaemonStatus.Compiled:
-					var count = reader.ReadInt32();
-					var bytes = reader.ReadBytes(count);
-					if (bytes.Length != count)
-						return null;
-					return new(CompileDaemonStatus.Compiled, bytes, WarningText: reader.ReadString());
+					CompiledUnitGraph imported = null;
+					CompiledUnitLoader.Snapshot graph = null;
+					if (request.Output == ScriptCompilationOutput.InMemory)
+					{
+						// Decoded from memory, where every length is checked against the bytes received.
+						using var payload = new MemoryStream(CompiledUnitFormat.ReadBytes(reader, CompiledUnitFormat.MaximumArtifactBytes), writable: false);
+						// An import's graph is canonical: it describes the application to the next import.
+						if (request.Import != null)
+							imported = CompiledUnitFormat.Read(payload);
+						else
+							graph = CompiledUnitLoader.Snapshot.Read(payload);
+						if (payload.Position != payload.Length) throw new InvalidDataException("Unexpected data after the compiled graph.");
+					}
+					var outcome = request.Output == ScriptCompilationOutput.InMemory ? new CompileOutcome()
+						: CompileDaemonProtocol.ReadArtifact(reader);
+					var compiledErrorStdOut = reader.ReadBoolean();
+					var warnings = reader.ReadString();
+					var reuse = reader.ReadString();
+					return outcome with { Status = CompileDaemonStatus.Compiled, Graph = imported, Received = graph,
+						ErrorStdOut = compiledErrorStdOut, WarningText = warnings, UnitReuseJson = reuse.Length == 0 ? null : reuse };
 				case var status and (CompileDaemonStatus.CompileFailed or CompileDaemonStatus.PackageRestoreNeeded):
 					var error = reader.ReadString();
 					var errorStdOut = reader.ReadBoolean();
-					return new(status, ErrorText: error, WarningText: reader.ReadString(), ErrorStdOut: errorStdOut);
+					return new() { Status = status, ErrorText = error, WarningText = reader.ReadString(), ErrorStdOut = errorStdOut };
 				default:
-					return new(CompileDaemonStatus.Unavailable, ErrorText: reader.ReadString());
+					return new() { Status = CompileDaemonStatus.Unavailable, ErrorText = reader.ReadString() };
 			}
 		}
-		catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+		catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidDataException or OperationCanceledException)
 		{
 			return null;
 		}
+	}
+
+	// BinaryReader's synchronous protocol reads use cancellable pipe IO, so a stopped server cannot hold its client forever.
+	internal sealed class RequestStream(NamedPipeClientStream pipe, CancellationToken cancellation) : Stream
+	{
+		public override bool CanRead => pipe.CanRead;
+		public override bool CanWrite => pipe.CanWrite;
+		public override bool CanSeek => false;
+		public override long Length => throw new NotSupportedException();
+		public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+		public override int Read(byte[] buffer, int offset, int count) =>
+			pipe.ReadAsync(buffer, offset, count, cancellation).GetAwaiter().GetResult();
+		public override void Write(byte[] buffer, int offset, int count) =>
+			pipe.WriteAsync(buffer, offset, count, cancellation).GetAwaiter().GetResult();
+		public override void Flush() => pipe.FlushAsync(cancellation).GetAwaiter().GetResult();
+		public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+		public override void SetLength(long value) => throw new NotSupportedException();
 	}
 
 	private static CompileDaemonEndpoint FindInstalledEndpoint()
@@ -160,12 +181,15 @@ internal sealed record CompileDaemonEndpoint(string PipeName, string LauncherAss
 
 internal static class CompileDaemonProtocol
 {
+	private const int MaximumItems = 65536;
+
 	internal static readonly string[] CompileEnvironment =
 	[
 		"AhkLibPath", "COMSPEC", "HOME", "TEMP", "TMP", "TMPDIR", "USERPROFILE",
 		"XDG_CONFIG_DIRS", "XDG_CONFIG_HOME", "XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR"
 	];
 	internal static readonly TimeSpan RequestDeadline = TimeSpan.FromSeconds(60);
+	/// <summary>The folder of the daemon's lock file, and on Linux and macOS also of its socket and those of scripts.</summary>
 	internal static readonly string RuntimeDirectory =
 #if WINDOWS
 		Path.GetFullPath(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } directory && Directory.Exists(directory)
@@ -173,13 +197,18 @@ internal static class CompileDaemonProtocol
 #else
 		CompileDaemonSecurity.UserFolder;
 #endif
-	internal static readonly string UserKey = unchecked((uint)CompileDaemonFingerprint.Hash(Encoding.UTF8.GetBytes(
+	internal static readonly string UserKey = UserKeyFor(CacheFolder.Root);
+
+	/// <summary>The key of this user's daemon whose compiled store is below <paramref name="cacheRoot"/>. A daemon keeps the
+	/// store folder it started with, which the environment chooses here, so a client with another one has its own daemon.</summary>
+	internal static string UserKeyFor(string cacheRoot) =>
 #if WINDOWS
-		CompileDaemonSecurity.AccountId
+		Key(CompileDaemonSecurity.AccountId + "\n" + (cacheRoot == null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(cacheRoot)).ToUpperInvariant()));
 #else
-		Environment.UserName
+		Key(Environment.UserName + "\n" + cacheRoot);
 #endif
-	))).ToString("X8");
+
+	private static string Key(string identity) => unchecked((uint)CompileDaemonFingerprint.Hash(Encoding.UTF8.GetBytes(identity))).ToString("X8");
 	internal static readonly string LockFile = Path.Combine(RuntimeDirectory, $"keysharp-compile-server-{UserKey}.lock");
 
 	internal static string CreatePipeName(string fingerprint)
@@ -199,12 +228,146 @@ internal static class CompileDaemonProtocol
 
 	internal static string[] ReadStrings(BinaryReader reader)
 	{
-		var values = new string[reader.ReadInt32()];
+		var count = reader.ReadInt32();
+		if (count is < 0 or > MaximumItems) throw new InvalidDataException("Invalid compile protocol string count.");
+		var values = new string[count];
 
 		for (var i = 0; i < values.Length; i++)
 			values[i] = reader.ReadString();
 
 		return values;
+	}
+
+	internal static void WriteArtifact(BinaryWriter writer, CompileOutcome artifact)
+	{
+		writer.Write(artifact.Bytes.Length);
+		writer.Write(artifact.Bytes);
+		writer.Write(artifact.ConsoleApp);
+		WriteStrings(writer, artifact.RequiredComponents);
+		writer.Write(artifact.SupportFiles.Length);
+		foreach (var file in artifact.SupportFiles)
+		{
+			writer.Write(file.Source);
+			writer.Write(file.RelativePath);
+		}
+	}
+
+	internal static CompileOutcome ReadArtifact(BinaryReader reader)
+	{
+		var bytes = CompiledUnitFormat.ReadBytes(reader, CompiledUnitFormat.MaximumArtifactBytes);
+		if (bytes.Length == 0) throw new InvalidDataException("Invalid compiled artifact length.");
+		var consoleApp = reader.ReadBoolean();
+		var requiredComponents = ReadStrings(reader);
+		var count = reader.ReadInt32();
+		if (count is < 0 or > MaximumItems) throw new InvalidDataException("Invalid compiled support-file count.");
+		var supportFiles = new ScriptSupportFile[count];
+		for (var i = 0; i < supportFiles.Length; i++)
+		{
+			supportFiles[i] = new(reader.ReadString(), reader.ReadString());
+		}
+		return new() { Bytes = bytes, ConsoleApp = consoleApp, RequiredComponents = requiredComponents, SupportFiles = supportFiles };
+	}
+
+	/// <summary>Writes a request and the original loaded graph an import binds.</summary>
+	internal static void WriteRequest(BinaryWriter writer, ScriptCompileRequest request)
+	{
+		var fromStdin = request.SourceText != null;
+		writer.Write(fromStdin);
+		writer.Write(fromStdin ? request.SourceText : request.ScriptPath == null ? "" : Path.GetFullPath(request.ScriptPath));
+		writer.Write(request.CompilationName != null);
+		if (request.CompilationName != null)
+			writer.Write(request.CompilationName);
+		writer.Write(request.IncludeDirectory ?? "");
+		WriteStrings(writer, request.Defines);
+		WriteStrings(writer, request.AdditionalComponents);
+		WriteStrings(writer, request.ExcludedComponents);
+		writer.Write(request.CodePage);
+		writer.Write(request.IncludeFile ?? "");
+		writer.Write(request.DebugInstrumentation);
+		writer.Write(request.ReportUnitReuse);
+		writer.Write(request.AllowPackageRestore);
+		writer.Write(request.RefreshStore);
+		writer.Write((int)request.Output);
+		writer.Write(string.IsNullOrEmpty(request.OutputDirectory) ? "" : Path.GetFullPath(request.OutputDirectory));
+		var import = request.Import;
+		writer.Write(import != null);
+		if (import == null)
+			return;
+		writer.Write(import.ModuleName);
+		writer.Write(import.Importer ?? "");
+		writer.Write(import.ScriptPath ?? "");
+		writer.Write(import.Ahk != null);
+		if (import.Ahk != null)
+		{
+			writer.Write(import.Ahk.InstanceIndex);
+			writer.Write(import.Ahk.ModuleSlot);
+		}
+		writer.Write(import.Caller != null);
+		if (import.Caller != null)
+		{
+			writer.Write(import.Caller.InstanceIndex);
+			writer.Write(import.Caller.ModuleSlot);
+		}
+		// Length-prefixed, so a reader on a pipe decodes it from memory.
+		CompiledUnitFormat.WriteBlob(writer, CompiledUnitFormat.Pack(import.Host
+			?? throw new InvalidDataException("A runtime import requires the original loaded program.")));
+	}
+
+	/// <summary>Reads a request <see cref="WriteRequest"/> wrote, with the receiving host's runtime. A daemon leaves package
+	/// restoration to its caller, so it reads a request without that permission.</summary>
+	internal static ScriptCompileRequest ReadRequest(BinaryReader reader, string runtimeDirectory, bool leavesRestoreToCaller = false)
+	{
+		var fromStdin = reader.ReadBoolean();
+		var script = reader.ReadString();
+		var compilationName = reader.ReadBoolean() ? reader.ReadString() : null;
+		var includeDirectory = reader.ReadString();
+		var defines = ReadStrings(reader);
+		var additional = ReadStrings(reader);
+		var excluded = ReadStrings(reader);
+		var codePage = reader.ReadInt32();
+		var includeFile = reader.ReadString();
+		var debugInstrumentation = reader.ReadBoolean();
+		var report = reader.ReadBoolean();
+		var allowPackageRestore = reader.ReadBoolean() && !leavesRestoreToCaller;
+		var refreshStore = reader.ReadBoolean();
+		var output = (ScriptCompilationOutput)reader.ReadInt32();
+		if (!Enum.IsDefined(output)) throw new InvalidDataException("Unknown compilation output.");
+		var outputDirectory = reader.ReadString();
+		ScriptImportRequest import = null;
+		if (reader.ReadBoolean())
+		{
+			var moduleName = reader.ReadString();
+			var importer = reader.ReadString();
+			var scriptPath = reader.ReadString();
+			var ahk = reader.ReadBoolean() ? new GraphModuleReference(reader.ReadInt32(), reader.ReadInt32()) : null;
+			var caller = reader.ReadBoolean() ? new GraphModuleReference(reader.ReadInt32(), reader.ReadInt32()) : null;
+			var host = CompiledUnitFormat.Unpack(CompiledUnitFormat.ReadBytes(reader, CompiledUnitFormat.MaximumArtifactBytes));
+			import = new()
+			{
+				ModuleName = moduleName, Importer = importer.Length == 0 ? null : importer, ScriptPath = scriptPath.Length == 0 ? null : scriptPath,
+				Ahk = ahk, Caller = caller, Host = host,
+			};
+		}
+		return new()
+		{
+			ScriptPath = fromStdin || script.Length == 0 ? null : script,
+			SourceText = fromStdin ? script : null,
+			CompilationName = compilationName,
+			IncludeDirectory = includeDirectory.Length == 0 ? null : includeDirectory,
+			Defines = defines,
+			AdditionalComponents = additional,
+			ExcludedComponents = excluded,
+			CodePage = codePage,
+			IncludeFile = includeFile,
+			DebugInstrumentation = debugInstrumentation,
+			ReportUnitReuse = report,
+			Import = import,
+			RuntimeDirectory = runtimeDirectory,
+			Output = output,
+			OutputDirectory = outputDirectory.Length == 0 ? null : outputDirectory,
+			AllowPackageRestore = allowPackageRestore,
+			RefreshStore = refreshStore,
+		};
 	}
 }
 
@@ -214,12 +377,6 @@ internal enum CompileDaemonStatus
 	CompileFailed,
 	PackageRestoreNeeded,
 	Unavailable
-}
-
-internal sealed record DaemonReply(CompileDaemonStatus Status, byte[] AssemblyBytes = null, string ErrorText = null,
-	string WarningText = null, bool ErrorStdOut = false)
-{
-	internal static readonly DaemonReply Unavailable = new(CompileDaemonStatus.Unavailable);
 }
 
 /// <param name="LabelLevel">On Windows, the level of the lock file's label, or null when it cannot be read.</param>

@@ -105,7 +105,18 @@
          action is what actually clears the lock. -->
     <InstallExecuteSequence>
       <Custom Action="override Wix4CloseApplications_$(UtilCaSuffix)" Before="RemoveExistingProducts" />
+      <Custom Action="RemoveUserCache" After="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
+
+    <!-- An uninstall deletes the uninstalling user's cache folder, %LOCALAPPDATA%\Keysharp\Cache, which holds only what
+         Keysharp can rebuild (CacheFolder.cs), and then the Keysharp folder above it if that is left empty. Settings, scripts
+         and other users' profiles are left alone, and an upgrade keeps the cache. The deletion runs impersonated, with the
+         user's own unelevated token, so a link the user's processes could plant in the folder reaches nothing the user could
+         not delete anyway; rd does not descend into junctions. A failure leaves files behind and never fails the uninstall. -->
+    <SetProperty Id="RemoveUserCache" Sequence="execute" Before="RemoveUserCache"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /d /c rd /s /q &quot;[LocalAppDataFolder]Keysharp\Cache&quot; &amp; rd &quot;[LocalAppDataFolder]Keysharp&quot;" />
+    <CustomAction Id="RemoveUserCache" BinaryRef="Wix4UtilCA_$(UtilCaSuffix)" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
 
 
     <SummaryInformation Description="Keysharp - a cross-platform C# port of AutoHotkey v2"

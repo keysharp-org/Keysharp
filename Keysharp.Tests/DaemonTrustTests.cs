@@ -17,6 +17,10 @@ public class DaemonTrustTests
 		Assert.IsFalse(CompileDaemonSecurity.IsOwnUserAtOrBelow(self.Handle, level - 1));
 		Assert.IsFalse(CompileDaemonSecurity.IsOwnUserAtOrBelow(self.Handle, null));
 		Assert.IsFalse(CompileDaemonSecurity.IsOwnUserAtOrBelow(0, level));
+		Assert.IsTrue(CompileDaemonSecurity.IsOwnUserAtOrAbove(self.Handle, level));
+		Assert.IsFalse(CompileDaemonSecurity.IsOwnUserAtOrAbove(self.Handle, level + 1));
+		Assert.IsFalse(CompileDaemonSecurity.IsOwnUserAtOrAbove(self.Handle, null));
+		Assert.IsFalse(CompileDaemonSecurity.IsOwnUserAtOrAbove(0, level));
 	}
 
 	[Test]

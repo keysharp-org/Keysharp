@@ -6,8 +6,9 @@ usage() {
   cat <<'EOF'
 Usage: uninstall.sh
 
-Removes Keysharp only. Independently installed keysharp-input and
-keysharp-desktop components are always retained.
+Removes Keysharp and, when run without root, your Keysharp cache folder.
+Independently installed keysharp-input and keysharp-desktop components
+are always retained.
 EOF
 }
 
@@ -191,6 +192,17 @@ rm -rf -- "${APP_DIR_TARGET}"
 rm -f -- "${DOC_DIR}/uninstall.sh" "${DOC_DIR}/70-keysharp-i2c-uaccess.rules" \
   "${DOC_DIR}/README.md" "${DOC_DIR}/license.txt"
 rmdir -- "${DOC_DIR}" 2>/dev/null || true
+
+# The user's cache holds only what Keysharp can rebuild. Root leaves every user's cache alone: it is theirs to delete.
+# A cache that cannot be removed is left behind rather than stopping the cleanup below.
+if [[ "${ROOT_INSTALL}" != "true" ]]; then
+  CACHE_ROOT="${XDG_CACHE_HOME:-}"
+  [[ "${CACHE_ROOT}" == /* ]] || CACHE_ROOT="${HOME}/.cache"
+  if [[ -d "${CACHE_ROOT}/Keysharp" && ! -L "${CACHE_ROOT}/Keysharp" ]]; then
+    rm -rf -- "${CACHE_ROOT}/Keysharp" 2>/dev/null \
+      || echo "Kept the Keysharp cache at ${CACHE_ROOT}/Keysharp, which could not be removed." >&2
+  fi
+fi
 
 MIMEAPPS="${DESKTOP_DIR}/mimeapps.list"
 if [[ -f "${MIMEAPPS}" && "${SYSTEM_CHANNEL_PRESENT}" != "true" \

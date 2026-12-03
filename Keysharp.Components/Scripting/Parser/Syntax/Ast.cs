@@ -1,20 +1,19 @@
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
 
 namespace Keysharp.Parsing.Syntax
 {
 	// Strongly-typed AST for the hand-written parser. One sealed node per construct; the lowering
-	// pass (AST -> Roslyn) will switch over these types. Tracer-bullet scope: expressions, calls,
-	// member/index access, fat-arrow lambdas, and the core statements.
+	// pass (AST -> Roslyn) switches over these types.
 
 	internal abstract class Node
 	{
 		public int Line;
 		public int Column;
-		// Full path of the source file this node came from (an #included file); null for the main script. Used to fold
-		// A_LineFile to the including file's path, matching AHK.
+		public int Site;
+		// Source paths and coordinates belong to the site map, rather than emitted code.
 		public string File;
+		// Assigned once when parsing finishes; coordinates and orders remain local to this program.
+		public ProgramNode Program;
 	}
 
 	internal abstract class Expr : Node { }
@@ -24,9 +23,34 @@ namespace Keysharp.Parsing.Syntax
 		public long SourceOrder;
 		// The #Include splice a top-level statement came from (see Token.Inclusion).
 		public int Inclusion;
+		// The number of the top-level statement of the source that yielded this one.
+		public int Span;
+		// The site after this statement's last node: the parse numbers a statement's nodes from its own site up to it.
+		public int SiteEnd;
 	}
 
 	internal enum LiteralKind { Number, String }
+
+	internal readonly record struct ParsedSourceSite(string File, int Line, int Column);
+
+	/// <summary>A known callable mode, or the include splice whose mode binding supplies for this occurrence.</summary>
+	internal sealed class SourceMode
+	{
+		private static readonly SourceMode knownTrue = new(true, 0), knownFalse = new(false, 0);
+		public readonly bool? Known;
+		public readonly int Splice;
+
+		private SourceMode(bool? known, int splice) => (Known, Splice) = (known, splice);
+		public static SourceMode FromKnown(bool value) => value ? knownTrue : knownFalse;
+		public static SourceMode Deferred(int splice) => new(null, splice);
+	}
+
+	/// <summary>The tokens one top-level statement of a parsed file was parsed from.</summary>
+	/// <param name="Modes">
+	/// Deferred callable modes in parse encounter order; binding supplies each from its include splice at statement entry.
+	/// </param>
+	/// <param name="Pack">The struct packing at statement entry, after any change of module resets it.</param>
+	internal readonly record struct SourceStatement(int Start, int End, IReadOnlyList<SourceMode> Modes, long Pack);
 
 	internal sealed class ProgramNode : Node
 	{
@@ -40,6 +64,18 @@ namespace Keysharp.Parsing.Syntax
 		public IReadOnlyDictionary<string, string> IncludedSources = new Dictionary<string, string>();
 		/// <summary>For each #Include splice, in splice order, the splice holding its #Include (0 for the file parsed).</summary>
 		public IReadOnlyList<int> IncludeParents = [];
+		/// <summary>The location of each local site: entry i is site i, and entry 0 is none.</summary>
+		public IReadOnlyList<ParsedSourceSite> SourceSites = [];
+		/// <summary>The node of each site, numbered as <see cref="SourceSites"/> is.</summary>
+		public IReadOnlyList<Node> SiteNodes = [];
+		/// <summary>The preprocessed tokens the parse read.</summary>
+		public IReadOnlyList<Keysharp.Parsing.Lexing.Token> Tokens = [];
+		/// <summary>Each top-level statement's tokens: entry i is the statement numbered i + 1 (see Stmt.Span).</summary>
+		public IReadOnlyList<SourceStatement> Statements = [];
+		// Context that can change how a #Module __Main hotstring body parses.
+		public bool NamesMain, InMainScript;
+		/// <summary>The last local source order, whose range a compilation's placement reserves.</summary>
+		public long LastSourceOrder;
 		public ProgramNode(List<Stmt> body) => Body = body;
 	}
 
@@ -55,7 +91,7 @@ namespace Keysharp.Parsing.Syntax
 	internal sealed class NameExpr : Expr
 	{
 		public readonly string Name;
-		// Line (inherited Node.Line) is the source line of the reference — used to fold A_LineNumber to a literal.
+		// The reference's line is resolved through its source site at runtime.
 		public NameExpr(string name, int line = 0) { Name = name; Line = line; }
 	}
 
@@ -202,7 +238,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Expr Body;        // `=> expr` body (null when a block body is used)
 		public readonly Block BlockBody;  // `{ … }` body for anonymous block functions (null for arrow body)
 		public string Name;               // optional name of a `name(params) => …` expression — lets the body recurse by name
-		public bool? BackCompat;          // see FunctionDecl.BackCompat
+		public SourceMode BackCompat;          // see FunctionDecl.BackCompat
 		public FatArrowExpr(List<Param> ps, Expr body) { Params = ps; Body = body; }
 		public FatArrowExpr(List<Param> ps, Block block) { Params = ps; BlockBody = block; }
 	}
@@ -338,8 +374,11 @@ namespace Keysharp.Parsing.Syntax
 		public readonly string Name;
 		public readonly string Args;
 		public Expr Condition;
-		public bool? BackCompat;
+		public SourceMode BackCompat;   // the mode of a #HotIf's function, see FunctionDecl.BackCompat
+		// Whether a #Requires changes the running mode after its top-level statement, which one in a function does not.
 		public bool SetsModuleMode;
+		// The #Include splice the directive is written in, which needn't be that of the statement holding it.
+		public int Splice;
 		public DirectiveStmt(string name, string args) { Name = name; Args = args; }
 	}
 
@@ -370,7 +409,6 @@ namespace Keysharp.Parsing.Syntax
 	{
 		public string Code;
 		public int CodeLine;
-		public string CodeFile;
 		public IReadOnlyCollection<string> Defines = [];
 		public string FilePath;
 		public bool LibraryForm;
@@ -408,7 +446,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly List<string> Triggers;   // raw trigger text, without the `::` separator
 		public readonly Stmt Body;               // block/statement action (null if Func)
 		public readonly FunctionDecl Func;       // named-function body form (null otherwise)
-		public bool? BackCompat;                 // see FunctionDecl.BackCompat
+		public SourceMode BackCompat;                 // see FunctionDecl.BackCompat
 		public HotkeyDef(List<string> triggers, Stmt body, FunctionDecl func) { Triggers = triggers; Body = body; Func = func; }
 	}
 
@@ -428,7 +466,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly string Expansion;        // replacement text (null if a code body is used)
 		public readonly Stmt Body;               // code body (null if Expansion)
 		public readonly FunctionDecl Func;       // named-function body form
-		public bool? BackCompat;                 // see FunctionDecl.BackCompat
+		public SourceMode BackCompat;                 // see FunctionDecl.BackCompat
 		public HotstringDef(List<string> triggers, string expansion, Stmt body, FunctionDecl func)
 		{ Triggers = triggers; Expansion = expansion; Body = body; Func = func; }
 	}
@@ -453,7 +491,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Expr ArrowBody;
 		public readonly bool Static;
 		public readonly bool IsOperator;
-		public bool? BackCompat;   // see FunctionDecl.BackCompat
+		public SourceMode BackCompat;   // see FunctionDecl.BackCompat
 		public ClassMethod(string name, List<Param> ps, Block body, Expr arrowBody, bool isStatic, bool isOperator = false)
 		{ Name = name; Params = ps; Body = body; ArrowBody = arrowBody; Static = isStatic; IsOperator = isOperator; }
 	}
@@ -467,7 +505,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Block SetBody;     // set { ... }
 		public readonly Expr SetArrow;     // set => expr
 		public readonly bool Static;
-		public bool? GetBackCompat, SetBackCompat;   // see FunctionDecl.BackCompat
+		public SourceMode GetBackCompat, SetBackCompat;   // see FunctionDecl.BackCompat
 		public ClassProperty(string name, List<Param> ps, Block getBody, Expr getArrow, Block setBody, Expr setArrow, bool isStatic)
 		{ Name = name; Params = ps; GetBody = getBody; GetArrow = getArrow; SetBody = setBody; SetArrow = setArrow; Static = isStatic; }
 		public bool HasGet => GetBody != null || GetArrow != null;
@@ -483,7 +521,7 @@ namespace Keysharp.Parsing.Syntax
 		public readonly List<ClassProperty> Properties;
 		public readonly List<ClassDecl> Nested;   // nested class declarations
 		public readonly bool IsStruct;   // `struct Name { … }` — base is Struct; instance fields are typed
-		public bool? StaticBackCompat, InstanceBackCompat;   // the modes of the two __Init, see FunctionDecl.BackCompat
+		public SourceMode StaticBackCompat, InstanceBackCompat;   // the modes of the two __Init, see FunctionDecl.BackCompat
 		public List<ImportDirective> Imports = new();   // `#import` directives in the class body → class-scoped bindings
 		public List<CSharpDirective> CSharpBlocks;
 		public List<Stmt> StaticInit = new();     // `static x.y := z` member/index-target static initializers (run in static __Init)
@@ -500,8 +538,8 @@ namespace Keysharp.Parsing.Syntax
 		public readonly Block Body;        // block form
 		public readonly Expr ArrowBody;    // => expr form
 		public readonly bool Static;       // `static name(){…}` — a non-capturing (module-level) nested function
-		// Compatibility mode in effect where the callable's body begins.
-		public bool? BackCompat;
+		// The callable's compatibility mode; a deferred descriptor is resolved per request from SourceStatement.Modes.
+		public SourceMode BackCompat;
 		public FunctionDecl(string name, List<Param> ps, Block body, Expr arrowBody, bool isStatic = false)
 		{ Name = name; Params = ps; Body = body; ArrowBody = arrowBody; Static = isStatic; }
 	}
@@ -514,195 +552,4 @@ namespace Keysharp.Parsing.Syntax
 		public DeclarationSite(Stmt declaration) => Declaration = declaration;
 	}
 
-	// ---- Debug printer (compact S-expressions, used by tests) -----------------
-
-	internal static class AstPrinter
-	{
-		public static string Print(Node n)
-		{
-			var sb = new StringBuilder();
-			Write(sb, n);
-			return sb.ToString();
-		}
-
-		private static void Args(StringBuilder sb, List<Argument> args)
-		{
-			foreach (var a in args)
-			{
-				sb.Append(' ');
-				if (a.Name != null) sb.Append(a.Name).Append(':');
-				else if (a.NameExpr != null) { Write(sb, a.NameExpr); sb.Append(':'); }
-				if (a.Value == null) sb.Append('_');
-				else { Write(sb, a.Value); if (a.Spread) sb.Append('*'); }
-			}
-		}
-
-		private static void Params(StringBuilder sb, List<Param> ps)
-		{
-			sb.Append('(');
-			for (var i = 0; i < ps.Count; i++)
-			{
-				if (i > 0) sb.Append(' ');
-				var p = ps[i];
-				if (p.ByRef) sb.Append('&');
-				sb.Append(p.Name);
-				if (p.Variadic) sb.Append('*');
-				if (p.Optional) sb.Append('?');
-				if (p.Default != null) { sb.Append(":="); Write(sb, p.Default); }
-			}
-			sb.Append(')');
-		}
-
-		private static void Write(StringBuilder sb, Node n)
-		{
-			switch (n)
-			{
-				case ProgramNode p:
-					for (var i = 0; i < p.Body.Count; i++) { if (i > 0) sb.Append('\n'); Write(sb, p.Body[i]); }
-					break;
-				case LiteralExpr l: sb.Append(l.Raw); break;
-				case NameExpr v: sb.Append(v.Name); break;
-				case GroupExpr g: Write(sb, g.Inner); break;
-				case SequenceExpr seq:
-					sb.Append("(seq"); foreach (var it in seq.Items) { sb.Append(' '); Write(sb, it); } sb.Append(')');
-					break;
-				case DerefExpr dr: sb.Append("(deref "); Write(sb, dr.Name); sb.Append(')'); break;
-				case UnaryExpr u:
-					if (u.Postfix) { sb.Append('('); Write(sb, u.Operand); sb.Append(u.Op == "?" ? "?)" : u.Op + ")"); }
-					else { sb.Append('(').Append(u.Op).Append(' '); Write(sb, u.Operand); sb.Append(')'); }
-					break;
-				case BinaryExpr b:
-					sb.Append('(').Append(b.Op == "." ? "concat" : b.Op).Append(' '); Write(sb, b.Left); sb.Append(' '); Write(sb, b.Right); sb.Append(')');
-					break;
-				case AssignExpr a:
-					sb.Append('(').Append(a.Op).Append(' '); Write(sb, a.Target); sb.Append(' '); Write(sb, a.Value); sb.Append(')');
-					break;
-				case TernaryExpr t:
-					sb.Append("(?: "); Write(sb, t.Cond); sb.Append(' '); Write(sb, t.Then); sb.Append(' '); Write(sb, t.Else); sb.Append(')');
-					break;
-				case CallExpr c:
-					sb.Append("(call "); Write(sb, c.Callee); Args(sb, c.Args); sb.Append(')');
-					break;
-				case MemberExpr m:
-					sb.Append(m.NullConditional ? "(?. " : "(. "); Write(sb, m.Target); sb.Append(' ').Append(m.Name).Append(')');
-					break;
-				case IndexExpr ix:
-					sb.Append("(index "); Write(sb, ix.Target); Args(sb, ix.Args); sb.Append(')');
-					break;
-				case ArrayExpr ar:
-					sb.Append("(array"); Args(sb, ar.Elements); sb.Append(')');
-					break;
-				case MapExpr mp:
-					sb.Append("(map");
-					foreach (var (k, v) in mp.Entries) { sb.Append(' '); Write(sb, k); sb.Append(':'); Write(sb, v); }
-					sb.Append(')');
-					break;
-				case ObjectExpr o:
-					sb.Append("(object");
-					foreach (var en in o.Entries) { sb.Append(' '); Write(sb, en.Key); sb.Append(':'); Write(sb, en.Value); }
-					sb.Append(')');
-					break;
-				case FatArrowExpr f:
-					sb.Append("(=> "); Params(sb, f.Params); sb.Append(' '); Write(sb, f.Body); sb.Append(')');
-					break;
-				case ExpressionStmt es: Write(sb, es.Expr); break;
-				case Block bl:
-					sb.Append("{ ");
-					for (var i = 0; i < bl.Body.Count; i++) { if (i > 0) sb.Append("; "); Write(sb, bl.Body[i]); }
-					sb.Append(" }");
-					break;
-				case IfStmt iff:
-					sb.Append("(if "); Write(sb, iff.Cond); sb.Append(' '); Write(sb, iff.Then);
-					if (iff.Else != null) { sb.Append(" else "); Write(sb, iff.Else); }
-					sb.Append(')');
-					break;
-				case WhileStmt w:
-					sb.Append("(while "); Write(sb, w.Cond); sb.Append(' '); Write(sb, w.Body); sb.Append(')');
-					break;
-				case ReturnStmt r:
-					sb.Append("(return"); if (r.Value != null) { sb.Append(' '); Write(sb, r.Value); } sb.Append(')');
-					break;
-				case DeclStmt d:
-					sb.Append('(').Append(d.Keyword); foreach (var it in d.Items) { sb.Append(' '); Write(sb, it); } sb.Append(')');
-					break;
-				case LoopStmt lp:
-					sb.Append("(loop "); if (lp.Count != null) { Write(sb, lp.Count); sb.Append(' '); } Write(sb, lp.Body); sb.Append(')');
-					break;
-				case ForStmt fr:
-					sb.Append("(for ").Append(string.Join(",", fr.Vars)).Append(" in "); Write(sb, fr.Enumerable); sb.Append(' '); Write(sb, fr.Body); sb.Append(')');
-					break;
-				case SwitchStmt sw:
-					sb.Append("(switch "); Write(sb, sw.Value);
-					foreach (var cs in sw.Cases)
-					{
-						sb.Append(" (case");
-						foreach (var v in cs.Values) { sb.Append(' '); Write(sb, v); }
-						sb.Append(" ->"); foreach (var st in cs.Body) { sb.Append(' '); Write(sb, st); } sb.Append(')');
-					}
-					if (sw.Default != null) { sb.Append(" (default ->"); foreach (var st in sw.Default) { sb.Append(' '); Write(sb, st); } sb.Append(')'); }
-					sb.Append(')');
-					break;
-				case TryStmt tr:
-					sb.Append("(try "); Write(sb, tr.Body);
-					foreach (var cb in tr.Catches)
-					{
-						sb.Append(" catch");
-						if (cb.Types.Count > 0) sb.Append('[').Append(string.Join(",", cb.Types)).Append(']');
-						if (cb.Var != null) sb.Append(' ').Append(cb.Var);
-						sb.Append(' '); Write(sb, cb.Body);
-					}
-					if (tr.Else != null) { sb.Append(" else "); Write(sb, tr.Else); }
-					if (tr.Finally != null) { sb.Append(" finally "); Write(sb, tr.Finally); }
-					sb.Append(')');
-					break;
-				case ThrowStmt th:
-					sb.Append("(throw"); if (th.Value != null) { sb.Append(' '); Write(sb, th.Value); } sb.Append(')');
-					break;
-				case BreakStmt: sb.Append("(break)"); break;
-				case ContinueStmt: sb.Append("(continue)"); break;
-				case StartupDirective startup: sb.Append("(startup "); Write(sb, startup.Value); sb.Append(')'); break;
-				case DirectiveStmt dir: sb.Append("(directive ").Append(dir.Name).Append(')'); break;
-				case HotkeyDef hk:
-					sb.Append("(hotkey ").Append(string.Join(",", hk.Triggers)).Append(' ');
-					if (hk.Func != null) Write(sb, hk.Func); else Write(sb, hk.Body);
-					sb.Append(')');
-					break;
-				case RemapDef rm: sb.Append("(remap ").Append(rm.Source).Append("::").Append(rm.Target).Append(')'); break;
-				case HotstringDef hs:
-					sb.Append("(hotstring ").Append(string.Join(",", hs.Triggers));
-					if (hs.Expansion != null) sb.Append(" => \"").Append(hs.Expansion).Append('"');
-					else if (hs.Func != null) { sb.Append(' '); Write(sb, hs.Func); }
-					else { sb.Append(' '); Write(sb, hs.Body); }
-					sb.Append(')');
-					break;
-				case FunctionDecl fn:
-					sb.Append("(func ").Append(fn.Name).Append(' '); Params(sb, fn.Params); sb.Append(' ');
-					if (fn.ArrowBody != null) Write(sb, fn.ArrowBody); else Write(sb, fn.Body);
-					sb.Append(')');
-					break;
-				case ClassDecl cl:
-					sb.Append("(class ").Append(cl.Name);
-					if (cl.Base != null) sb.Append(" extends ").Append(cl.Base);
-					foreach (var fld in cl.Fields)
-					{
-						sb.Append(fld.Static ? " static-field " : " field ").Append(fld.Name);
-						if (fld.Init != null) { sb.Append(":="); Write(sb, fld.Init); }
-					}
-					foreach (var mth in cl.Methods)
-					{
-						sb.Append(mth.Static ? " static-method " : " method ").Append(mth.Name).Append(' ');
-						Params(sb, mth.Params);
-					}
-					foreach (var prop in cl.Properties)
-					{
-						sb.Append(prop.Static ? " static-prop " : " prop ").Append(prop.Name);
-						if (prop.HasGet) sb.Append(" get");
-						if (prop.HasSet) sb.Append(" set");
-					}
-					sb.Append(')');
-					break;
-				default: sb.Append('?'); break;
-			}
-		}
-	}
 }

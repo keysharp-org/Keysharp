@@ -4,11 +4,8 @@ namespace Keysharp.Builtins
 	{
 		/// <summary>
 		/// The running application: its identity, its invocation and its exit state.
-		/// <para><c>#App</c> declares what must be fixed before the application starts; <c>App</c> reports the
-		/// application while it runs. Where they name the same fact, <c>App</c> reads the running assembly, not the
-		/// declaration — normally the same string, but not under a host that supplies its own. Several application
-		/// facts are AutoHotkey's and keep their <c>A_</c> names; several <c>#App</c> keys have no script-visible
-		/// runtime reader at all.</para>
+		/// <para>Metadata comes from the running program's <c>#App</c> manifest, or the assembly attributes of a host
+		/// without a manifest. AutoHotkey's application facts keep their <c>A_</c> names.</para>
 		/// <para>Every member is read-only. Undeclared metadata returns an empty string in v2.0 mode and unset in
 		/// v2.1 mode. <c>HasProp</c> reports the schema; use <c>App.Company ?? ""</c> to read optional metadata
 		/// safely in v2.1 mode.</para>
@@ -25,15 +22,15 @@ namespace Keysharp.Builtins
 				=> Errors.ErrorOccurred("App has no instances; use its members directly, e.g. App.Title.");
 
 			/// <summary>
-			/// Reads one assembly attribute of the running script assembly, or blank when it carries none.
+			/// Reads manifest metadata, falling back to an assembly attribute for a host without a manifest.
 			/// </summary>
 			/// <remarks>
-			/// Deliberately not cached: <see cref="Accessors.GetAssembly"/> prefers the current Script's
-			/// ProgramType.Assembly, and the test host and embedding hosts create more than one Script per process,
-			/// so a process-static cache would serve a retired assembly's metadata. These are cold reads.
+			/// Deliberately not cached: the test host and embedding hosts create more than one Script per process,
+			/// so a process-static cache would serve a retired application's metadata. These are cold reads.
 			/// </remarks>
-			private static object Attr<T>(Func<T, string> pick) where T : Attribute
-				=> Accessors.GetAssembly().GetCustomAttribute<T>() is T a ? pick(a) ?? DefaultObject : DefaultObject;
+			private static object Attr<T>(Func<Keysharp.Internals.Scripting.AppManifest, string> declared, Func<T, string> pick) where T : Attribute
+				=> Script.TheScript?.Manifest is { } manifest ? declared(manifest) ?? DefaultObject
+				: Accessors.GetAssembly().GetCustomAttribute<T>() is T a ? pick(a) ?? DefaultObject : DefaultObject;
 
 			#region Identity
 
@@ -44,36 +41,37 @@ namespace Keysharp.Builtins
 			/// its extension, or "*" for a stdin compile. It is therefore not a key whose declaredness "" can test.
 			/// </para>
 			/// </summary>
-			public static object staticget_Name(object @this) => Accessors.GetAssembly().GetName().Name ?? "";
+			public static object staticget_Name(object @this) => Script.TheScript?.Units.ApplicationName
+				?? Accessors.GetAssembly().GetName().Name ?? "";
 
 			/// <summary>
 			/// The application title, from <c>#App { Title: ... }</c>. This is assembly metadata — what Explorer's
-			/// Details tab shows — and NOT the default dialog or window title, which is <see cref="Accessors.A_ScriptName"/>.
+			/// Details tab shows — and not the default dialog or window title, which is <see cref="Accessors.A_ScriptName"/>.
 			/// </summary>
-			public static object staticget_Title(object @this) => Attr<AssemblyTitleAttribute>(a => a.Title);
+			public static object staticget_Title(object @this) => Attr<AssemblyTitleAttribute>(m => m.Title, a => a.Title);
 
 			/// <summary>
 			/// From <c>#App { Description: ... }</c>. On Windows a compiled exe also shows this as its file description.
 			/// </summary>
-			public static object staticget_Description(object @this) => Attr<AssemblyDescriptionAttribute>(a => a.Description);
+			public static object staticget_Description(object @this) => Attr<AssemblyDescriptionAttribute>(m => m.Description, a => a.Description);
 
 			/// <summary>
 			/// From <c>#App { Configuration: ... }</c> — a free-form build-configuration label such as "Release".
 			/// It is that label, not a settings bag.
 			/// </summary>
-			public static object staticget_Configuration(object @this) => Attr<AssemblyConfigurationAttribute>(a => a.Configuration);
+			public static object staticget_Configuration(object @this) => Attr<AssemblyConfigurationAttribute>(m => m.Configuration, a => a.Configuration);
 
 			/// <summary>From <c>#App { Company: ... }</c>.</summary>
-			public static object staticget_Company(object @this) => Attr<AssemblyCompanyAttribute>(a => a.Company);
+			public static object staticget_Company(object @this) => Attr<AssemblyCompanyAttribute>(m => m.Company, a => a.Company);
 
 			/// <summary>From <c>#App { Product: ... }</c>.</summary>
-			public static object staticget_Product(object @this) => Attr<AssemblyProductAttribute>(a => a.Product);
+			public static object staticget_Product(object @this) => Attr<AssemblyProductAttribute>(m => m.Product, a => a.Product);
 
 			/// <summary>From <c>#App { Copyright: ... }</c>.</summary>
-			public static object staticget_Copyright(object @this) => Attr<AssemblyCopyrightAttribute>(a => a.Copyright);
+			public static object staticget_Copyright(object @this) => Attr<AssemblyCopyrightAttribute>(m => m.Copyright, a => a.Copyright);
 
 			/// <summary>From <c>#App { Trademark: ... }</c>.</summary>
-			public static object staticget_Trademark(object @this) => Attr<AssemblyTrademarkAttribute>(a => a.Trademark);
+			public static object staticget_Trademark(object @this) => Attr<AssemblyTrademarkAttribute>(m => m.Trademark, a => a.Trademark);
 
 			/// <summary>
 			/// The application's own version, from <c>#App { Version: ... }</c>, which stamps both the assembly and
@@ -83,9 +81,8 @@ namespace Keysharp.Builtins
 			/// <see cref="Accessors.A_AhkVersion"/> is the AutoHotkey compatibility level targeted and
 			/// <see cref="A_KsVersion"/> is the Keysharp build.</para>
 			/// </summary>
-			// AssemblyFileVersionAttribute rather than AssemblyVersionAttribute, matching what the compiler emits
-			// and what the removed A_AssemblyVersion returned.
-			public static object staticget_Version(object @this) => Attr<AssemblyFileVersionAttribute>(a => a.Version);
+			// The compiler emits the application version as AssemblyFileVersionAttribute.
+			public static object staticget_Version(object @this) => Attr<AssemblyFileVersionAttribute>(m => m.Version, a => a.Version);
 
 			#endregion
 

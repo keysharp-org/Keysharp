@@ -62,8 +62,11 @@ namespace Keysharp.Runtime.Debugging
 		internal static bool IsInstrumented(Script script)
 		{
 			const BindingFlags any = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
-			return script.Imports.ProgramTypes.Any(type => type.GetNestedType(Keywords.CheckpointsClassName, any) != null);
+			return CheckpointOwners(script).Any(type => type.GetNestedType(Keywords.CheckpointsClassName, any) != null);
 		}
+
+		private static IEnumerable<Type> CheckpointOwners(Script script) => script.Units.LoadedInstances
+			.SelectMany(instance => instance.ModuleTypes.Prepend(instance.Program)).Distinct();
 
 		private static bool IsAttached(Script script) => script.debugger is { state: not State.Closed };
 

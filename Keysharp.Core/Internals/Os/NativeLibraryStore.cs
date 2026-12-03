@@ -1,7 +1,5 @@
 using Microsoft.Win32.SafeHandles;
-#if WINDOWS
-using System.Security.AccessControl;
-#endif
+using static Keysharp.Internals.Os.StoreFiles;
 
 namespace Keysharp.Internals.Os;
 
@@ -26,7 +24,7 @@ internal static partial class NativeLibraryStore
 	internal static uint? Level { get; } = CompileDaemonSecurity.IntegrityLevel;
 #endif
 
-	private const string NativeFolder = "natives";
+	internal const string NativeFolder = "natives";
 	private static readonly Lock nativeLock = new();
 	private static readonly Dictionary<string, nint> loadedNatives = new(StringComparer.Ordinal);
 	// The open files that keep the loaded libraries as they were checked, for the life of the process.
@@ -64,7 +62,7 @@ internal static partial class NativeLibraryStore
 	}
 
 	/// <summary>The name of a group's folder: a hash of each file's name and content hash.</summary>
-	private static string NativeGroupFolder(IEnumerable<(string Name, byte[] Hash)> files)
+	internal static string NativeGroupFolder(IEnumerable<(string Name, byte[] Hash)> files)
 	{
 		var id = new StringBuilder();
 		foreach (var (name, hash) in files)
@@ -73,7 +71,7 @@ internal static partial class NativeLibraryStore
 	}
 
 	/// <summary>The folders from the store's folder down to the group <paramref name="id"/> of this process.</summary>
-	private static string[] NativeGroupPath(string id) =>
+	internal static string[] NativeGroupPath(string id) =>
 #if WINDOWS
 		[NativeFolder, Level?.ToString(CultureInfo.InvariantCulture) ?? "unknown", id];
 #else
@@ -127,9 +125,10 @@ internal static partial class NativeLibraryStore
 		using (var identity = WindowsIdentity.GetCurrent())
 			account = identity.User?.Value;
 		var folders = new List<SafeFileHandle>();
+		var heldFiles = new List<SafeFileHandle>();
 		try
 		{
-			var current = account == null ? null : OpenFolder(create: true, account);
+			var current = account == null ? null : OpenFolder(Folder, create: true, account);
 			for (var index = 0; index < groupPath.Length && current != null; index++)
 			{
 				folders.Add(current);
@@ -151,7 +150,7 @@ internal static partial class NativeLibraryStore
 				}
 				if (held == null)
 					throw NativeRefusal(name, $"{Path.Combine(Path.GetDirectoryName(path), file.Name)} cannot be written, or is labelled below this process or damaged and cannot be replaced");
-				heldNatives.Add(held);
+				heldFiles.Add(held);
 				if (file.Name == name)
 					wanted = held;
 			}
@@ -176,10 +175,14 @@ internal static partial class NativeLibraryStore
 			if (GetFileInformationByHandle(group, out var information)
 					&& (ulong)DateTime.UtcNow.ToFileTimeUtc() - (ulong)information.LastWriteTime > (ulong)RefreshInterval.Ticks)
 				Refresh(folders[^1], groupPath[^1], directory: true);
+			heldNatives.AddRange(heldFiles);
+			heldFiles.Clear();
 			return handle;
 		}
 		finally
 		{
+			foreach (var file in heldFiles)
+				file.Dispose();
 			foreach (var folder in folders)
 				folder.Dispose();
 		}
@@ -205,7 +208,7 @@ internal static partial class NativeLibraryStore
 		var file = OpenIn(folder, name, GenericRead | Synchronize, ShareRead, FileOpen, null);
 		if (file == null)
 			return null;
-		if (IsPlainFile(file) && CompileDaemonSecurity.GetLabelLevel(file) is { } label && label >= level && MatchesHash(file, hash))
+		if (IsPlainFile(file, out _) && CompileDaemonSecurity.GetLabelLevel(file) is { } label && label >= level && MatchesHash(file, hash))
 			return file;
 		file.Dispose();
 		return null;
@@ -228,7 +231,7 @@ internal static partial class NativeLibraryStore
 				return;
 			bool replaces;
 			using (var existing = OpenIn(folder, name, GenericRead | Synchronize, ShareRead | ShareDelete, FileOpen, null))
-				replaces = existing != null && IsPlainFile(existing)
+				replaces = existing != null && IsPlainFile(existing, out _)
 					&& (CompileDaemonSecurity.GetLabelLevel(existing) is not { } label || label < level || !MatchesHash(existing, hash));
 			if (replaces && Rename(file, folder, name, replace: true))
 				return;
@@ -315,7 +318,7 @@ internal static partial class NativeLibraryStore
 	private static nint ProvideNatives(string[] groupPath, (string Name, byte[] Content, byte[] Hash)[] files, string name)
 	{
 		var group = Path.Combine([Folder, .. groupPath]);
-		if (!IsOwnFolder(create: true))
+		if (!IsOwnFolder(Folder, create: true))
 			throw NativeRefusal(name, $"{Folder} is not this user's own folder, closed to others");
 		for (var depth = 1; depth <= groupPath.Length; depth++)
 			if (!CompileDaemonSecurity.TryEnsurePrivateFolder(Path.Combine([Folder, .. groupPath[..depth]])))
@@ -389,10 +392,10 @@ internal static partial class NativeLibraryStore
 			var total = groups.Sum(group => group.Length);
 			if (total <= Limit) return;
 #if WINDOWS
-			using var store = OpenFolder(create: false);
+			using var store = OpenFolder(Folder, create: false);
 			if (store == null) return;
 #else
-			if (!IsOwnFolder(create: false)) return;
+			if (!IsOwnFolder(Folder, create: false)) return;
 			object store = null;
 #endif
 			foreach (var group in groups.OrderBy(group => group.Used))
@@ -403,207 +406,4 @@ internal static partial class NativeLibraryStore
 		}
 		catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
 	}
-#if WINDOWS
-	private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, Delete = 0x10000, Synchronize = 0x100000, ReadControl = 0x20000;
-	private const uint ListDirectory = 1, Traverse = 0x20, ReadAttributes = 0x80, WriteAttributes = 0x100;
-	private const uint ShareRead = 1, ShareWrite = 2, ShareDelete = 4;
-	private const uint OpenExisting = 3;
-	private const uint FileOpen = 1, FileCreate = 2, FileOpenIf = 3;
-	private const uint DirectoryFile = 1, SynchronousIo = 0x20, NonDirectoryFile = 0x40, OpenReparsePointOption = 0x200000;
-	private const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
-	private const uint ReparsePointAttribute = 0x400, DirectoryAttribute = 0x10;
-	private const uint CaseInsensitive = 0x40;
-	private const int RenameInformation = 10, DispositionInformation = 4, BasicInformation = 0;
-
-	private static unsafe void Refresh(SafeFileHandle folder, string key, bool directory = false)
-	{
-		using var file = OpenIn(folder, key, WriteAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, FileOpen, null, folder: directory);
-		if (file == null) return;
-		var basic = new FileBasicInfo { LastWriteTime = DateTime.UtcNow.ToFileTimeUtc() };
-		_ = SetFileInformationByHandle(file, BasicInformation, &basic, sizeof(FileBasicInfo));
-	}
-
-	private static unsafe bool Dispose(SafeFileHandle file)
-	{
-		byte delete = 1;
-		return SetFileInformationByHandle(file, DispositionInformation, &delete, 1);
-	}
-
-	/// <summary>
-	/// The store's folder, opened from the anchor down, each level from the handle of the one above it and none through a
-	/// link, on the system volume, or null. With <paramref name="create"/> a missing level is created, owned by
-	/// <paramref name="account"/>, whatever the process's default owner, as an elevated one's can be a group.
-	/// </summary>
-	private static SafeFileHandle OpenFolder(bool create, string account = null)
-	{
-		if (systemVolume == null) return null;
-		var folder = Path.GetFullPath(Folder);
-		// Trust starts at the user's profile folder as the machine names it, and every level below it is opened
-		// without following a link. Above medium integrity a folder outside it is not used; below, as tests use, a folder
-		// outside it is opened from its volume's root.
-		var profile = CacheFolder.ProfileFolder;
-		var inProfile = profile != null && folder.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-		if (!inProfile && CompileDaemonSecurity.IsAboveMedium) return null;
-		var anchor = inProfile ? profile : Path.GetPathRoot(folder);
-		var current = new SafeFileHandle(WindowsAPI.CreateFile(anchor, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, 0,
-			OpenExisting, OpenReparsePoint | BackupSemantics, 0), true);
-		if (current.IsInvalid || !IsFolder(current))
-		{
-			current.Dispose();
-			return null;
-		}
-		foreach (var name in folder[anchor.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-		{
-			// Creating in a folder is checked against its access list, not against the rights of the handle it is named from.
-			var next = OpenIn(current, name, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareRead | ShareWrite | ShareDelete, create ? FileOpenIf : FileOpen, create ? $"O:{account}" : null, folder: true);
-			current.Dispose();
-			if (next == null || !IsFolder(next))
-			{
-				next?.Dispose();
-				return null;
-			}
-			current = next;
-		}
-		return current;
-	}
-
-	private static bool IsFolder(SafeFileHandle handle) => GetFileInformationByHandle(handle, out var information)
-		&& (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == DirectoryAttribute && information.VolumeSerialNumber == systemVolume;
-
-	private static bool IsPlainFile(SafeFileHandle handle) => GetFileInformationByHandle(handle, out var information)
-		&& (information.Attributes & (ReparsePointAttribute | DirectoryAttribute)) == 0 && information.VolumeSerialNumber == systemVolume;
-
-	/// <summary>Opens or creates <paramref name="name"/> in the folder <paramref name="parent"/> is open on, never through a
-	/// link, with the security descriptor <paramref name="security"/> if it creates it, or returns null.</summary>
-	private static unsafe SafeFileHandle OpenIn(SafeFileHandle parent, string name, uint access, uint share, uint disposition, string security, bool folder = false)
-	{
-		byte[] descriptor = null;
-		if (security != null)
-		{
-			var raw = new RawSecurityDescriptor(security);
-			descriptor = new byte[raw.BinaryLength];
-			raw.GetBinaryForm(descriptor, 0);
-		}
-		var added = false;
-		try
-		{
-			parent.DangerousAddRef(ref added);
-			fixed (char* text = name)
-			fixed (byte* securityDescriptor = descriptor)
-			{
-				var unicode = new UnicodeString { Length = (ushort)(name.Length * 2), MaximumLength = (ushort)(name.Length * 2), Buffer = (nint)text };
-				var attributes = new ObjectAttributes
-				{
-					Length = sizeof(ObjectAttributes), RootDirectory = parent.DangerousGetHandle(), ObjectName = (nint)(&unicode),
-					Attributes = CaseInsensitive, SecurityDescriptor = (nint)securityDescriptor,
-				};
-				var status = NtCreateFile(out var handle, access, ref attributes, out _, 0, 0, share, disposition,
-					(folder ? DirectoryFile : NonDirectoryFile) | SynchronousIo | OpenReparsePointOption, 0, 0);
-				if (status >= 0 && !handle.IsInvalid) return handle;
-				handle.Dispose();
-				return null;
-			}
-		}
-		finally
-		{
-			if (added) parent.DangerousRelease();
-		}
-	}
-
-	/// <summary>Renames an open file to <paramref name="name"/> in the folder <paramref name="folder"/> is open on.</summary>
-	private static unsafe bool Rename(SafeFileHandle file, SafeFileHandle folder, string name, bool replace)
-	{
-		// FILE_RENAME_INFO: a flag padded to a pointer, the folder's handle, the name's length in bytes and the name. Its size
-		// counts the structure with its padding, as the call checks it, and then the name.
-		var size = 2 * sizeof(nint) + 8 + name.Length * 2;
-		var buffer = stackalloc byte[size + 8];
-		new Span<byte>(buffer, size + 8).Clear();
-		*(int*)buffer = replace ? 1 : 0;
-		var added = false;
-		try
-		{
-			folder.DangerousAddRef(ref added);
-			*(nint*)(buffer + sizeof(nint)) = folder.DangerousGetHandle();
-			*(int*)(buffer + 2 * sizeof(nint)) = name.Length * 2;
-			name.AsSpan().CopyTo(new Span<char>(buffer + 2 * sizeof(nint) + 4, name.Length));
-			// The kernel's own call, as kernel32's takes no folder handle for the name.
-			return NtSetInformationFile(file, out _, buffer, size, RenameInformation) >= 0;
-		}
-		finally
-		{
-			if (added) folder.DangerousRelease();
-		}
-	}
-
-	private static readonly uint? systemVolume = ReadSystemVolume();
-
-	private static uint? ReadSystemVolume() =>
-		GetVolumeInformationW(Path.GetPathRoot(Environment.SystemDirectory), 0, 0, out var serial, out _, out _, 0, 0) ? serial : null;
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct UnicodeString
-	{
-		internal ushort Length, MaximumLength;
-		internal nint Buffer;
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct ObjectAttributes
-	{
-		internal int Length;
-		internal nint RootDirectory, ObjectName;
-		internal uint Attributes;
-		internal nint SecurityDescriptor, SecurityQualityOfService;
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct IoStatusBlock
-	{
-		internal nint Status, Information;
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct FileBasicInfo
-	{
-		internal long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
-		internal uint FileAttributes;
-	}
-
-	// FILETIME is two DWORDs, so the structure packs at 4.
-	[StructLayout(LayoutKind.Sequential, Pack = 4)]
-	private struct FileInformation
-	{
-		internal uint Attributes;
-		internal long CreationTime, LastAccessTime, LastWriteTime;
-		internal uint VolumeSerialNumber, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
-	}
-
-	// Generated marshalling, which ReadyToRun compiles ahead, where a runtime stub would be compiled on a launch's first read.
-	[LibraryImport("ntdll.dll")]
-	private static partial int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status, nint allocationSize,
-		uint fileAttributes, uint share, uint disposition, uint options, nint extendedAttributes, uint extendedAttributesLength);
-
-	[LibraryImport("ntdll.dll")]
-	private static unsafe partial int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status, void* information, int length, int informationClass);
-
-	[LibraryImport("kernel32.dll", SetLastError = true)]
-	[return: MarshalAs(UnmanagedType.Bool)]
-	private static partial bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
-
-	[LibraryImport("kernel32.dll", SetLastError = true)]
-	[return: MarshalAs(UnmanagedType.Bool)]
-	private static unsafe partial bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, void* information, int size);
-
-	[LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-	[return: MarshalAs(UnmanagedType.Bool)]
-	private static partial bool GetVolumeInformationW(string root, nint name, int nameLength, out uint serial, out uint componentLength,
-		out uint flags, nint fileSystem, int fileSystemLength);
-#else
-	private static bool IsOwnFolder(bool create)
-	{
-		if (!create) return CompileDaemonSecurity.IsPrivateFolder(Folder);
-		_ = Directory.CreateDirectory(Path.GetDirectoryName(Folder), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-		return CompileDaemonSecurity.TryEnsurePrivateFolder(Folder);
-	}
-#endif
 }

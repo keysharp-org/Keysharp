@@ -1,7 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-
 namespace Keysharp.Components.Scripting;
 
 public static class ScriptingComponentIds
@@ -177,6 +173,9 @@ public enum ScriptCompilationOutput
 	InMemory,
 	Assembly,
 	Executable,
+	/// <summary>A buildable C# project, in <see cref="IScriptCompilationResult.ProjectFiles"/>, whose source groups are
+	/// lowered into one assembly. It runs as an executable does.</summary>
+	CSharpProject,
 }
 
 public enum ScriptDiagnosticSeverity
@@ -213,11 +212,11 @@ public sealed class ScriptSyntaxValidationResult
 
 public sealed class ScriptCompileRequest
 {
-	[System.Text.Json.Serialization.JsonIgnore]
-	public ScriptImportRequest Import { get; init; }
 	public string SourceText { get; init; }
 	public string ScriptPath { get; init; }
 	public string CompilationName { get; init; }
+	/// <summary>The Keysharp installation an executable or project deploys, when the folder of the loaded Keysharp.Core cannot
+	/// be found; that folder is used otherwise, as it is for compile references.</summary>
 	public string RuntimeDirectory { get; init; }
 	public string IncludeDirectory { get; init; }
 	public IReadOnlyCollection<string> Defines { get; init; } = Array.Empty<string>();
@@ -234,30 +233,71 @@ public sealed class ScriptCompileRequest
 	/// <summary>Adds statement checkpoints and writable function scopes for a run under a debugger.</summary>
 	public bool DebugInstrumentation { get; init; }
 	public bool AllowPackageRestore { get; init; } = true;
+	/// <summary>Asks for <see cref="IScriptCompilationResult.UnitReuseReport"/>.</summary>
+	public bool ReportUnitReuse { get; init; }
+	/// <summary>Takes nothing from the compiled store, on disk or in a daemon's memory, and replaces what the compile keeps
+	/// there, for a run whose stored code the runtime refused although its hash held.</summary>
+	public bool RefreshStore { get; init; }
+	/// <summary>
+	/// Compiles a module into a running application instead, with neither <see cref="SourceText"/> nor
+	/// <see cref="ScriptPath"/>. The result's graph is canonical: the application's instances first and unchanged, then
+	/// the new ones, entering the imported module.
+	/// </summary>
+	public ScriptImportRequest Import { get; init; }
 }
 
+/// <summary>A file deployed with an artifact, at <paramref name="RelativePath"/> below it.</summary>
+public sealed record ScriptSupportFile(string Source, string RelativePath);
+
+/// <summary>
+/// A run-time import compiled against the original graph of the running application.
+/// </summary>
 public sealed class ScriptImportRequest
 {
-	public Type MainModule { get; init; }
-	public IReadOnlyDictionary<string, Type> LoadedFiles { get; init; }
-	public IReadOnlyList<(System.Reflection.Assembly Assembly, byte[] Image)> Assemblies { get; init; }
-	public int SourceFileOffset { get; init; }
-	public string Namespace { get; init; }
+	/// <summary>The module name, path or specifier, resolved as an <c>#Import</c> in <see cref="Importer"/> would be.</summary>
+	public string ModuleName { get; init; }
+	/// <summary>The file of the code that asked for the import, or null when it has none.</summary>
+	public string Importer { get; init; }
+	/// <summary>The module that asked for the import, distinguishing closed copies of the same source file.</summary>
+	public GraphModuleReference Caller { get; init; }
+	/// <summary>The application's script, as A_ScriptFullPath reports it, or null for one read from stdin.</summary>
+	public string ScriptPath { get; init; }
+	/// <summary>The canonical graph of everything the application loaded, entering the application's entry module.</summary>
+	public CompiledUnitGraph Host { get; init; }
+	/// <summary>The application's own AHK module, which the imported code falls back to, or null.</summary>
+	public GraphModuleReference Ahk { get; init; }
 }
+
+/// <summary>A file of an exported C# project, by its path relative to the project directory: its content, or null for
+/// a copy of the file at <paramref name="SourcePath"/>, which a large asset is.</summary>
+public sealed record ScriptProjectFile(string RelativePath, byte[] Content, string SourcePath = null);
 
 public interface IScriptCompilationResult
 {
 	bool Success { get; }
+	/// <summary>The assembly of a successful Assembly or Executable output; otherwise null. In-memory execution uses
+	/// <see cref="CompiledGraph"/>, and a C# project export uses <see cref="ProjectFiles"/>.</summary>
 	byte[] AssemblyBytes { get; }
+	/// <summary>The support files the caller deploys beside this output.</summary>
+	ScriptSupportFile[] SupportFiles { get; }
+	/// <summary>The files of a successful <see cref="ScriptCompilationOutput.CSharpProject"/> request; otherwise empty.</summary>
+	ScriptProjectFile[] ProjectFiles { get; }
+	/// <summary>The caller's copy of the compiled code and this request's source metadata, or null when compilation failed.</summary>
+	CompiledUnitGraph CompiledGraph { get; }
+	/// <summary>The graph shared with the runtime and the compiler's caches.</summary>
+	internal CompiledUnitGraph RuntimeGraph => CompiledGraph;
+	/// <summary>Writes this request's graph for execution. Export interfaces remain in its canonical artifact, except for an
+	/// import, whose graph describes the application to the next import.</summary>
+	void WriteRuntimeGraph(System.IO.Stream stream);
 
 	/// <summary>The lowered C#, without the location stamps the compiler adds to every statement for Error.Stack, when the
 	/// request asked for it through <see cref="ScriptCompileRequest.EmitGeneratedCode"/>, also when the C# failed to
 	/// compile.</summary>
 	string GeneratedCode { get; }
 
-	/// <summary>The C# exactly as it is compiled, location stamps included, or null when compilation failed. The default
-	/// keeps older compiler components binary-compatible with this additive contract member.</summary>
-	string CompiledCode => null;
+	/// <summary>The C# exactly as it is compiled, location stamps included, when the compilation emits generated code;
+	/// otherwise null, also when compilation failed.</summary>
+	string CompiledCode { get; }
 
 	string ErrorText { get; }
 	string WarningText { get; }
@@ -267,16 +307,18 @@ public interface IScriptCompilationResult
 	/// <summary>
 	/// True when a source-level <c>#ErrorStdOut</c> requests that a
 	/// compilation failure be written to stderr. This hint is available before a successful parse or lowering.
-	/// The default keeps older compiler components binary-compatible with this additive contract member.
 	/// </summary>
-	bool ErrorStdOut => false;
+	bool ErrorStdOut { get; }
 
 	/// <summary>
 	/// True when a required <c>#Package</c> failed to resolve in a compilation whose request did not allow a package
-	/// restore, so one allowed to restore may succeed. The default keeps older compiler components binary-compatible
-	/// with this additive contract member.
+	/// restore, so one allowed to restore may succeed.
 	/// </summary>
-	bool PackageRestoreNeeded => false;
+	bool PackageRestoreNeeded { get; }
+
+	/// <summary>Which canonical unit images the compile emitted or imported and which instances bind them, when the
+	/// request set <see cref="ScriptCompileRequest.ReportUnitReuse"/> and compilation succeeded; otherwise null.</summary>
+	UnitReuseReport UnitReuseReport { get; }
 
 	/// <summary>
 	/// True when the script's `#App` block sets `ConsoleApp: true`, asking for a console (CUI) executable
@@ -298,7 +340,7 @@ public interface IScriptSyntaxValidator : IScriptingComponent
 }
 
 /// <summary>
-/// Lexes script source into tokens. The stream is LOSSLESS: every non-whitespace character falls inside exactly one
+/// Lexes script source into tokens. The stream is lossless: every non-whitespace character falls inside exactly one
 /// token, ordered by <see cref="ScriptToken.Offset"/> and never overlapping. Spans the parser itself discards
 /// (comments, <c>#EndCSharp</c>, continuation-section delimiters) are published too, under kinds naming them, so a
 /// consumer can classify a whole file instead of reimplementing the language's lexical rules.
@@ -312,5 +354,6 @@ public interface IScriptTokenizer : IScriptingComponent
 public interface IScriptCompiler : IScriptingComponent
 {
 	IScriptCompilationResult Compile(ScriptCompileRequest request);
-	string DeploySupportFiles(IScriptCompilationResult result, string destinationDirectory);
+	/// <summary>Releases optional compilation snapshots before the host collects an idle compiler's memory.</summary>
+	internal void ReleaseCaches() { }
 }

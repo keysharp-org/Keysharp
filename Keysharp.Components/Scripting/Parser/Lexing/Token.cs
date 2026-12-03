@@ -4,6 +4,7 @@ namespace Keysharp.Parsing.Lexing
 	/// A single lexical token. Lightweight value type; <see cref="Text"/> is the raw source
 	/// slice (string literals keep their quotes/escapes, numbers keep their raw form — decoding
 	/// happens later during AST construction).
+	/// Keywords remain identifiers because AutoHotkey recognizes them by context.
 	/// </summary>
 	internal readonly struct Token
 	{
@@ -51,7 +52,7 @@ namespace Keysharp.Parsing.Lexing
 			Kind switch
 			{
 				TokenKind.Newline => $"[Newline @{Line}:{Column}]",
-				TokenKind.EOF => $"[EOF @{Line}:{Column}]",
+				TokenKind.EndOfFile => $"[EOF @{Line}:{Column}]",
 				_ => $"[{Kind} '{Text}' @{Line}:{Column}]"
 			};
 	}

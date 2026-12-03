@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn StdOut
 #Import Ks { * }
 #Import Shadows
 #Import Shadows { Literal as Float64 }

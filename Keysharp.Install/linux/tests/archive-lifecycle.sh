@@ -156,9 +156,12 @@ prepare_case() {
   PREFIX="${case_dir}/custom-prefix"
   HOME="${case_dir}/home"
   XDG_DATA_HOME="${case_dir}/custom-xdg"
+  XDG_CACHE_HOME="${case_dir}/custom-cache"
+  mkdir -p "${XDG_CACHE_HOME}/Keysharp/compiled"
+  printf 'entry\n' > "${XDG_CACHE_HOME}/Keysharp/compiled/entry"
   TEST_EUID="${uid}"
   COMMAND_LOG="${case_dir}/commands.log"
-  export PREFIX HOME XDG_DATA_HOME TEST_EUID COMMAND_LOG
+  export PREFIX HOME XDG_DATA_HOME XDG_CACHE_HOME TEST_EUID COMMAND_LOG
   docs="${PREFIX}/share/doc/keysharp"
   rule="${case_dir}/system/etc/udev/rules.d/70-keysharp-i2c-uaccess.rules"
   INSTALL_DEPS=false PATH="${TEST_PATH}" bash "${case_dir}/payload/install.sh" \
@@ -191,6 +194,7 @@ assert_same "${archive}/70-keysharp-i2c-uaccess.rules" "${rule}"
 uninstall_case "${docs}/uninstall.sh"
 assert_absent "${rule}"
 assert_absent "${docs}"
+[[ -f "${XDG_CACHE_HOME}/Keysharp/compiled/entry" ]] || fail "a root uninstall removed a user's cache"
 grep -Fq 'udevadm control --reload-rules' "${COMMAND_LOG}" \
   || fail "root lifecycle did not refresh the redirected udev rule"
 
@@ -228,5 +232,25 @@ uninstall_case "${docs}/uninstall.sh"
 assert_absent "${docs}"
 assert_absent "${XDG_DATA_HOME}/applications/keysharp.desktop"
 assert_absent "${XDG_DATA_HOME}/mime/packages/keysharp.xml"
+assert_absent "${XDG_CACHE_HOME}/Keysharp"
+
+# A cache the user cannot remove is kept with a note, and the cleanup after it still runs. Permissions do not bind root.
+if [[ "$(id -u)" -ne 0 ]]; then
+  prepare_case user-unremovable-cache 1000
+  chmod 0555 "${XDG_CACHE_HOME}/Keysharp/compiled"
+  : > "${COMMAND_LOG}"
+  status=0
+  PATH="${TEST_PATH}" bash "${docs}/uninstall.sh" > "${case_dir}/uninstall.log" 2>&1 || status=$?
+  chmod 0755 "${XDG_CACHE_HOME}/Keysharp/compiled"
+  [[ "${status}" -eq 0 ]] || { cat "${case_dir}/uninstall.log" >&2; fail "uninstall failed on a cache it cannot remove"; }
+  [[ -f "${XDG_CACHE_HOME}/Keysharp/compiled/entry" ]] || fail "the unremovable cache was not kept"
+  grep -Fq "Kept the Keysharp cache at ${XDG_CACHE_HOME}/Keysharp" "${case_dir}/uninstall.log" \
+    || fail "the kept cache was not reported"
+  assert_absent "${PREFIX}/lib/keysharp"
+  assert_absent "${XDG_DATA_HOME}/applications/keysharp.desktop"
+  for name in update-desktop-database update-mime-database gtk-update-icon-cache; do
+    grep -Fq "${name} " "${COMMAND_LOG}" || fail "cleanup after the kept cache did not run: ${name}"
+  done
+fi
 
 echo 'Keysharp archive lifecycle checks passed.'

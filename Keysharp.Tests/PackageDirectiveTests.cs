@@ -13,13 +13,8 @@ namespace Keysharp.Tests;
 [Category("Internal")]
 public class PackageDirectiveTests : TestRunner
 {
-	/// <summary>
-	/// The package set the last <see cref="Lower"/> collected, rendered in the shape the lowerer USED to emit
-	/// into the script. `#Package` now carries its data in a build-time manifest rather than in the generated
-	/// call (see PackageManifest), so these assertions read it from here — what they pin is the version
-	/// translation, the batching and the order, none of which moved.
-	/// </summary>
 	private static IReadOnlyList<Keysharp.Internals.Os.PackageResolver.PackageRef> lastPackages;
+	private static bool lastLoadsPackages;
 
 	/// <summary>
 	/// However many packages a script declares, the COMPILER resolves them as ONE graph, exactly once — the
@@ -72,10 +67,104 @@ public class PackageDirectiveTests : TestRunner
 		Assert.That(Key(("A", "[1.0]"), ("B", "[2.0]")), Is.Not.EqualTo(Key(("A", "[1.0]"))));
 	}
 
+	/// <summary>The package graphs are rebuildable, so they live in the per-user cache folder rather than in roaming settings.</summary>
+	[Test, Category("Directives")]
+	public void PackageGraphsAreInTheCacheFolder()
+	{
+		var cache = Keysharp.Internals.Os.CacheFolder.Root;
+		Assert.That(Keysharp.Internals.Os.PackageResolver.CacheRoot(), Is.EqualTo(Path.Combine(cache, "packages")));
+#if WINDOWS
+		Assert.That(cache, Is.EqualTo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Keysharp", "Cache")));
+#endif
+	}
+
 	/// <summary>
-	/// `--compile asm` (a `.cks` beside the script, run later by the installed launcher) deploys package assets
-	/// exactly as the full exe does: the launcher runs the `.cks` from the script's directory, so its packages
-	/// must sit in the private `.keysharp/packages` hierarchy beside it (Runner.CopyPackageAssemblies).
+	/// An elevated process can't be started here, so the decision is tested with injected levels and the refusal by taking
+	/// the elevated standing: nothing is resolved or restored, so a run or validate from source and Clr.LoadPackage are
+	/// refused with the route, and only assets deployed beside the program are located, never the cache paths.
+	/// </summary>
+	[Test, Category("Directives"), NonParallelizable]
+	public void ElevatedProcessTakesNoPackageFromTheCache()
+	{
+		Assert.That(Keysharp.Internals.Os.PackageResolver.ElevationRefusal("#Package", false), Is.Null);
+		Assert.That(Keysharp.Internals.Os.PackageResolver.ElevationRefusal("#Package", true),
+			Does.StartWith("#Package: ").And.Contain("--compile").And.Contain(Keysharp.Internals.Os.PackageResolver.ElevatedRoute));
+#if WINDOWS
+		var aboveMedium = typeof(CompileDaemonSecurity).GetMethod("IsAboveMediumLevel", BindingFlags.Static | BindingFlags.NonPublic)
+			.CreateDelegate<Func<uint?, bool>>();
+		Assert.That(aboveMedium(0x1000), Is.False, "low");
+		Assert.That(aboveMedium(0x2000), Is.False, "medium");
+		Assert.That(aboveMedium(0x2100), Is.True, "medium plus");
+		Assert.That(aboveMedium(0x3000), Is.True, "high");
+		Assert.That(aboveMedium(0x4000), Is.True, "system");
+		Assert.That(aboveMedium(null), Is.True, "a level that cannot be read");
+#endif
+		var dir = Path.Combine(Path.GetTempPath(), "ks-elevated-packages-" + Guid.NewGuid().ToString("N"));
+		var id = "Keysharp.Elevated." + Guid.NewGuid().ToString("N");
+		var relative = Path.Combine(".keysharp", "packages", "nuget", id, "managed", "lib", "Elevated.dll");
+		var deployed = Path.Combine(AppContext.BaseDirectory, relative);
+		var wasElevated = Keysharp.Internals.Os.PackageResolver.Elevated;
+		_ = Directory.CreateDirectory(dir);
+
+		try
+		{
+			Keysharp.Internals.Os.PackageResolver.Elevated = true;
+			Keysharp.Internals.Os.PackageResolver.ResetCounters();
+			var route = Keysharp.Internals.Os.PackageResolver.ElevatedRoute;
+
+			Assert.That(Keysharp.Internals.Os.PackageResolver.TryResolve([new("Newtonsoft.Json", "[13.0.3]", false)], true, "#Package", out _, out var failure),
+				Is.False);
+			Assert.That(failure, Does.Contain(route));
+			Assert.That(Keysharp.Internals.Os.PackageResolver.ResolveCount, Is.Zero, "no provider is asked, so none reads the user's configuration");
+
+			var script = Path.Combine(dir, "elevated.ks");
+			File.WriteAllText(script, "#NoTrayIcon\n#Package Newtonsoft.Json 13.0.3\nx := 1\n");
+			foreach (var restore in new[] { true, false })
+			{
+				var (arr, code, _) = new CompilerHelper().CompileCodeToByteArray(script, "elevated", allowPackageRestore: restore);
+				Assert.That(arr, Is.Null, restore ? "a run" : "a validate");
+				Assert.That(code, Does.Contain(route), restore ? "a run" : "a validate");
+			}
+
+			Assert.That(Keysharp.Internals.Os.NuGetPackageLoader.LoadOne("Newtonsoft.Json", "13.0.3", false, out var error), Is.Null);
+			Assert.That(error, Does.StartWith("Clr.LoadPackage: ").And.Contain(route));
+			Assert.That(Keysharp.Internals.Os.NuGetPackageLoader.LoadOne("Newtonsoft.Json", "13.0.3", true, out error), Is.Null);
+			Assert.That(error, Is.Null, "an optional package is still optional");
+			Assert.That(Keysharp.Internals.Os.PackageResolver.RestoreCount, Is.Zero);
+
+			// A manifest whose asset is only in the cache, as a run from source has it, and then also deployed beside the program.
+			var cached = Path.Combine(dir, "Elevated.dll");
+			File.WriteAllText(cached, "");
+			var manifest = new Keysharp.Internals.Os.PackageManifest();
+			manifest.Packages.Add(new() { Id = id, Resolved = "1.0.0", Direct = true, Managed = [new() { Source = cached, Deployed = relative }] });
+			Assert.That(manifest.TryLocate(typeof(PackageDirectiveTests).Assembly, out _, out var missing), Is.False);
+			Assert.That(missing, Does.Contain("not deployed").And.Contain(route));
+			Keysharp.Internals.Os.PackageResolver.Elevated = false;
+			Assert.That(manifest.TryLocate(typeof(PackageDirectiveTests).Assembly, out var located, out missing), Is.True, missing);
+			Assert.That(located.Single().Managed.Single(), Is.EqualTo(cached), "unelevated, the cache stays the fallback");
+
+			_ = Directory.CreateDirectory(Path.GetDirectoryName(deployed));
+			File.WriteAllText(deployed, "");
+			manifest.Packages[0].Managed[0].Source = cached;
+			Keysharp.Internals.Os.PackageResolver.Elevated = true;
+			Assert.That(manifest.TryLocate(typeof(PackageDirectiveTests).Assembly, out located, out missing), Is.True, missing);
+			Assert.That(located.Single().Managed.Single(), Is.EqualTo(Path.GetFullPath(deployed)), "assets deployed beside the program load as before");
+		}
+		finally
+		{
+			Keysharp.Internals.Os.PackageResolver.Elevated = wasElevated;
+			try { Directory.Delete(dir, true); } catch { }
+			try { Directory.Delete(Path.Combine(AppContext.BaseDirectory, ".keysharp", "packages", "nuget", id), true); } catch { }
+			// The folders above it go too where nothing else is in them.
+			foreach (var folder in new[] { Path.Combine(".keysharp", "packages", "nuget"), Path.Combine(".keysharp", "packages"), ".keysharp" })
+				try { Directory.Delete(Path.Combine(AppContext.BaseDirectory, folder)); } catch { }
+		}
+	}
+
+	/// <summary>
+	/// `--compile` (a `.cks` beside the script, run later by the installed launcher) deploys package assets
+	/// beside it: the launcher runs the `.cks` from the script's directory, so its packages
+	/// must sit in the private `.keysharp/packages` hierarchy beside it (CompiledScriptDeployment.Copy).
 	/// </summary>
 	[Test, Category("NuGet"), NonParallelizable]
 	public void CompiledCksPackages()
@@ -97,7 +186,7 @@ public class PackageDirectiveTests : TestRunner
 				Output = Keysharp.Components.Scripting.ScriptCompilationOutput.Assembly,
 			});
 			Assert.IsTrue(result.Success, result.ErrorText);
-			Assert.IsNull(compiler.DeploySupportFiles(result, dir));
+			Assert.IsNull(CompiledScriptDeployment.Copy(() => result.SupportFiles, dir));
 			var deployed = Path.Combine(dir, ".keysharp", "packages");
 			Assert.IsTrue(Directory.Exists(deployed)
 						  && Directory.GetFiles(deployed, "*.dll", SearchOption.AllDirectories).Length != 0,
@@ -127,7 +216,7 @@ public class PackageDirectiveTests : TestRunner
 			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import Ks { Clr }\n"
 				+ "Clr.LoadPackage(\"nuget:Newtonsoft.Json\", \"v13.0.3\")\n"
 				+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([6, 7]), \"*\")\nExitApp()\n");
-			Assert.That(Run(launcher, $"--errorstdout --compile asm \"{script}\"", out _, out var error), Is.Zero, error);
+			Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error), Is.Zero, error);
 			var compiled = Path.ChangeExtension(script, ".cks");
 			Assert.IsTrue(File.Exists(compiled));
 			Assert.That(Directory.Exists(Path.Combine(dir, "components", "packages")),
@@ -245,8 +334,9 @@ public class PackageDirectiveTests : TestRunner
 	{
 		var (_, diags) = Lower("#Package Newtonsoft.Json 13.0.3\n#Package nuget:Newtonsoft.Json 13.0.3\n");
 		Assert.IsEmpty(diags, string.Join("; ", diags));
-		Assert.That(lastPackages.Count, Is.EqualTo(1), "default and explicit NuGet spellings are one provider-qualified identity");
-		AssertEmits(Packages(), "LoadPackages((\"Newtonsoft.Json\", \"[13.0.3]\", false))");
+		Assert.That(lastPackages.Select(package => (package.Provider, package.Id, package.Version, package.Optional)),
+			Is.EqualTo(new[] { ("nuget", "Newtonsoft.Json", "[13.0.3]", false) }),
+			"default and explicit NuGet spellings are one provider-qualified identity");
 	}
 
 	/// <summary>
@@ -294,6 +384,32 @@ public class PackageDirectiveTests : TestRunner
 		var (_, diags) = Lower("#Package Some/Bad;Id 1.0.0\n");
 		Assert.That(diags.Count, Is.EqualTo(1));
 		Assert.That(diags[0], Does.Contain("is not a valid package name"));
+	}
+
+	[TestCase(false)]
+	[TestCase(true)]
+	[Category("Directives")]
+	public void PackageValidationNamesItsSource(bool imported)
+	{
+		var root = Directory.CreateTempSubdirectory("ks-package-source-").FullName;
+		try
+		{
+			var main = Path.Combine(root, "main.ahk");
+			const string badPackage = "\n#Package bad/provider:Name 1\n";
+			var source = "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n"
+				+ (imported ? "#Import \"Lib.ahk\" as Lib\n" : badPackage);
+			File.WriteAllText(main, source);
+			File.WriteAllText(Path.Combine(root, "Lib.ahk"), badPackage + "First() => 1\n");
+			var (program, diagnostics) = KP.Parser.ParseWithDiagnostics(source, root, main, null, main);
+			Assert.That(diagnostics, Is.Empty);
+			var lowerer = new KC.Lowerer();
+			_ = lowerer.Build(program, "package_source", main, includeDir: root, source: source);
+			Assert.That(lowerer.Diagnostics, Has.Count.EqualTo(1));
+			Assert.That(lowerer.Diagnostics[0], Does.StartWith(imported ? "Lib.ahk:2:1: #Package:" : "main.ahk:6:1: #Package:")
+				.And.Contain("not a valid package provider name"));
+			Assert.That(lowerer.ErrorStdOut, Is.True);
+		}
+		finally { Directory.Delete(root, true); }
 	}
 
 	/// <summary>
@@ -541,7 +657,7 @@ public class PackageDirectiveTests : TestRunner
 			var script = Path.Combine(dir, "o.ks");
 			File.WriteAllText(script, "#NoTrayIcon\n#Package *i Keysharp.NoSuchPackage.ForTests 9.9.9\nx := 1\n");
 			var ch = new CompilerHelper();
-			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "o");
+			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "o", output: ScriptCompilationOutput.Assembly);
 			Assert.That(arr, Is.Not.Null, "an unavailable *i package must not fail the build:\n" + code);
 			Assert.That(compilation.Packages, Is.Not.Null, "a script that declares any package must carry a manifest, even an empty one");
 			Assert.IsEmpty(compilation.Packages.Packages, "nothing resolved, so the manifest is empty rather than absent");
@@ -594,29 +710,18 @@ public class PackageDirectiveTests : TestRunner
 	}
 
 	/// <summary>
-	/// Packages are program-wide, so they load from ONE fixed position: generated Main, before RunMainWindow
-	/// starts the auto-exec — not at the position of the directive that happened to declare them (modules execute
-	/// in dependency order, so an imported module's top-level code could run against packages not loaded yet),
-	/// and not at the top of the outer auto-exec either: JITting that method resolves the module classes it calls
-	/// into, and a `static` field of a package STRUCT type in a `#CSharp` block forces the package assembly to
-	/// resolve before the method's own first statement has run.
+	/// Packages are the application's, so they load from ONE fixed position: when the runtime launches the application,
+	/// before it starts the auto-exec — not at the position of the directive that happened to declare them (modules
+	/// execute in dependency order, so an imported module's top-level code could run against packages not loaded yet).
+	/// No module's code calls the load; the application metadata asks for it.
 	/// </summary>
 	[Test, Category("Directives")]
 	public void PackageLoadOrder()
 	{
 		var (code, diags) = Lower("#Package Newtonsoft.Json 13.0.3\nx := 1\n#Module Helper\ny := 2\n");
 		Assert.IsEmpty(diags, string.Join("; ", diags));
-		Assert.That(CountCalls(code), Is.EqualTo(1));
-		var load = code.IndexOf("LoadPackages(", StringComparison.Ordinal);
-		// Before the call that starts (and therefore JITs) the auto-exec…
-		var runWindow = code.IndexOf("RunMainWindow", StringComparison.Ordinal);
-		Assert.IsTrue(runWindow >= 0, "expected Main to start the script via RunMainWindow; generated:\n" + code);
-		Assert.Less(load, runWindow, "packages must load before RunMainWindow JITs the auto-exec; generated:\n" + code);
-		// …and so before any module's own auto-exec statements.
-		var firstAutoExec = System.Text.RegularExpressions.Regex.Match(code, @"Program\.\w+\.AutoExecSection\b");
-		Assert.IsTrue(firstAutoExec.Success, "expected the outer auto-exec to drive each module; generated:\n" + code);
-		Assert.Less(load, firstAutoExec.Index,
-					"packages must load before the first module auto-exec; generated:\n" + code);
+		Assert.That(lastLoadsPackages, Is.True);
+		Assert.That(CountCalls(code), Is.Zero, "no module's code loads the packages; generated:\n" + code);
 	}
 
 	/// <summary>
@@ -638,7 +743,7 @@ public class PackageDirectiveTests : TestRunner
 			var script = Path.Combine(dir, "m.ks");
 			File.WriteAllText(script, "#NoTrayIcon\n#Package Serilog.Sinks.Console 6.0.0\nx := 1\n");
 			var ch = new CompilerHelper();
-			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "m");
+			var (arr, code, compilation) = ch.CompileCodeToByteArray(script, "m", output: ScriptCompilationOutput.Assembly);
 			Assert.That(arr, Is.Not.Null, "compile failed:\n" + code);
 
 			var direct = compilation.Packages.Packages.Where(p => p.Direct).ToList();
@@ -973,14 +1078,15 @@ public class PackageDirectiveTests : TestRunner
 	{
 		var (_, diags) = Lower("#Package Keysharp.Extensions 1.2.3\n");
 		Assert.IsEmpty(diags, string.Join("; ", diags));
-		AssertEmits(Packages(), "LoadPackages((\"Keysharp.Extensions\", \"[1.2.3]\", false))");
+		Assert.That(lastPackages.Select(package => (package.Provider, package.Id, package.Version, package.Optional)),
+			Is.EqualTo(new[] { ("nuget", "Keysharp.Extensions", "[1.2.3]", false) }));
 
 		// The #Requires forms still lower to their own things, and never to a package load.
 		foreach (var other in new[] { "#Requires AutoHotkey v2.0\n", "#Requires Keysharp >=0.0.0.1\n", "#Requires capability ScreenCapture\n" })
 		{
-			var (c, d) = Lower(other);
+			var (_, d) = Lower(other);
 			Assert.IsEmpty(d, other + " -> " + string.Join("; ", d));
-			Assert.That(CountCalls(c), Is.Zero, other + " must not load a package");
+			Assert.That(lastLoadsPackages, Is.False, other + " must not load a package");
 		}
 	}
 
@@ -1020,17 +1126,16 @@ public class PackageDirectiveTests : TestRunner
 	}
 
 	/// <summary>
-	/// Every directive reaches the runtime as its own `(id, version, optional)` tuple, in source order. The
-	/// pieces are never packed into a string, so this pins the whole lowerer-to-loader contract — there is no
-	/// separate format for the two ends to disagree about.
+	/// Package metadata preserves provider identity, version constraints, optional flags and source order.
 	/// </summary>
 	[Test, Category("Directives")]
 	public void Specs()
 	{
-		var (code, diags) = Lower("#Package Newtonsoft.Json 13.0.3\n#Package *i Serilog >=4.0 <5\n#Package A.B\n");
+		var (_, diags) = Lower("#Package Newtonsoft.Json 13.0.3\n#Package *i Serilog >=4.0 <5\n#Package A.B\n");
 		Assert.IsEmpty(diags, string.Join("; ", diags));
-		Assert.That(CountCalls(code), Is.EqualTo(1), "expected exactly one batched call");
-		AssertEmits(Packages(), "LoadPackages((\"Newtonsoft.Json\", \"[13.0.3]\", false), (\"Serilog\", \"[4.0,5)\", true), (\"A.B\", \"*\", false))");
+		Assert.That(lastLoadsPackages, Is.True, "the application loads its packages in one batch");
+		Assert.That(lastPackages.Select(package => (package.Provider, package.Id, package.Version, package.Optional)),
+			Is.EqualTo(new[] { ("nuget", "Newtonsoft.Json", "[13.0.3]", false), ("nuget", "Serilog", "[4.0,5)", true), ("nuget", "A.B", "*", false) }));
 	}
 
 	/// <summary>
@@ -1146,17 +1251,6 @@ public class PackageDirectiveTests : TestRunner
 		Assert.IsEmpty(diags, string.Join("; ", diags));
 	}
 
-	/// <summary>
-	/// Asserts the lowered tree contains <paramref name="expected"/>. A synthesized syntax tree carries no
-	/// incidental whitespace, so both sides are compared with whitespace removed and the expectation stays
-	/// readable rather than being written out unspaced.
-	/// </summary>
-	private static void AssertEmits(string code, string expected)
-	{
-		static string Strip(string s) => System.Text.RegularExpressions.Regex.Replace(s, @"\s+", "");
-		Assert.That(Strip(code), Does.Contain(Strip(expected)));
-	}
-
 	private static int CountCalls(string code) =>
 		System.Text.RegularExpressions.Regex.Matches(code, @"LoadPackages\(").Count;
 
@@ -1184,40 +1278,22 @@ public class PackageDirectiveTests : TestRunner
 		var (prog, parseDiags) = KP.Parser.ParseWithDiagnostics(src);
 		Assert.IsEmpty(parseDiags, "unexpected parse diagnostics: " + string.Join("; ", parseDiags));
 		var lowerer = new KC.Lowerer();
-		var unit = lowerer.Build(prog, "nugettest");
+		var unit = lowerer.Build(prog, "nugettest").Tree();
 		lastPackages = lowerer.Packages;
+		lastLoadsPackages = unit != null && lowerer.Application.LoadPackages;
 		return (unit?.ToFullString() ?? "", lowerer.Diagnostics);
 	}
 
-	private static string Packages() =>
-		"LoadPackages(" + string.Join(", ", lastPackages.Select(p => $"(\"{p.Id}\", \"{p.Version}\", {(p.Optional ? "true" : "false")})")) + ")";
-
 	private static int Run(string exe, string args, out string stdout, out string stderr, Action<ProcessStartInfo> configure = null)
 	{
-		var start = new ProcessStartInfo(exe, args)
-		{
-			RedirectStandardOutput = true,
-			RedirectStandardError = true,
-			UseShellExecute = false,
-			CreateNoWindow = true
-		};
+		const int timeoutMs = 240_000;
+		var start = TestProcess.StartInfo(exe);
+		start.Arguments = args;
 		start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
 		configure?.Invoke(start);
-		using var proc = Process.Start(start);
-		var o = proc.StandardOutput.ReadToEndAsync();
-		var e = proc.StandardError.ReadToEndAsync();
-
-		if (!proc.WaitForExit(240000))
-		{
-			try
-			{ proc.Kill(true); }
-			catch { }
-
-			Assert.Fail($"{Path.GetFileName(exe)} did not exit within 240s");
-		}
-
-		stdout = o.GetAwaiter().GetResult();
-		stderr = e.GetAwaiter().GetResult();
-		return proc.ExitCode;
+		var result = TestProcess.Run(start, timeoutMs);
+		stdout = result.Output;
+		stderr = result.Error;
+		return result.ExitCode;
 	}
 }

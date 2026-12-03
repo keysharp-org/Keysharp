@@ -81,6 +81,9 @@ namespace Keysharp.Parsing.Syntax
 		/// <summary>The file's initial module.</summary>
 		public ModuleDeclarationKey Root { get; } = new(!imported, "");
 
+		/// <summary>Whether a #Module names __Main, which is the initial module only of the main script.</summary>
+		public bool NamesMain { get; private set; }
+
 		/// <summary>
 		/// Follows the token at <paramref name="index"/>. A hotstring trigger sets <paramref name="trigger"/> to its options
 		/// in <paramref name="module"/>, also where the source is inactive, as its body must still be read. In active
@@ -104,6 +107,7 @@ namespace Keysharp.Parsing.Syntax
 					&& tokens[k + 1].Kind == TokenKind.Identifier && !tokens[k + 1].LeadingWhitespace; k += 2)
 					name += ":" + tokens[k + 1].Text;
 				module = Resolve(name);
+				NamesMain |= name.Split(':').Any(ModuleNames.IsMain);
 				return true;
 			}
 			else if (active && IsDirective(tokens, index, "hotstring")
