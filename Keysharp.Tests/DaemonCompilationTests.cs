@@ -8,6 +8,8 @@ public class DaemonCompilationTests
 	public async Task NonresponsiveReplyHasADeadline(bool partialPayload)
 	{
 		var name = "ks-deadline-" + Guid.NewGuid().ToString("N");
+		// An absolute socket path avoids the long macOS temporary directory used for relative pipe names.
+		if (!OperatingSystem.IsWindows()) name = Path.Combine("/tmp", name);
 		using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 		using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
 		var accepting = server.WaitForConnectionAsync();
@@ -1200,7 +1202,7 @@ public class DaemonCompilationTests
 	// file's name nor a link at the socket's name counts there.
 	[Test, Category("Misc"), Category("Curated")]
 	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-	public void SharedFolderNamesNothing()
+	public async Task SharedFolderNamesNothing()
 	{
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Keysharp")))
 			Assert.Ignore("Keysharp launcher is not built.");
@@ -1228,35 +1230,42 @@ public class DaemonCompilationTests
 			listener.Bind(new UnixDomainSocketEndPoint(posing));
 			listener.Listen();
 			File.CreateSymbolicLink(Path.Combine(runtime, $"ksc-{fingerprint}-{ChildUserKey}"), posing);
+			using var stopping = new CancellationTokenSource();
 			var connections = 0;
-			var accepting = Task.Run(() =>
+			var accepting = Task.Run(async () =>
 			{
 				try
 				{
 					while (true)
 					{
-						listener.Accept().Dispose();
+						using var client = await listener.AcceptAsync(stopping.Token);
 						_ = Interlocked.Increment(ref connections);
 					}
 				}
-				catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+				catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
 			});
 
-			var daemon = StartOwned(owned, installation, directory, "--daemon");
-			Assert.That(SpinWait.SpinUntil(() => daemon.HasExited || victim.HasExited
-				|| (Directory.Exists(DaemonFolder(directory)) && Directory.GetFiles(DaemonFolder(directory), "ksc-*").Length != 0), 20000),
-				Is.True, "the daemon did not listen");
-			Assert.That(victim.WaitForExit(500), Is.False, "a record in the shared folder chose what was killed");
+			try
+			{
+				var daemon = StartOwned(owned, installation, directory, "--daemon");
+				Assert.That(SpinWait.SpinUntil(() => daemon.HasExited || victim.HasExited
+					|| (Directory.Exists(DaemonFolder(directory)) && Directory.GetFiles(DaemonFolder(directory), "ksc-*").Length != 0), 20000),
+					Is.True, "the daemon did not listen");
+				Assert.That(victim.WaitForExit(500), Is.False, "a record in the shared folder chose what was killed");
 
-			var script = Path.Combine(directory, "validate.ahk");
-			File.WriteAllText(script, Directives + "x := 1\n");
-			var launcher = Path.Combine(installation, "Keysharp");
-			var validated = Run(launcher, directory, "1", false, "--validate", script);
-			Assert.That(validated.ExitCode, Is.Zero, validated.Output + validated.Error);
-			Assert.That(Run(launcher, directory, "1", false, "--daemon", "stop").ExitCode, Is.Zero);
-			Assert.That(daemon.WaitForExit(5000), Is.True, "the daemon was not stopped");
-			listener.Dispose();
-			_ = accepting.Wait(5000);
+				var script = Path.Combine(directory, "validate.ahk");
+				File.WriteAllText(script, Directives + "x := 1\n");
+				var launcher = Path.Combine(installation, "Keysharp");
+				var validated = Run(launcher, directory, "1", false, "--validate", script);
+				Assert.That(validated.ExitCode, Is.Zero, validated.Output + validated.Error);
+				Assert.That(Run(launcher, directory, "1", false, "--daemon", "stop").ExitCode, Is.Zero);
+				Assert.That(daemon.WaitForExit(5000), Is.True, "the daemon was not stopped");
+			}
+			finally
+			{
+				stopping.Cancel();
+				await accepting.WaitAsync(TimeSpan.FromSeconds(5));
+			}
 
 			Assert.That(connections, Is.Zero, "a client connected through the shared folder");
 			Assert.That(File.ReadAllText(sharedRecord), Is.EqualTo(forged));

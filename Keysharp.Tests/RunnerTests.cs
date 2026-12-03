@@ -969,7 +969,7 @@ public class RunnerTests : TestRunner
 	[TestCase("open runtime", "Ignore"), TestCase("open runtime", "Off"), TestCase("linked folder", "Ignore"), TestCase("open folder", "Ignore")]
 	[Category("Curated")]
 	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-	public void ScriptEndpointIgnoresPlantedSockets(string kind, string mode)
+	public async Task ScriptEndpointIgnoresPlantedSockets(string kind, string mode)
 	{
 		var directory = CreateEndpointDirectory();
 
@@ -1013,25 +1013,31 @@ public class RunnerTests : TestRunner
 			using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 			listener.Bind(new UnixDomainSocketEndPoint(Path.Combine(planted, pid.ToString(CultureInfo.InvariantCulture))));
 			listener.Listen();
+			using var stopping = new CancellationTokenSource();
 			var connections = 0;
-			var posing = Task.Run(() =>
+			var posing = Task.Run(async () =>
 			{
 				try
 				{
 					while (true)
 					{
-						using var client = listener.Accept();
+						using var client = await listener.AcceptAsync(stopping.Token);
 						_ = Interlocked.Increment(ref connections);
-						_ = client.Receive(new byte[64]);
-						_ = client.Send(info.ToArray());
+						_ = await client.ReceiveAsync(new byte[64], SocketFlags.None, stopping.Token);
+						_ = await client.SendAsync(info.ToArray(), SocketFlags.None, stopping.Token);
 					}
 				}
-				catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+				catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
 			});
 
-			var output = RunEndpointScript(runtime, script);
-			listener.Dispose();
-			_ = posing.Wait(5000);
+			string output;
+			try { output = RunEndpointScript(runtime, script); }
+			finally
+			{
+				stopping.Cancel();
+				// The headless test host cannot pump Eto's synchronization context.
+				await posing.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+			}
 			Assert.That(output, Is.EqualTo("new"));
 			Assert.That(connections, Is.Zero, "nothing connects through a folder that others control");
 

@@ -3,6 +3,8 @@ using Keysharp.Builtins;
 using Eto.GtkSharp;
 #elif OSX
 using MonoMac.AppKit;
+using MonoMac.Foundation;
+using MonoMac.ImageIO;
 #endif
 
 namespace Keysharp.Internals.Images
@@ -1369,7 +1371,7 @@ namespace Keysharp.Internals.Images
 		{
 			try
 			{
-#if LINUX
+#if LINUX || OSX
 				if (Path.GetExtension(filename).Equals(".dll", StringComparison.OrdinalIgnoreCase))
 					return PrepareIconNumber(iconNumber) is string name ? LoadIconResource(filename, name, EncodeIconSource) : null;
 				return EncodeIconSource(File.ReadAllBytes(filename));
@@ -1410,6 +1412,34 @@ namespace Keysharp.Internals.Images
 			{
 				foreach (var frame in frames) frame.Dispose();
 			}
+		}
+#elif OSX
+		// ImageIO decodes without an Eto application or screen, including in the compile daemon.
+		private static byte[] EncodeIconSource(byte[] bytes)
+		{
+			using var pool = new NSAutoreleasePool();
+			using var input = NSData.FromArray(bytes);
+			using var source = CGImageSource.FromData(input);
+			if (source.Handle == 0) return null;
+			var count = bytes.Length >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] is 1 or 2 && bytes[3] == 0
+				? source.ImageCount : Math.Min(1, source.ImageCount);
+			var frames = new List<(byte[] Bytes, int Width, int Height)>(count);
+			for (var index = 0; index < count; index++)
+			{
+				using var image = source.CreateThumbnail(index, new CGImageThumbnailOptions
+				{
+					CreateThumbnailFromImageAlways = true,
+					MaxPixelSize = 256,
+				});
+				if (image.Handle == 0) return null;
+				using var output = new NSMutableData();
+				using var destination = CGImageDestination.FromData(output, "public.png", 1);
+				if (destination == null) return null;
+				destination.AddImage(image, null);
+				if (!destination.Close()) return null;
+				frames.Add((output.ToArray(), image.Width, image.Height));
+			}
+			return BuildIconFile(frames);
 		}
 #endif
 

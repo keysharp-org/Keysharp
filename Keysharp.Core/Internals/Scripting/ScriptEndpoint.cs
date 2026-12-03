@@ -127,9 +127,8 @@ namespace Keysharp.Internals.Scripting
 				socket.Bind(new ListeningEndPoint(path));
 				socket.Listen();
 				var endpoint = new ScriptEndpoint(script, socket, path);
-				// A blocking accept on a thread of its own needs none of the asynchronous socket machinery, which takes about 9 ms
-				// to start; connections wait in the listen backlog until it takes them.
-				new Thread(endpoint.Accept) { IsBackground = true, Name = "Keysharp script endpoint" }.Start();
+				// Initialize asynchronous socket handling off the script thread; connections wait in the listen backlog.
+				_ = Task.Run(endpoint.AcceptAsync);
 				return endpoint;
 			}
 			catch (Exception ex) when (ex is IOException or SocketException or UnauthorizedAccessException or ArgumentException)
@@ -143,18 +142,6 @@ namespace Keysharp.Internals.Scripting
 		public void Dispose()
 		{
 			stopping.Cancel();
-#if !WINDOWS
-			// Closing a listening socket need not wake a thread blocked accepting on it, as on macOS, so a connection does,
-			// which the accept loop closes unserved. It does not wait: a full backlog already holds one that wakes it.
-			try
-			{
-				using var wake = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified) { Blocking = false };
-				wake.Connect(new UnixDomainSocketEndPoint(socketPath));
-			}
-			catch
-			{
-			}
-#endif
 			listener.Dispose();
 
 			try
@@ -169,13 +156,13 @@ namespace Keysharp.Internals.Scripting
 
 		// ---- serving ---------------------------------------------------------------------------------------
 
-		private void Accept()
+		private async Task AcceptAsync()
 		{
 			try
 			{
 				while (!stopping.IsCancellationRequested)
 				{
-					var client = listener.Accept();
+					var client = await listener.AcceptAsync(stopping.Token).ConfigureAwait(false);
 
 					if (stopping.IsCancellationRequested)
 					{
@@ -185,6 +172,9 @@ namespace Keysharp.Internals.Scripting
 
 					_ = ServeAsync(client);
 				}
+			}
+			catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+			{
 			}
 			catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
 			{

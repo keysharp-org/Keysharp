@@ -49,7 +49,9 @@ internal static class CompiledScriptDeployment
 			foreach (var file in verified)
 			{
 				var target = DeploymentPaths.SafePath(destination, file.RelativePath);
-				if (PathComparer.Equals(Path.GetFullPath(file.Source), target))
+				var source = Path.GetFullPath(file.Source);
+				if (PathComparer.Equals(source, target) || (!OperatingSystem.IsWindows()
+					&& PathComparer.Equals(FilePaths.CanonicalPath(source), FilePaths.CanonicalPath(target))))
 					continue;
 				Directory.CreateDirectory(Path.GetDirectoryName(target));
 				File.Copy(file.Source, target, true);

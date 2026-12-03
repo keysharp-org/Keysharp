@@ -833,8 +833,8 @@ public class ScriptingComponentTests : TestRunner
 			Assert.That(next.EntryUnit.Descriptor.CodeId, Is.EqualTo(first.EntryUnit.Descriptor.CodeId));
 			Assert.That(first.EntryInstance.Source.DllLoads.Single().Path, Is.EqualTo(path));
 			Assert.That(next.EntryInstance.Source.DllLoads.Single().Path, Is.EqualTo(path));
-			Assert.That(firstSnapshot.Path, Is.EqualTo(Path.Combine(firstDirectory, "unit-missing.dll")));
-			Assert.That(nextSnapshot.Path, Is.EqualTo(Path.Combine(nextDirectory, "unit-missing.dll")));
+			Assert.That(firstSnapshot.Path, Is.EqualTo(AsProcessPath(Path.Combine(firstDirectory, "unit-missing.dll"))));
+			Assert.That(nextSnapshot.Path, Is.EqualTo(AsProcessPath(Path.Combine(nextDirectory, "unit-missing.dll"))));
 			Assert.That(next.EntryInstance.Source.DllLoads.Single().IgnoreMissing, Is.True);
 		}
 		finally { Directory.SetCurrentDirectory(previousDirectory); }
