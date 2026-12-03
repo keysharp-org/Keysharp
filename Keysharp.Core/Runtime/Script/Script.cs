@@ -1204,6 +1204,9 @@ namespace Keysharp.Runtime
 			if (etoAppConfigured)
 				return app;
 
+			// Script persistence and ExitApp decide when the event loop ends.
+			app.QuitMode = QuitMode.Explicit;
+
 			// Assigning the system theme again makes GTK reload its theme CSS twice.
 			var guiTheme = TheScript?.AccessorData.guiTheme ?? "System";
 			if (guiTheme != "System" || !ReferenceEquals(app.Theme, Themes.System))
@@ -1215,12 +1218,7 @@ namespace Keysharp.Runtime
 				System.Diagnostics.Debug.Write("ThreadException caught: " + e.ExceptionObject);
 			};
 
-			// Eto/GTK terminates the whole application when the last non-withdrawn top-level window closes.
-			// Our main window is hidden (withdrawn on X11, unrealized on Wayland), so it isn't counted — which means a transient
-			// overlay/tooltip closing can be "the last window" and quit the app even though the script is still
-			// meant to run (Persistent, registered hotkeys, timers, GUIs, …). Veto that spontaneous termination
-			// whenever the script is persistent, mirroring ExitIfNotPersistent's AnyPersistent() gate. A genuine
-			// ExitApp sets hasExited before calling Quit(), so real exits are still allowed through.
+			// Native quit requests must not bypass a persistent script's ExitApp path.
 			app.Terminating += (s, e) =>
 			{
 				var script = TheScript;
@@ -1230,9 +1228,6 @@ namespace Keysharp.Runtime
 			};
 
 #if OSX
-			if (app.Handler is Eto.Mac.Forms.ApplicationHandler macHandler)
-				macHandler.AllowClosingMainForm = true;
-
 			// Info.plist normally marks the app as LSUIElement (no Dock icon by default), but when
 			// launched as a child process from Keyview's bundle, NSBundle.mainBundle resolves to
 			// Keyview's own Info.plist (which has no LSUIElement), so AppKit defaults to showing a

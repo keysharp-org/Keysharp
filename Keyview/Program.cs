@@ -20,10 +20,7 @@ internal static class Program
 		if (Application.Instance == null)
 			new Eto.Forms.Application();
 		Application.Instance.Theme = Themes.System;
-#if OSX
-		if (Application.Instance.Handler is Eto.Mac.Forms.ApplicationHandler macHandler)
-			macHandler.AllowClosingMainForm = true;
-#endif
+		Application.Instance.QuitMode = QuitMode.MainFormClosed;
 		Application.Instance.Run(new Keyview(initialFile));
 #endif
 	}

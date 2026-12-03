@@ -1045,7 +1045,6 @@ internal sealed class Keyview : Eto.Forms.Form
 			scriptRunner.Dispose();
 #if OSX
 			Eto.Mac.AppDelegate.FileOpened -= MacFileOpened;
-			Application.Instance.Quit();
 #endif
 		};
 
