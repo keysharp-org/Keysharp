@@ -33,6 +33,7 @@ namespace Keysharp.Internals.Window.MacOS
 			LeftMouseUp = 2,
 			RightMouseDown = 3,
 			RightMouseUp = 4,
+			MouseMoved = 5,
 			OtherMouseDown = 25,
 			OtherMouseUp = 26
 		}
@@ -92,6 +93,7 @@ namespace Keysharp.Internals.Window.MacOS
 			private static readonly nint attrFocusedWindow = CreateCFString("AXFocusedWindow");
 			private static readonly nint attrFocusedUIElement = CreateCFString("AXFocusedUIElement");
 			private static readonly nint attrSelectedTextRange = CreateCFString("AXSelectedTextRange");
+			private static readonly nint attrSelectedText = CreateCFString("AXSelectedText");
 			private static readonly nint attrBoundsForRange = CreateCFString("AXBoundsForRange");
 			private static readonly nint attrWindow = CreateCFString("AXWindow");
 			private static readonly nint attrTitle = CreateCFString("AXTitle");
@@ -101,10 +103,30 @@ namespace Keysharp.Internals.Window.MacOS
 			private static readonly nint attrFullScreen = CreateCFString("AXFullScreen");
 			private static readonly nint attrFullScreenButton = CreateCFString("AXFullScreenButton");
 			private static readonly nint attrCloseButton = CreateCFString("AXCloseButton");
+			private static readonly nint attrMenuBar = CreateCFString("AXMenuBar");
+			private static readonly nint attrTabs = CreateCFString("AXTabs");
+			private static readonly nint attrRows = CreateCFString("AXRows");
+			private static readonly nint attrColumns = CreateCFString("AXColumns");
+			private static readonly nint attrSelectedRows = CreateCFString("AXSelectedRows");
+			private static readonly nint attrSelectedChildren = CreateCFString("AXSelectedChildren");
+			private static readonly nint attrSelected = CreateCFString("AXSelected");
+			private static readonly nint attrExpanded = CreateCFString("AXExpanded");
+			private static readonly nint attrChildren = CreateCFString("AXChildren");
+			private static readonly nint attrRole = CreateCFString("AXRole");
+			private static readonly nint attrValue = CreateCFString("AXValue");
+			private static readonly nint attrDescription = CreateCFString("AXDescription");
+			private static readonly nint attrIdentifier = CreateCFString("AXIdentifier");
+			private static readonly nint attrFocused = CreateCFString("AXFocused");
+			private static readonly nint attrEnabled = CreateCFString("AXEnabled");
+			private static readonly nint attrHidden = CreateCFString("AXHidden");
+			private const int MaxControlSearchDepth = 16;
+			private const int MaxControlSearchNodes = 512;
 
 		private static readonly nint actionRaise = CreateCFString("AXRaise");
 		private static readonly nint actionClose = CreateCFString("AXClose");
 		private static readonly nint actionPress = CreateCFString("AXPress");
+		private static readonly nint actionShowMenu = CreateCFString("AXShowMenu");
+		private static readonly nint actionCancel = CreateCFString("AXCancel");
 		private static readonly nint cfBoolTrue = ResolvePointerConstant("kCFBooleanTrue");
 		private static readonly nint cfBoolFalse = ResolvePointerConstant("kCFBooleanFalse");
 		private static readonly nint axTrustedCheckOptionPrompt = ResolveAppServicesPointerSymbol("kAXTrustedCheckOptionPrompt");
@@ -216,6 +238,9 @@ namespace Keysharp.Internals.Window.MacOS
 
 		[LibraryImport("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")]
 		private static partial void CGEventPost(uint tap, nint @event);
+
+		[LibraryImport("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")]
+		private static partial void CGEventSetLocation(nint @event, CGPointNative location);
 
 		[LibraryImport("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")]
 		private static partial void CGEventSetIntegerValueField(nint @event, uint field, long value);
@@ -429,6 +454,26 @@ namespace Keysharp.Internals.Window.MacOS
 		internal static bool TryCloseWindow(WindowElement window)
 			=> window != null && (AXUIElementPerformAction(window.Element, actionClose) == kAXErrorSuccess
 				|| TryPressButton(window.Element, attrCloseButton));
+
+		internal static bool TryGetWindowText(MacNativeWindow info, out List<string> lines)
+		{
+			lines = null;
+			using var window = ResolveWindowElement(info, "read window text", prompt: false);
+
+			if (window == null || !TryCollectControlCandidates(window.Element, out var elements, out var candidates))
+				return false;
+
+			try
+			{
+				lines = MacControlSelector.CollectWindowTexts(info.Title, candidates);
+				return lines.Count > 0;
+			}
+			finally
+			{
+				for (var i = 0; i < elements.Count; i++)
+					CFRelease(elements[i]);
+			}
+		}
 
 		internal static bool TryGetWindowState(MacNativeWindow info, out FormWindowState state)
 		{
@@ -698,43 +743,98 @@ namespace Keysharp.Internals.Window.MacOS
 		}
 
 		internal static bool TryMoveResizeWindow(WindowElement window, Rectangle rect, bool setPosition, bool setSize)
+			=> window != null && TryMoveResizeElement(window.Element, rect, setPosition, setSize, allowReadOnlySize: true, out _);
+
+		internal static bool TryMoveControl(MacNativeWindow info, string selector, int x, int y, int width, int height, out bool foundControl, out bool unsupported)
 		{
-			if (window == null)
+			foundControl = false;
+			unsupported = false;
+			using var window = ResolveWindowElement(info, "move control");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
 				return false;
 
-			var element = window.Element;
-			var ok = true;
-			if (setPosition && IsAttributeSettable(element, attrPosition))
+			foundControl = true;
+
+			try
 			{
-				var point = new CGPointD { X = rect.X, Y = rect.Y };
-				var value = AXValueCreatePoint(kAXValueCGPointType, in point);
-				if (value == 0)
+				if (!TryReadRect(ctrl, out var currentRect))
+				{
+					unsupported = true;
+					return false;
+				}
+
+				var targetRect = ControlManagerBase.MergeControlMoveBounds(
+					currentRect,
+					new Point(window.Info.Bounds.X, window.Info.Bounds.Y),
+					x,
+					y,
+					width,
+					height,
+					out var setPosition,
+					out var setSize);
+				return TryMoveResizeElement(ctrl, targetRect, setPosition, setSize, allowReadOnlySize: false, out unsupported);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		private static bool TryMoveResizeElement(nint element, Rectangle rect, bool setPosition, bool setSize, bool allowReadOnlySize, out bool unsupported)
+		{
+			unsupported = false;
+			var ok = true;
+
+			if (setPosition)
+			{
+				if (!IsAttributeSettable(element, attrPosition))
+				{
+					unsupported = true;
 					ok = false;
+				}
 				else
 				{
-					try { ok &= AXUIElementSetAttributeValue(element, attrPosition, value) == kAXErrorSuccess; }
-					finally { CFRelease(value); }
+					var point = new CGPointD { X = rect.X, Y = rect.Y };
+					var value = AXValueCreatePoint(kAXValueCGPointType, in point);
+					if (value == 0)
+						ok = false;
+					else
+					{
+						try { ok &= AXUIElementSetAttributeValue(element, attrPosition, value) == kAXErrorSuccess; }
+						finally { CFRelease(value); }
+					}
 				}
 			}
 
-			// A fixed-size window can still be moved; an unsettable size is not an error.
-			if (setSize && rect.Width > 0 && rect.Height > 0 && IsAttributeSettable(element, attrSize))
+			if (setSize && rect.Width > 0 && rect.Height > 0)
 			{
-				var size = new CGSizeD { Width = rect.Width, Height = rect.Height };
-				var value = AXValueCreateSize(kAXValueCGSizeType, in size);
-				if (value == 0)
-					ok = false;
+				if (!IsAttributeSettable(element, attrSize))
+				{
+					if (!allowReadOnlySize)
+					{
+						unsupported = true;
+						ok = false;
+					}
+				}
 				else
 				{
-					try { ok &= AXUIElementSetAttributeValue(element, attrSize, value) == kAXErrorSuccess; }
-					finally { CFRelease(value); }
+					var size = new CGSizeD { Width = rect.Width, Height = rect.Height };
+					var value = AXValueCreateSize(kAXValueCGSizeType, in size);
+					if (value == 0)
+						ok = false;
+					else
+					{
+						try { ok &= AXUIElementSetAttributeValue(element, attrSize, value) == kAXErrorSuccess; }
+						finally { CFRelease(value); }
+					}
 				}
 			}
 
 			return ok;
 		}
 
-		internal static bool TryClickWindow(WindowElement window, Point location, uint buttonNumber, int count)
+		internal static bool TryClickWindow(WindowElement window, Point location, uint buttonNumber, int count, bool sendDown = true, bool sendUp = true)
 		{
 			if (window == null || !EnsurePostEventAccess("post mouse click", prompt: true))
 				return false;
@@ -745,7 +845,7 @@ namespace Keysharp.Internals.Window.MacOS
 				return false;
 			}
 
-			if (count <= 0)
+			if (count <= 0 || (!sendDown && !sendUp))
 				return true;
 
 			if (!TryActivateWindow(window))
@@ -760,17 +860,29 @@ namespace Keysharp.Internals.Window.MacOS
 
 			for (var i = 0; i < count; i++)
 			{
-				var down = CGEventCreateMouseEvent(0, downType, point, button);
-				var up = CGEventCreateMouseEvent(0, upType, point, button);
+				nint down = 0;
+				nint up = 0;
 				try
 				{
-					if (down == 0 || up == 0)
-						return false;
+					if (sendDown)
+					{
+						down = CGEventCreateMouseEvent(0, downType, point, button);
+						if (down == 0)
+							return false;
 
-					CGEventSetIntegerValueField(down, 1, i + 1L); // kCGMouseEventClickState
-					CGEventSetIntegerValueField(up, 1, i + 1L);
-					CGEventPost(kCGHIDEventTap, down);
-					CGEventPost(kCGHIDEventTap, up);
+						CGEventSetIntegerValueField(down, 1, i + 1L); // kCGMouseEventClickState
+						CGEventPost(kCGHIDEventTap, down);
+					}
+
+					if (sendUp)
+					{
+						up = CGEventCreateMouseEvent(0, upType, point, button);
+						if (up == 0)
+							return false;
+
+						CGEventSetIntegerValueField(up, 1, i + 1L);
+						CGEventPost(kCGHIDEventTap, up);
+					}
 				}
 				finally
 				{
@@ -780,6 +892,1646 @@ namespace Keysharp.Internals.Window.MacOS
 			}
 
 			return true;
+		}
+
+		internal static bool TryScrollWindow(WindowElement window, Point location, short delta, bool horizontal, int count)
+		{
+			if (window == null || !EnsurePostEventAccess("post mouse wheel", prompt: true))
+				return false;
+
+			if (count <= 0 || delta == 0)
+				return true;
+
+			if (!TryActivateWindow(window))
+				return false;
+
+			var info = window.Info;
+			var point = new CGPointNative(info.Bounds.X + location.X, info.Bounds.Y + location.Y);
+			var move = CGEventCreateMouseEvent(0, CGEventType.MouseMoved, point, CGMouseButton.Left);
+			if (move != 0)
+			{
+				try
+				{
+					CGEventPost(kCGHIDEventTap, move);
+				}
+				finally
+				{
+					CFRelease(move);
+				}
+			}
+
+			var direction = horizontal
+				? Keysharp.Internals.Input.Hooks.MouseWheelScrollDirection.Horizontal
+				: Keysharp.Internals.Input.Hooks.MouseWheelScrollDirection.Vertical;
+
+			for (var i = 0; i < count; i++)
+			{
+				var ev = Keysharp.Internals.Input.MacOS.MacNativeInput.CreateScrollWheelEvent(delta, direction, 0L);
+				if (ev == 0)
+					return false;
+
+				try
+				{
+					CGEventSetLocation(ev, point);
+					CGEventPost(kCGHIDEventTap, ev);
+				}
+				finally
+				{
+					CFRelease(ev);
+				}
+			}
+
+			return true;
+		}
+
+		internal static bool TryGetControlText(MacNativeWindow info, string selector, out string text)
+		{
+			text = string.Empty;
+			using var window = ResolveWindowElement(info, "read control text");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			try
+			{
+				text = MacControlSelector.ExtractControlText(candidate);
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TrySetControlText(MacNativeWindow info, string selector, string text, out bool foundControl)
+		{
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "set control text");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+			var strRef = CreateCFString(text ?? string.Empty);
+
+			if (strRef == 0)
+			{
+				CFRelease(ctrl);
+				return false;
+			}
+
+			try
+			{
+				if (IsAttributeSettable(ctrl, attrValue)
+					&& AXUIElementSetAttributeValue(ctrl, attrValue, strRef) == kAXErrorSuccess)
+					return true;
+
+				if (IsAttributeSettable(ctrl, attrTitle)
+					&& AXUIElementSetAttributeValue(ctrl, attrTitle, strRef) == kAXErrorSuccess)
+					return true;
+
+				return false;
+			}
+			finally
+			{
+				CFRelease(strRef);
+				CFRelease(ctrl);
+			}
+		}
+
+		private static bool TryResolveForeignTextControl(
+			MacNativeWindow info,
+			string selector,
+			string operation,
+			out WindowElement window,
+			out nint ctrl,
+			out MacControlCandidate candidate,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			window = ResolveWindowElement(info, operation);
+			ctrl = 0;
+			candidate = default;
+			foundControl = false;
+			unsupportedClass = false;
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out ctrl, out candidate))
+			{
+				window?.Dispose();
+				window = null;
+				return false;
+			}
+
+			foundControl = true;
+
+			if (!MacControlSelector.IsTextEditRole(candidate.Role))
+			{
+				unsupportedClass = true;
+				CFRelease(ctrl);
+				ctrl = 0;
+				window.Dispose();
+				window = null;
+				return false;
+			}
+
+			return true;
+		}
+
+		private static bool TryReadSelectedRange(nint element, out int start, out int length)
+		{
+			start = 0;
+			length = 0;
+
+			if (element == 0 || !TryCopyAttributeValue(element, attrSelectedTextRange, out var rangeValue))
+				return false;
+
+			try
+			{
+				if (!AXValueGetValue(rangeValue, kAXValueCFRangeType, out CFRangeNative range)
+					|| range.Location < 0 || range.Length < 0)
+					return false;
+
+				start = (int)Math.Min(range.Location, int.MaxValue);
+				length = (int)Math.Min(range.Length, int.MaxValue);
+				return true;
+			}
+			finally
+			{
+				CFRelease(rangeValue);
+			}
+		}
+
+		internal static bool TryGetEditLineCount(
+			MacNativeWindow info,
+			string selector,
+			out long lineCount,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			lineCount = 0L;
+
+			if (!TryResolveForeignTextControl(info, selector, "query edit line count", out var window, out var ctrl, out var candidate, out foundControl, out unsupportedClass))
+				return false;
+
+			try
+			{
+				lineCount = Keysharp.Internals.Os.ControlManagerBase.CountTextLines(candidate.Value);
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+				window.Dispose();
+			}
+		}
+
+		internal static bool TryGetEditLine(
+			MacNativeWindow info,
+			string selector,
+			int oneBasedLine,
+			out string lineText,
+			out int totalLines,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			lineText = string.Empty;
+			totalLines = 0;
+
+			if (!TryResolveForeignTextControl(info, selector, "query edit line", out var window, out var ctrl, out var candidate, out foundControl, out unsupportedClass))
+				return false;
+
+			try
+			{
+				return Keysharp.Internals.Os.ControlManagerBase.TryGetTextLine(candidate.Value, oneBasedLine, out lineText, out totalLines);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+				window.Dispose();
+			}
+		}
+
+		internal static bool TryGetEditCurrentPos(
+			MacNativeWindow info,
+			string selector,
+			bool returnLine,
+			out long result,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			result = 0L;
+
+			if (!TryResolveForeignTextControl(info, selector, returnLine ? "query edit line" : "query edit column", out var window, out var ctrl, out var candidate, out foundControl, out unsupportedClass))
+				return false;
+
+			try
+			{
+				var text = candidate.Value ?? string.Empty;
+				var selStart = TryReadSelectedRange(ctrl, out var start, out _) ? start : text.Length;
+				result = returnLine
+					? Keysharp.Internals.Os.ControlManagerBase.ComputeLineFromOffset(text, selStart)
+					: Keysharp.Internals.Os.ControlManagerBase.ComputeColFromOffset(text, selStart);
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+				window.Dispose();
+			}
+		}
+
+		internal static bool TryGetEditSelectedText(
+			MacNativeWindow info,
+			string selector,
+			out string selectedText,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			selectedText = string.Empty;
+
+			if (!TryResolveForeignTextControl(info, selector, "query selected edit text", out var window, out var ctrl, out var candidate, out foundControl, out unsupportedClass))
+				return false;
+
+			try
+			{
+				var direct = ReadStringAttribute(ctrl, attrSelectedText);
+
+				if (!string.IsNullOrEmpty(direct))
+				{
+					selectedText = direct;
+					return true;
+				}
+
+				if (TryReadSelectedRange(ctrl, out var start, out var length))
+				{
+					var text = candidate.Value ?? string.Empty;
+					var clampedStart = Math.Clamp(start, 0, text.Length);
+					var clampedLen = Math.Clamp(length, 0, text.Length - clampedStart);
+					selectedText = clampedLen > 0 ? text.Substring(clampedStart, clampedLen) : string.Empty;
+					return true;
+				}
+
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+				window.Dispose();
+			}
+		}
+
+		internal static bool TryPasteEditText(
+			MacNativeWindow info,
+			string selector,
+			string replacement,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			if (!TryResolveForeignTextControl(info, selector, "paste into edit control", out var window, out var ctrl, out var candidate, out foundControl, out unsupportedClass))
+				return false;
+
+			var insertText = replacement ?? string.Empty;
+
+			try
+			{
+				var insertRef = CreateCFString(insertText);
+
+				if (insertRef != 0)
+				{
+					try
+					{
+						if (IsAttributeSettable(ctrl, attrSelectedText)
+							&& AXUIElementSetAttributeValue(ctrl, attrSelectedText, insertRef) == kAXErrorSuccess)
+							return true;
+					}
+					finally
+					{
+						CFRelease(insertRef);
+					}
+				}
+
+				var existing = candidate.Value ?? string.Empty;
+				var hasRange = TryReadSelectedRange(ctrl, out var start, out var length);
+
+				if (!hasRange)
+				{
+					start = existing.Length;
+					length = 0;
+				}
+
+				var updated = Keysharp.Internals.Os.ControlManagerBase.ApplyTextPaste(existing, start, length, insertText);
+				var updatedRef = CreateCFString(updated);
+
+				if (updatedRef == 0)
+					return false;
+
+				try
+				{
+					if (!IsAttributeSettable(ctrl, attrValue)
+						|| AXUIElementSetAttributeValue(ctrl, attrValue, updatedRef) != kAXErrorSuccess)
+						return false;
+				}
+				finally
+				{
+					CFRelease(updatedRef);
+				}
+
+				if (hasRange && IsAttributeSettable(ctrl, attrSelectedTextRange))
+				{
+					var caret = new CFRangeNative
+					{
+						Location = Math.Clamp(start, 0, existing.Length) + insertText.Length,
+						Length = 0
+					};
+					var caretVal = AXValueCreateRange(kAXValueCFRangeType, in caret);
+
+					if (caretVal != 0)
+					{
+						try
+						{
+							_ = AXUIElementSetAttributeValue(ctrl, attrSelectedTextRange, caretVal);
+						}
+						finally
+						{
+							CFRelease(caretVal);
+						}
+					}
+				}
+
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+				window.Dispose();
+			}
+		}
+
+		internal static bool TryFocusControl(MacNativeWindow info, string selector, out bool foundControl, bool activateWindow = true)
+		{
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "focus control");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (activateWindow)
+					_ = TryActivateWindow(window);
+
+				if (TryWriteBool(ctrl, attrFocused, true))
+					return true;
+
+				return !activateWindow && TryReadBool(ctrl, attrFocused, out var alreadyFocused) && alreadyFocused;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryClickControl(MacNativeWindow info, string selector, uint buttonNumber, int count, int relX, int relY, out bool foundControl, bool sendDown = true, bool sendUp = true)
+		{
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "click control");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (sendDown && sendUp && buttonNumber == 1 && count == 1 && relX == int.MinValue && relY == int.MinValue
+					&& AXUIElementPerformAction(ctrl, actionPress) == kAXErrorSuccess)
+					return true;
+
+				if (!TryReadRect(ctrl, out var rect))
+					return false;
+
+				var clickX = relX != int.MinValue ? relX : rect.Width / 2;
+				var clickY = relY != int.MinValue ? relY : rect.Height / 2;
+				var winRelative = new Point(rect.X - window.Info.Bounds.X + clickX, rect.Y - window.Info.Bounds.Y + clickY);
+				return TryClickWindow(window, winRelative, buttonNumber, count, sendDown, sendUp);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryScrollControl(MacNativeWindow info, string selector, short delta, bool horizontal, int count, int relX, int relY, out bool foundControl)
+		{
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "scroll control");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!TryReadRect(ctrl, out var rect))
+					return false;
+
+				var clickX = relX != int.MinValue ? relX : rect.Width / 2;
+				var clickY = relY != int.MinValue ? relY : rect.Height / 2;
+				var winRelative = new Point(rect.X - window.Info.Bounds.X + clickX, rect.Y - window.Info.Bounds.Y + clickY);
+				return TryScrollWindow(window, winRelative, delta, horizontal, count);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetControlPos(MacNativeWindow info, string selector, out Rectangle relativeBounds, out bool foundControl)
+		{
+			relativeBounds = Rectangle.Empty;
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "query control bounds");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!TryReadRect(ctrl, out var screenRect))
+					return false;
+
+				relativeBounds = new Rectangle(
+					screenRect.X - window.Info.Bounds.X,
+					screenRect.Y - window.Info.Bounds.Y,
+					screenRect.Width,
+					screenRect.Height);
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TrySetControlDropDownState(
+			MacNativeWindow info,
+			string selector,
+			bool show,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			foundControl = false;
+			unsupportedClass = false;
+			using var window = ResolveWindowElement(info, show ? "show control dropdown" : "hide control dropdown");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!MacControlSelector.IsComboOrPopUpRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				if (show)
+				{
+					if (IsAttributeSettable(ctrl, attrExpanded) && TryWriteBool(ctrl, attrExpanded, true))
+						return true;
+
+					if (AXUIElementPerformAction(ctrl, actionShowMenu) == kAXErrorSuccess)
+						return true;
+
+					if (string.Equals(candidate.Role, "AXComboBox", StringComparison.OrdinalIgnoreCase)
+						&& TryPressChildButton(ctrl))
+						return true;
+
+					return string.Equals(candidate.Role, "AXPopUpButton", StringComparison.OrdinalIgnoreCase)
+						&& AXUIElementPerformAction(ctrl, actionPress) == kAXErrorSuccess;
+				}
+
+				if (TryReadBool(ctrl, attrExpanded, out var expanded) && !expanded)
+					return true;
+
+				if (IsAttributeSettable(ctrl, attrExpanded) && TryWriteBool(ctrl, attrExpanded, false))
+					return true;
+
+				if (AXUIElementPerformAction(ctrl, actionCancel) == kAXErrorSuccess)
+					return true;
+
+				if (TryFindSubmenuElement(ctrl, out var menu))
+				{
+					try
+					{
+						if (AXUIElementPerformAction(menu, actionCancel) == kAXErrorSuccess)
+							return true;
+					}
+					finally
+					{
+						CFRelease(menu);
+					}
+				}
+
+				return expanded
+					&& string.Equals(candidate.Role, "AXComboBox", StringComparison.OrdinalIgnoreCase)
+					&& TryPressChildButton(ctrl);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		private static bool TryPressChildButton(nint ctrl)
+		{
+			if (!TryCopyChildren(ctrl, out var children))
+				return false;
+
+			try
+			{
+				for (var i = 0; i < children.Count; i++)
+				{
+					if (string.Equals(ReadStringAttribute(children[i], attrRole), "AXButton", StringComparison.OrdinalIgnoreCase)
+						&& AXUIElementPerformAction(children[i], actionPress) == kAXErrorSuccess)
+						return true;
+				}
+
+				return false;
+			}
+			finally
+			{
+				ReleaseElements(children);
+			}
+		}
+
+		private static bool TryCopyChildren(nint element, out List<nint> children)
+			=> TryCopyAttributeArrayElements(element, attrChildren, out children);
+
+		private static bool TryCopyAttributeArrayElements(nint element, nint attribute, out List<nint> elements)
+		{
+			elements = [];
+			if (element == 0 || !TryCopyAttributeValue(element, attribute, out var arrayRef))
+				return false;
+
+			try
+			{
+				var count = CFArrayGetCount(arrayRef);
+				elements.Capacity = (int)Math.Max(0, count);
+
+				for (nint i = 0; i < count; i++)
+				{
+					var child = CFArrayGetValueAtIndex(arrayRef, i);
+					if (child != 0)
+					{
+						_ = AXUIElementSetMessagingTimeout(child, QueryMessagingTimeout);
+						elements.Add(CFRetain(child));
+					}
+				}
+
+				return true;
+			}
+			finally
+			{
+				CFRelease(arrayRef);
+			}
+		}
+
+		internal static bool TryGetControlItems(MacNativeWindow info, string selector, out List<string> items, out bool foundControl, out bool unsupportedClass)
+		{
+			items = [];
+			foundControl = false;
+			unsupportedClass = false;
+			using var window = ResolveWindowElement(info, "query control items");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!IsListOrComboRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				return TryReadListOrComboItems(ctrl, candidate.Role, items, out _);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetControlChoice(MacNativeWindow info, string selector, out string choice, out bool foundControl, out bool unsupportedClass)
+		{
+			choice = string.Empty;
+			foundControl = false;
+			unsupportedClass = false;
+			using var window = ResolveWindowElement(info, "query control choice");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!IsListOrComboRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				if (string.Equals(candidate.Role, "AXPopUpButton", StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(candidate.Role, "AXComboBox", StringComparison.OrdinalIgnoreCase))
+				{
+					choice = ReadValueAttributeAsString(ctrl, attrValue);
+					if (string.IsNullOrEmpty(choice))
+						choice = candidate.Title;
+
+					return !string.IsNullOrEmpty(choice);
+				}
+
+				if (TryReadFirstSelectedText(ctrl, attrSelectedRows, out choice)
+					|| TryReadFirstSelectedText(ctrl, attrSelectedChildren, out choice))
+					return true;
+
+				return false;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetControlIndex(MacNativeWindow info, string selector, out long oneBasedIndex, out bool foundControl, out bool unsupportedClass)
+		{
+			oneBasedIndex = 0L;
+			foundControl = false;
+			unsupportedClass = false;
+			using var window = ResolveWindowElement(info, "query control selection index");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (IsTabOrRadioGroupRole(candidate.Role))
+				{
+					if (!TryReadTabOrRadioElements(ctrl, out var tabs))
+						return true;
+
+					try
+					{
+						for (var i = 0; i < tabs.Count; i++)
+						{
+							if (IsElementChecked(tabs[i]))
+							{
+								oneBasedIndex = i + 1L;
+								break;
+							}
+						}
+
+						return true;
+					}
+					finally
+					{
+						ReleaseElements(tabs);
+					}
+				}
+
+				if (!IsListOrComboRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				var itemTexts = new List<string>();
+				if (!TryReadListOrComboItems(ctrl, candidate.Role, itemTexts, out var elements))
+					return true;
+
+				try
+				{
+					if (string.Equals(candidate.Role, "AXPopUpButton", StringComparison.OrdinalIgnoreCase)
+						|| string.Equals(candidate.Role, "AXComboBox", StringComparison.OrdinalIgnoreCase))
+					{
+						var currentText = ReadValueAttributeAsString(ctrl, attrValue);
+						if (!string.IsNullOrEmpty(currentText))
+						{
+							var idx = Keysharp.Internals.Os.ControlManagerBase.FindExactListItemIndex(itemTexts, currentText);
+							if (idx >= 0)
+								oneBasedIndex = idx + 1L;
+						}
+
+						return true;
+					}
+
+					for (var i = 0; i < elements.Count; i++)
+					{
+						if (TryReadBool(elements[i], attrSelected, out var selected) && selected)
+						{
+							oneBasedIndex = i + 1L;
+							return true;
+						}
+					}
+
+					if (TryReadFirstSelectedText(ctrl, attrSelectedRows, out var selectedText)
+						|| TryReadFirstSelectedText(ctrl, attrSelectedChildren, out selectedText))
+					{
+						var idx = Keysharp.Internals.Os.ControlManagerBase.FindExactListItemIndex(itemTexts, selectedText);
+						if (idx >= 0)
+							oneBasedIndex = idx + 1L;
+					}
+
+					return true;
+				}
+				finally
+				{
+					ReleaseElements(elements);
+				}
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryChooseControlIndex(
+			MacNativeWindow info,
+			string selector,
+			int oneBasedIndex,
+			out bool foundControl,
+			out bool unsupportedClass,
+			out bool invalidParameter,
+			out string failureReason)
+		{
+			foundControl = false;
+			unsupportedClass = false;
+			invalidParameter = false;
+			failureReason = null;
+			using var window = ResolveWindowElement(info, "select control item by index");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (IsTabOrRadioGroupRole(candidate.Role))
+				{
+					if (!TryReadTabOrRadioElements(ctrl, out var tabs))
+					{
+						failureReason = "Failed";
+						return false;
+					}
+
+					try
+					{
+						if (oneBasedIndex < 1 || oneBasedIndex > tabs.Count)
+						{
+							invalidParameter = true;
+							return false;
+						}
+
+						return AXUIElementPerformAction(tabs[oneBasedIndex - 1], actionPress) == kAXErrorSuccess;
+					}
+					finally
+					{
+						ReleaseElements(tabs);
+					}
+				}
+
+				if (!IsListOrComboRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				var itemTexts = new List<string>();
+				if (!TryReadListOrComboItems(ctrl, candidate.Role, itemTexts, out var elements))
+				{
+					failureReason = "Failed";
+					return false;
+				}
+
+				try
+				{
+					return TrySelectElementAtIndex(ctrl, candidate.Role, elements, itemTexts, oneBasedIndex, out failureReason);
+				}
+				finally
+				{
+					ReleaseElements(elements);
+				}
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryChooseControlString(
+			MacNativeWindow info,
+			string selector,
+			string needle,
+			out long chosenOneBasedIndex,
+			out bool foundControl,
+			out bool unsupportedClass)
+		{
+			chosenOneBasedIndex = 0L;
+			foundControl = false;
+			unsupportedClass = false;
+			using var window = ResolveWindowElement(info, "select control item by string");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!IsListOrComboRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				var itemTexts = new List<string>();
+				if (!TryReadListOrComboItems(ctrl, candidate.Role, itemTexts, out var elements))
+					return false;
+
+				try
+				{
+					var idx = Keysharp.Internals.Os.ControlManagerBase.FindPrefixListItemIndex(itemTexts, needle);
+					if (idx < 0)
+						return false;
+
+					if (!TrySelectElementAtIndex(ctrl, candidate.Role, elements, itemTexts, idx + 1, out _))
+						return false;
+
+					chosenOneBasedIndex = idx + 1L;
+					return true;
+				}
+				finally
+				{
+					ReleaseElements(elements);
+				}
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetListViewContent(
+			MacNativeWindow info,
+			string selector,
+			in Keysharp.Internals.Os.ControlManagerBase.ListViewQueryOptions opts,
+			out object result,
+			out bool foundControl,
+			out bool unsupportedClass,
+			out int outOfRangeColumnCount)
+		{
+			result = string.Empty;
+			foundControl = false;
+			unsupportedClass = false;
+			outOfRangeColumnCount = 0;
+			using var window = ResolveWindowElement(info, "read list view content");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!MacControlSelector.IsListViewRole(candidate.Role))
+				{
+					unsupportedClass = true;
+					return false;
+				}
+
+				if (!TryCopyAttributeArrayElements(ctrl, attrRows, out var rowElements) || rowElements.Count == 0)
+				{
+					ReleaseElements(rowElements);
+					_ = TryReadListOrComboItems(ctrl, candidate.Role, [], out rowElements);
+				}
+
+				try
+				{
+					var rows = new List<IReadOnlyList<string>>(rowElements.Count);
+					var selectedIndices = new List<int>();
+					var focusedRowIndex = -1;
+					var maxCells = 0;
+
+					for (var r = 0; r < rowElements.Count; r++)
+					{
+						var rowEl = rowElements[r];
+
+						if (TryReadBool(rowEl, attrSelected, out var selected) && selected)
+							selectedIndices.Add(r);
+
+						if (focusedRowIndex < 0 && TryReadBool(rowEl, attrFocused, out var focused) && focused)
+							focusedRowIndex = r;
+
+						List<string> cells;
+
+						if (TryCopyChildren(rowEl, out var cellElements) && cellElements.Count > 0)
+						{
+							cells = new List<string>(cellElements.Count);
+							for (var c = 0; c < cellElements.Count; c++)
+								cells.Add(ExtractControlItemText(cellElements[c]));
+							ReleaseElements(cellElements);
+						}
+						else
+						{
+							ReleaseElements(cellElements);
+							cells = [ExtractControlItemText(rowEl)];
+						}
+
+						if (cells.Count > maxCells)
+							maxCells = cells.Count;
+
+						rows.Add(cells);
+					}
+
+					var colCount = 0;
+
+					if (TryCopyAttributeArrayElements(ctrl, attrColumns, out var colElements))
+						colCount = colElements.Count;
+
+					ReleaseElements(colElements);
+					if (colCount <= 0)
+						colCount = Math.Max(maxCells, rows.Count > 0 ? 1 : 0);
+
+					return Keysharp.Internals.Os.ControlManagerBase.TryEvaluateListViewRows(
+						rows,
+						colCount,
+						focusedRowIndex,
+						selectedIndices,
+						in opts,
+						out result,
+						out outOfRangeColumnCount);
+				}
+				finally
+				{
+					ReleaseElements(rowElements);
+				}
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		private static bool IsListOrComboRole(string role) =>
+			string.Equals(role, "AXList", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(role, "AXTable", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(role, "AXOutline", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(role, "AXPopUpButton", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(role, "AXComboBox", StringComparison.OrdinalIgnoreCase);
+
+		private static bool IsTabOrRadioGroupRole(string role) =>
+			string.Equals(role, "AXTabGroup", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(role, "AXRadioGroup", StringComparison.OrdinalIgnoreCase);
+
+		private static bool TryReadTabOrRadioElements(nint ctrl, out List<nint> tabs)
+		{
+			if (TryCopyAttributeArrayElements(ctrl, attrTabs, out tabs) && tabs.Count > 0)
+				return true;
+
+			ReleaseElements(tabs);
+			if (!TryCopyChildren(ctrl, out var children))
+				return false;
+
+			tabs = [];
+			for (var i = 0; i < children.Count; i++)
+			{
+				var role = ReadStringAttribute(children[i], attrRole);
+				if (string.Equals(role, "AXRadioButton", StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(role, "AXTab", StringComparison.OrdinalIgnoreCase))
+					tabs.Add(CFRetain(children[i]));
+			}
+
+			ReleaseElements(children);
+			return tabs.Count > 0;
+		}
+
+		private static bool TryReadListOrComboItems(nint ctrl, string role, List<string> texts, out List<nint> retainedElements)
+		{
+			retainedElements = [];
+
+			if (string.Equals(role, "AXPopUpButton", StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(role, "AXComboBox", StringComparison.OrdinalIgnoreCase))
+			{
+				if (TryFindSubmenuElement(ctrl, out var menu))
+				{
+					try
+					{
+						if (TryCopyChildren(menu, out var menuChildren))
+						{
+							for (var i = 0; i < menuChildren.Count; i++)
+							{
+								var childRole = ReadStringAttribute(menuChildren[i], attrRole);
+								if (string.Equals(childRole, "AXMenuItem", StringComparison.OrdinalIgnoreCase)
+									|| string.Equals(childRole, "AXStaticText", StringComparison.OrdinalIgnoreCase))
+								{
+									retainedElements.Add(CFRetain(menuChildren[i]));
+									texts.Add(ExtractControlItemText(menuChildren[i]));
+								}
+							}
+
+							ReleaseElements(menuChildren);
+							return true;
+						}
+					}
+					finally
+					{
+						CFRelease(menu);
+					}
+				}
+
+				if (TryCopyChildren(ctrl, out var children))
+				{
+					for (var i = 0; i < children.Count; i++)
+					{
+						var childRole = ReadStringAttribute(children[i], attrRole);
+						if (!string.Equals(childRole, "AXScrollBar", StringComparison.OrdinalIgnoreCase)
+							&& !string.Equals(childRole, "AXButton", StringComparison.OrdinalIgnoreCase))
+						{
+							retainedElements.Add(CFRetain(children[i]));
+							texts.Add(ExtractControlItemText(children[i]));
+						}
+					}
+
+					ReleaseElements(children);
+				}
+
+				return texts.Count > 0;
+			}
+
+			if (TryCopyAttributeArrayElements(ctrl, attrRows, out var rows) && rows.Count > 0)
+			{
+				retainedElements = rows;
+				for (var i = 0; i < rows.Count; i++)
+					texts.Add(ExtractControlItemText(rows[i]));
+				return true;
+			}
+
+			ReleaseElements(rows);
+			if (!TryCopyChildren(ctrl, out var direct))
+				return false;
+
+			for (var i = 0; i < direct.Count; i++)
+			{
+				var childRole = ReadStringAttribute(direct[i], attrRole);
+				if (!string.Equals(childRole, "AXScrollBar", StringComparison.OrdinalIgnoreCase)
+					&& !string.Equals(childRole, "AXColumn", StringComparison.OrdinalIgnoreCase))
+				{
+					retainedElements.Add(CFRetain(direct[i]));
+					texts.Add(ExtractControlItemText(direct[i]));
+				}
+			}
+
+			ReleaseElements(direct);
+			return retainedElements.Count > 0;
+		}
+
+		private static bool TrySelectElementAtIndex(
+			nint ctrl,
+			string role,
+			List<nint> elements,
+			List<string> texts,
+			int oneBasedIndex,
+			out string failureReason)
+		{
+			failureReason = null;
+
+			if (oneBasedIndex == 0)
+			{
+				if (string.Equals(role, "AXList", StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(role, "AXTable", StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(role, "AXOutline", StringComparison.OrdinalIgnoreCase))
+				{
+					for (var i = 0; i < elements.Count; i++)
+						_ = TryWriteBool(elements[i], attrSelected, false);
+
+					return true;
+				}
+
+				failureReason = "Failed";
+				return false;
+			}
+
+			if (oneBasedIndex < 1 || oneBasedIndex > elements.Count)
+			{
+				failureReason = "Failed";
+				return false;
+			}
+
+			var target = elements[oneBasedIndex - 1];
+
+			if (string.Equals(role, "AXComboBox", StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(role, "AXPopUpButton", StringComparison.OrdinalIgnoreCase))
+			{
+				if (AXUIElementPerformAction(target, actionPress) == kAXErrorSuccess)
+					return true;
+
+				var text = texts[oneBasedIndex - 1] ?? string.Empty;
+				var strRef = CreateCFString(text);
+				if (strRef != 0)
+				{
+					try
+					{
+						if (IsAttributeSettable(ctrl, attrValue)
+							&& AXUIElementSetAttributeValue(ctrl, attrValue, strRef) == kAXErrorSuccess)
+							return true;
+					}
+					finally
+					{
+						CFRelease(strRef);
+					}
+				}
+
+				failureReason = "Failed";
+				return false;
+			}
+
+			if (TryWriteBool(target, attrSelected, true)
+				|| AXUIElementPerformAction(target, actionPress) == kAXErrorSuccess)
+				return true;
+
+			failureReason = "Failed";
+			return false;
+		}
+
+		private static string ExtractControlItemText(nint element)
+		{
+			var direct = MacControlSelector.ExtractControlText(ReadControlCandidate(element));
+			if (!string.IsNullOrEmpty(direct))
+				return direct;
+
+			if (!TryCopyChildren(element, out var children))
+				return string.Empty;
+
+			try
+			{
+				for (var i = 0; i < children.Count; i++)
+				{
+					var childText = MacControlSelector.ExtractControlText(ReadControlCandidate(children[i]));
+					if (!string.IsNullOrEmpty(childText))
+						return childText;
+				}
+
+				return string.Empty;
+			}
+			finally
+			{
+				ReleaseElements(children);
+			}
+		}
+
+		private static bool TryReadFirstSelectedText(nint ctrl, nint attr, out string text)
+		{
+			text = string.Empty;
+			if (!TryCopyAttributeArrayElements(ctrl, attr, out var selected))
+				return false;
+
+			try
+			{
+				if (selected.Count == 0)
+					return false;
+
+				text = ExtractControlItemText(selected[0]);
+				return true;
+			}
+			finally
+			{
+				ReleaseElements(selected);
+			}
+		}
+
+		private static bool IsElementChecked(nint element)
+		{
+			if (TryReadBool(element, attrValue, out var boolVal))
+				return boolVal;
+
+			var val = ReadValueAttributeAsString(element, attrValue);
+			return string.Equals(val, "1", StringComparison.Ordinal)
+				|| string.Equals(val, "true", StringComparison.OrdinalIgnoreCase);
+		}
+
+		private static bool TryFindSubmenuElement(nint menuItemElement, out nint submenuElement)
+		{
+			submenuElement = 0;
+			if (!TryCopyChildren(menuItemElement, out var children))
+				return false;
+
+			try
+			{
+				for (var i = 0; i < children.Count; i++)
+				{
+					if (string.Equals(ReadStringAttribute(children[i], attrRole), "AXMenu", StringComparison.Ordinal))
+					{
+						submenuElement = CFRetain(children[i]);
+						return submenuElement != 0;
+					}
+				}
+
+				return false;
+			}
+			finally
+			{
+				ReleaseElements(children);
+			}
+		}
+
+		private static void ReleaseElements(List<nint> elements)
+		{
+			for (var i = 0; i < elements.Count; i++)
+			{
+				if (elements[i] != 0)
+					CFRelease(elements[i]);
+			}
+		}
+
+		internal static bool TryGetControlEnabled(MacNativeWindow info, string selector, out bool enabled, out bool foundControl)
+		{
+			enabled = false;
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "query control enabled state");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!TryReadBool(ctrl, attrEnabled, out enabled))
+					enabled = true;
+
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetControlVisible(MacNativeWindow info, string selector, out bool visible, out bool foundControl)
+		{
+			visible = false;
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "query control visible state");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				var hasHidden = TryReadBool(ctrl, attrHidden, out var hidden);
+				var hasRect = TryReadRect(ctrl, out var rect);
+				visible = ControlManagerBase.IsMacAccessibilityControlVisible(hasHidden, hidden, hasRect ? rect : Rectangle.Empty);
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TrySetControlEnabled(MacNativeWindow info, string selector, ToggleValueType toggle, out bool foundControl, out bool unsupported)
+		{
+			foundControl = false;
+			unsupported = false;
+			using var window = ResolveWindowElement(info, "set control enabled state");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out _))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (!IsAttributeSettable(ctrl, attrEnabled))
+				{
+					unsupported = true;
+					return false;
+				}
+
+				if (!TryReadBool(ctrl, attrEnabled, out var current))
+					current = true;
+
+				var target = ControlManagerBase.ResolveToggleValue(toggle, current);
+				return AXUIElementSetAttributeValue(ctrl, attrEnabled, target ? cfBoolTrue : cfBoolFalse) == kAXErrorSuccess;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetControlChecked(MacNativeWindow info, string selector, out bool isChecked, out bool foundControl)
+		{
+			isChecked = false;
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "query control checked state");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				if (TryReadBool(ctrl, attrValue, out var boolVal))
+				{
+					isChecked = boolVal;
+					return true;
+				}
+
+				isChecked = string.Equals(candidate.Value, "1", StringComparison.Ordinal)
+					|| string.Equals(candidate.Value, "true", StringComparison.OrdinalIgnoreCase);
+				return true;
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TrySetControlChecked(MacNativeWindow info, string selector, ToggleValueType toggle, out bool foundControl)
+		{
+			foundControl = false;
+			using var window = ResolveWindowElement(info, "set control checked state");
+
+			if (window == null || !TryFindControlElement(window.Element, selector, out var ctrl, out var candidate))
+				return false;
+
+			foundControl = true;
+
+			try
+			{
+				var current = TryReadBool(ctrl, attrValue, out var boolVal)
+					? boolVal
+					: string.Equals(candidate.Value, "1", StringComparison.Ordinal)
+						|| string.Equals(candidate.Value, "true", StringComparison.OrdinalIgnoreCase);
+
+				var target = toggle == ToggleValueType.Toggle ? !current : toggle == ToggleValueType.On;
+
+				if (current == target)
+					return true;
+
+				if (AXUIElementPerformAction(ctrl, actionPress) == kAXErrorSuccess)
+					return true;
+
+				return IsAttributeSettable(ctrl, attrValue) && TryWriteBool(ctrl, attrValue, target);
+			}
+			finally
+			{
+				CFRelease(ctrl);
+			}
+		}
+
+		internal static bool TryGetControlClassNN(MacNativeWindow info, string selector, out string classNN)
+		{
+			classNN = string.Empty;
+			using var window = ResolveWindowElement(info, "query control ClassNN");
+
+			if (window == null || !TryCollectControlCandidates(window.Element, out var elements, out var candidates))
+				return false;
+
+			try
+			{
+				var matchIndex = MacControlSelector.FindMatchIndex(candidates, selector);
+
+				if (matchIndex < 0)
+					return false;
+
+				classNN = MacControlSelector.GetClassNNAt(candidates, matchIndex);
+				return !string.IsNullOrEmpty(classNN);
+			}
+			finally
+			{
+				for (var i = 0; i < elements.Count; i++)
+					CFRelease(elements[i]);
+			}
+		}
+
+		internal static bool TryEnumerateControlClassNNs(MacNativeWindow info, out List<string> classNNs)
+		{
+			classNNs = null;
+			using var window = ResolveWindowElement(info, "enumerate window controls", prompt: false);
+
+			if (window == null || !TryCollectControlCandidates(window.Element, out var elements, out var candidates))
+				return false;
+
+			try
+			{
+				classNNs = MacControlSelector.BuildClassNNs(candidates);
+				return classNNs.Count > 0;
+			}
+			finally
+			{
+				for (var i = 0; i < elements.Count; i++)
+					CFRelease(elements[i]);
+			}
+		}
+
+		internal static bool TryGetControlClassNNAtPoint(MacNativeWindow info, POINT screenPoint, bool simpleMode, out string classNN)
+		{
+			classNN = string.Empty;
+			using var window = ResolveWindowElement(info, "query control at point", prompt: false);
+
+			if (window == null || !TryCollectControlCandidates(window.Element, out var elements, out var candidates))
+				return false;
+
+			try
+			{
+				var bounds = new List<Rectangle>(elements.Count);
+
+				for (var i = 0; i < elements.Count; i++)
+				{
+					bounds.Add(TryReadRect(elements[i], out var rect) ? rect : Rectangle.Empty);
+				}
+
+				var matchIndex = MacControlSelector.FindMatchIndexAtPoint(
+					candidates,
+					bounds,
+					new Point(screenPoint.X, screenPoint.Y),
+					simpleMode);
+
+				if (matchIndex < 0)
+					return false;
+
+				classNN = MacControlSelector.GetClassNNAt(candidates, matchIndex);
+				return !string.IsNullOrEmpty(classNN);
+			}
+			finally
+			{
+				for (var i = 0; i < elements.Count; i++)
+					CFRelease(elements[i]);
+			}
+		}
+
+		private static bool TryCollectControlCandidates(nint windowElement, out List<nint> elements, out List<MacControlCandidate> candidates)
+		{
+			elements = new List<nint>();
+			candidates = new List<MacControlCandidate>();
+
+			if (windowElement == 0)
+				return false;
+
+			var queue = new Queue<(nint Element, int Depth)>();
+			queue.Enqueue((CFRetain(windowElement), 0));
+
+			try
+			{
+				while (queue.Count > 0 && elements.Count < MaxControlSearchNodes)
+				{
+					var (current, depth) = queue.Dequeue();
+
+					try
+					{
+						if (depth > 0)
+						{
+							var candidate = ReadControlCandidate(current);
+							elements.Add(CFRetain(current));
+							candidates.Add(candidate);
+						}
+
+						if (depth >= MaxControlSearchDepth || !TryCopyAttributeValue(current, attrChildren, out var childrenArray))
+							continue;
+
+						try
+						{
+							var childCount = CFArrayGetCount(childrenArray);
+
+							for (nint i = 0; i < childCount && elements.Count + queue.Count < MaxControlSearchNodes; i++)
+							{
+								var child = CFArrayGetValueAtIndex(childrenArray, i);
+
+								if (child != 0)
+								{
+									_ = AXUIElementSetMessagingTimeout(child, QueryMessagingTimeout);
+									queue.Enqueue((CFRetain(child), depth + 1));
+								}
+							}
+						}
+						finally
+						{
+							CFRelease(childrenArray);
+						}
+					}
+					finally
+					{
+						CFRelease(current);
+					}
+				}
+
+				return elements.Count > 0;
+			}
+			finally
+			{
+				while (queue.Count > 0)
+					CFRelease(queue.Dequeue().Element);
+			}
+		}
+
+		private static bool TryFindControlElement(nint windowElement, string selector, out nint controlElement, out MacControlCandidate matchedCandidate)
+		{
+			controlElement = 0;
+			matchedCandidate = default;
+
+			if (windowElement == 0 || string.IsNullOrWhiteSpace(selector))
+				return false;
+
+			if (!TryCollectControlCandidates(windowElement, out var elements, out var candidates))
+				return false;
+
+			try
+			{
+				var matchIndex = MacControlSelector.FindMatchIndex(candidates, selector);
+
+				if (matchIndex < 0)
+					return false;
+
+				controlElement = CFRetain(elements[matchIndex]);
+				_ = AXUIElementSetMessagingTimeout(controlElement, WindowMessagingTimeout);
+				matchedCandidate = candidates[matchIndex];
+				return controlElement != 0;
+			}
+			finally
+			{
+				for (var i = 0; i < elements.Count; i++)
+					CFRelease(elements[i]);
+			}
+		}
+
+		private static MacControlCandidate ReadControlCandidate(nint element)
+		{
+			var role = ReadStringAttribute(element, attrRole);
+			var title = ReadStringAttribute(element, attrTitle);
+			var description = ReadStringAttribute(element, attrDescription);
+			var identifier = ReadStringAttribute(element, attrIdentifier);
+			var value = ReadValueAttributeAsString(element, attrValue);
+			return new MacControlCandidate(role, title, description, identifier, value);
+		}
+
+		private static string ReadStringAttribute(nint element, nint attr)
+		{
+			if (!TryCopyAttributeValue(element, attr, out var val))
+				return string.Empty;
+
+			try
+			{
+				return CFGetTypeID(val) == CFStringGetTypeID() ? ReadString(val) : string.Empty;
+			}
+			finally
+			{
+				CFRelease(val);
+			}
+		}
+
+		private static string ReadValueAttributeAsString(nint element, nint attr)
+		{
+			if (!TryCopyAttributeValue(element, attr, out var val))
+				return string.Empty;
+
+			try
+			{
+				var typeId = CFGetTypeID(val);
+
+				if (typeId == CFStringGetTypeID())
+					return ReadString(val);
+
+				if (typeId == CFBooleanGetTypeID())
+					return CFBooleanGetValue(val) ? "1" : "0";
+
+				if (typeId == CFNumberGetTypeID() && CFNumberGetValue(val, kCFNumberSInt32Type, out int num))
+					return num.ToString(CultureInfo.InvariantCulture);
+
+				return string.Empty;
+			}
+			finally
+			{
+				CFRelease(val);
+			}
 		}
 
 		// The CG preflights cost about 10 ms of tccd IPC when another process is responsible for this one, so a grant is

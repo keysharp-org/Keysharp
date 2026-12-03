@@ -220,6 +220,10 @@ namespace Keysharp.Internals.Window.MacOS
 		// Read-shaped non-scalars: native here (so a held item never routes them back through Platform.Window).
 		internal override List<string> GetText(bool detectHidden, bool fast)
 		{
+			if (TryGetNativeInfo(out var native, includeTextMetadata: true)
+				&& MacAccessibility.TryGetWindowText(native, out var lines))
+				return lines;
+
 			var titleText = Title;
 			return titleText.IsNullOrEmpty() ? [] : [titleText];
 		}
@@ -235,6 +239,13 @@ namespace Keysharp.Internals.Window.MacOS
 				pah.hwndFound = Handle;
 				pah.rectFound = native.Bounds;
 			}
+		}
+
+		internal bool TryGetControlClassNNAtPoint(POINT screenPoint, bool simpleMode, out string classNN)
+		{
+			classNN = string.Empty;
+			return TryGetNativeInfo(out var native)
+				&& MacAccessibility.TryGetControlClassNNAtPoint(native, screenPoint, simpleMode, out classNN);
 		}
 	}
 }

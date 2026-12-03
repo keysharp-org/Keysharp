@@ -11,6 +11,37 @@ namespace Keysharp.Internals.Os.Unix
 	/// </summary>
 	internal class ControlManager : ControlManagerBase
 	{
+#if OSX
+		private static bool TryResolveForeignMacControlTarget(
+			object ctrl,
+			object title,
+			object text,
+			object excludeTitle,
+			object excludeText,
+			out Keysharp.Internals.Window.MacOS.MacNativeWindow nativeWin,
+			out string selector)
+		{
+			nativeWin = default;
+			selector = null;
+
+			if (ctrl is not string s || string.IsNullOrWhiteSpace(s))
+				return false;
+
+			if (WindowSearch.SearchWindow(title, text, excludeTitle, excludeText, false) is not WindowInfoBase win)
+				return false;
+
+			if (Control.FromHandle(win.Handle) != null)
+				return false;
+
+			if (!Keysharp.Internals.Window.MacOS.MacNativeWindows.TryGetWindowInfo(win.Handle, out nativeWin)
+				|| nativeWin.OwnerPid == Environment.ProcessId)
+				return false;
+
+			selector = s;
+			return true;
+		}
+#endif
+
 		/// <summary>Finds the script's own control, raising TargetError for a foreign control.</summary>
 		private static Control OwnControl(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
@@ -75,6 +106,34 @@ namespace Keysharp.Internals.Os.Unix
 				return;
 			}
 
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryChooseControlIndex(
+					nativeWin,
+					selector,
+					n,
+					out var foundControl,
+					out var unsupportedClass,
+					out var invalidParameter,
+					out var failureReason))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else if (unsupportedClass)
+					_ = Errors.TargetErrorOccurred($"Control {selector} did not match Combo, List or Tab", title, text, excludeTitle, excludeText);
+				else if (invalidParameter)
+					_ = Errors.InvalidParameterErrorOccurred(1, "ControlChooseIndex", n);
+				else
+					_ = Errors.ErrorOccurred(failureReason ?? "Failed");
+				return;
+			}
+#endif
+
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return;
 
@@ -105,6 +164,28 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override long ControlChooseString(string str, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryChooseControlString(
+					nativeWin,
+					selector,
+					str,
+					out var chosenIndex,
+					out var foundControl,
+					out var unsupportedClass))
+				{
+					WindowInfoBase.DoControlDelay();
+					return chosenIndex;
+				}
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				if (unsupportedClass)
+					return (long)Errors.TargetErrorOccurred($"Control {selector} did not match Combo or List", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				return (long)Errors.TargetErrorOccurred($"No item starts with \"{str}\"", title, text, excludeTitle, excludeText, DefaultErrorLong);
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return 0L;
 
@@ -176,6 +257,35 @@ namespace Keysharp.Internals.Os.Unix
 			}
 			else if (!posoverride)
 			{
+#if OSX
+				if (winx == int.MinValue && winy == int.MinValue
+					&& TryResolveForeignMacControlTarget(ctrlorpos, title, text, excludeTitle, excludeText, out var foreignWin, out var foreignSelector))
+				{
+					if (!TryMapMacControlClickInput(vk, out var isWheelForeign, out var wheelDeltaForeign, out var horizontalForeign, out var foreignButton))
+					{
+						_ = Errors.ValueErrorOccurred($"Invalid macOS ControlClick button '{whichButton}'. Expected Left, Right, Middle, X1, X2, WheelUp, WheelDown, WheelLeft or WheelRight.");
+						return;
+					}
+
+					if (clickCount < 1)
+						return;
+
+					bool foundForeign;
+					var okForeign = isWheelForeign
+						? Keysharp.Internals.Window.MacOS.MacAccessibility.TryScrollControl(foreignWin, foreignSelector, wheelDeltaForeign, horizontalForeign, clickCount, ctrlx, ctrly, out foundForeign)
+						: Keysharp.Internals.Window.MacOS.MacAccessibility.TryClickControl(foreignWin, foreignSelector, foreignButton, clickCount, ctrlx, ctrly, out foundForeign, sendDown: !u, sendUp: !d);
+
+					if (okForeign)
+					{
+						WindowInfoBase.DoControlDelay();
+						return;
+					}
+
+					if (!foundForeign)
+						_ = Errors.TargetErrorOccurred($"Could not get control {ctrlorpos}", title, text, excludeTitle, excludeText);
+					return;
+				}
+#endif
 				if (!WindowSearch.TrySearchControl(ctrlorpos, title, text, excludeTitle, excludeText, out item, out target))
 					return;
 
@@ -254,25 +364,17 @@ namespace Keysharp.Internals.Os.Unix
 			else return;
 
 #elif OSX
-			if (d || u || vkIsWheel)
+			if (!TryMapMacControlClickInput(vk, out var isWheel, out var wheelDelta, out var horizontalWheel, out var button))
 			{
-				_ = Errors.ValueErrorOccurred("macOS native ControlClick supports Left, Right, Middle, X1 and X2 clicks; D/U and wheel input are unsupported.");
+				_ = Errors.ValueErrorOccurred($"Invalid macOS ControlClick button '{whichButton}'. Expected Left, Right, Middle, X1, X2, WheelUp, WheelDown, WheelLeft or WheelRight.");
 				return;
 			}
 
-			uint button;
-			if (vk == VK_LBUTTON) button = 1;
-			else if (vk == VK_RBUTTON) button = 2;
-			else if (vk == VK_MBUTTON) button = 3;
-			else if (vk == VK_XBUTTON1) button = 4;
-			else if (vk == VK_XBUTTON2) button = 5;
-			else
-			{
-				_ = Errors.ValueErrorOccurred($"Invalid macOS ControlClick button '{whichButton}'. Expected Left, Right, Middle, X1 or X2.");
-				return;
-			}
+			var acted = isWheel
+				? Platform.Window.TryScroll(item.Handle, clickPoint, wheelDelta, horizontalWheel, clickCount)
+				: Platform.Window.TryClick(item.Handle, clickPoint, button, clickCount, !u, !d);
 
-			if (Platform.Window.TryClick(item.Handle, clickPoint, button, clickCount))
+			if (acted)
 				WindowInfoBase.DoControlDelay();
 #else
 #error Unsupported platform. Only WINDOWS, LINUX, and OSX are supported.
@@ -300,6 +402,58 @@ namespace Keysharp.Internals.Os.Unix
 		private static bool SendX11MouseEvent(nint handle, uint button, Point location, bool down)
 			=> Keysharp.Internals.Window.Linux.Wayland.DesktopBackend.X11
 				.TrySendWindowButton(handle, location, button, down);
+#elif OSX
+		internal static bool TryMapMacControlClickInput(
+			uint vk,
+			out bool isWheel,
+			out short wheelDelta,
+			out bool horizontalWheel,
+			out uint mouseButton)
+		{
+			isWheel = false;
+			wheelDelta = 0;
+			horizontalWheel = false;
+			mouseButton = 0;
+
+			switch (vk)
+			{
+				case VK_LBUTTON:
+					mouseButton = 1;
+					return true;
+				case VK_RBUTTON:
+					mouseButton = 2;
+					return true;
+				case VK_MBUTTON:
+					mouseButton = 3;
+					return true;
+				case VK_XBUTTON1:
+					mouseButton = 4;
+					return true;
+				case VK_XBUTTON2:
+					mouseButton = 5;
+					return true;
+				case VK_WHEEL_UP:
+					isWheel = true;
+					wheelDelta = (short)MouseUtils.WHEEL_DELTA;
+					return true;
+				case VK_WHEEL_DOWN:
+					isWheel = true;
+					wheelDelta = (short)-MouseUtils.WHEEL_DELTA;
+					return true;
+				case VK_WHEEL_LEFT:
+					isWheel = true;
+					horizontalWheel = true;
+					wheelDelta = (short)-MouseUtils.WHEEL_DELTA;
+					return true;
+				case VK_WHEEL_RIGHT:
+					isWheel = true;
+					horizontalWheel = true;
+					wheelDelta = (short)MouseUtils.WHEEL_DELTA;
+					return true;
+				default:
+					return false;
+			}
+		}
 #endif
 
 		internal override void ControlDeleteItem(int n, object ctrl, object title, object text, object excludeTitle, object excludeText)
@@ -325,6 +479,24 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override long ControlFindItem(string str, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlItems(nativeWin, selector, out var foreignItems, out var foundControl, out var unsupportedClass))
+				{
+					var foreignIdx = FindExactListItemIndex(foreignItems, str);
+					return foreignIdx >= 0
+						? foreignIdx + 1L
+						: (long)Errors.TargetErrorOccurred($"Could not search for combo or list box item string {str}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				}
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				if (unsupportedClass)
+					return (long)Errors.TargetErrorOccurred($"Control {selector} did not match Combo or List", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				return (long)Errors.TargetErrorOccurred($"Could not search for combo or list box item string {str}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return 0L;
 
@@ -337,6 +509,22 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void ControlFocus(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryFocusControl(nativeWin, selector, out var foundControl))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else
+					_ = WindowHelper.WindowOperationUnsupported("ControlFocus");
+				return;
+			}
+#endif
 			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is not WindowInfoBase item)
 				return;
 
@@ -357,6 +545,18 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override long ControlGetChecked(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlChecked(nativeWin, selector, out var isChecked, out var foundControl))
+					return isChecked ? 1L : 0L;
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+
+				return 0L;
+			}
+#endif
 			//As BM_GETCHECK, only a checked state counts; another control is unchecked.
 			return OwnControl(ctrl, title, text, excludeTitle, excludeText) switch
 			{
@@ -366,8 +566,52 @@ namespace Keysharp.Internals.Os.Unix
 			};
 		}
 
+#if OSX
+		internal override string ControlGetClassNN(object ctrl, object title, object text, object excludeTitle, object excludeText)
+		{
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlClassNN(nativeWin, selector, out var classNN))
+					return classNN;
+
+				return (string)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorString);
+			}
+
+			return base.ControlGetClassNN(ctrl, title, text, excludeTitle, excludeText);
+		}
+
+		internal override long ControlGetEnabled(object ctrl, object title, object text, object excludeTitle, object excludeText)
+		{
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlEnabled(nativeWin, selector, out var enabled, out var foundControl))
+					return enabled ? 1L : 0L;
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+
+				return 0L;
+			}
+
+			return base.ControlGetEnabled(ctrl, title, text, excludeTitle, excludeText);
+		}
+#endif
+
 		internal override string ControlGetChoice(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlChoice(nativeWin, selector, out var choice, out var foundControl, out var unsupportedClass))
+					return choice;
+
+				if (!foundControl)
+					return (string)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorString);
+				if (unsupportedClass)
+					return (string)Errors.TargetErrorOccurred($"Control {selector} did not match Combo or List", title, text, excludeTitle, excludeText, DefaultErrorString);
+				return (string)Errors.ErrorOccurred($"Could not get selected item string for combo or list box in window with criteria: title: {title}, text: {text}, exclude title: {excludeTitle}, exclude text: {excludeText}", DefaultErrorString);
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return DefaultObject;
 
@@ -395,6 +639,19 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override long ControlGetIndex(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlIndex(nativeWin, selector, out var index, out var foundControl, out var unsupportedClass))
+					return index;
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				if (unsupportedClass)
+					return (long)Errors.TargetErrorOccurred($"Control {selector} did not match Combo, List or Tab", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				return 0L;
+			}
+#endif
 			return OwnControl(ctrl, title, text, excludeTitle, excludeText) switch
 			{
 				null => 0L,
@@ -406,6 +663,19 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override object ControlGetItems(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlItems(nativeWin, selector, out var foreignItems, out var foundControl, out var unsupportedClass))
+					return new Keysharp.Builtins.Array(foreignItems.Cast<object>().ToList());
+
+				if (!foundControl)
+					return Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				if (unsupportedClass)
+					return Errors.TargetErrorOccurred($"Control {selector} did not match Combo or List", title, text, excludeTitle, excludeText);
+				return new Keysharp.Builtins.Array();
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return new Keysharp.Builtins.Array();
 
@@ -422,6 +692,27 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void ControlGetPos(ref object outX, ref object outY, ref object outWidth, ref object outHeight, object ctrl = null, object title = null, object text = null, object excludeTitle = null, object excludeText = null)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlPos(nativeWin, selector, out var relBounds, out var foundControl))
+				{
+					outX = (long)relBounds.X;
+					outY = (long)relBounds.Y;
+					outWidth = (long)relBounds.Width;
+					outHeight = (long)relBounds.Height;
+					return;
+				}
+
+				outX = 0L;
+				outY = 0L;
+				outWidth = 0L;
+				outHeight = 0L;
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				return;
+			}
+#endif
 			if (WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target, true)
 				&& item != null && Control.FromHandle(item.Handle) is Control control)
 			{
@@ -442,6 +733,24 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void ControlMove(int x, int y, int width, int height, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryMoveControl(nativeWin, selector, x, y, width, height, out var foundControl, out var unsupported))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else if (unsupported)
+					_ = WindowHelper.WindowOperationUnsupported("ControlMove");
+				else
+					_ = Errors.OSErrorOccurred("", $"macOS Accessibility could not move or resize control '{selector}'.");
+				return;
+			}
+#endif
 			if (!WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target, true) || item == null)
 				return;
 
@@ -480,7 +789,53 @@ namespace Keysharp.Internals.Os.Unix
 		internal override long ControlGetStyle(object ctrl, object title, object text, object excludeTitle, object excludeText) => WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is WindowInfoBase item ? item.Style : 0L;
 
 		internal override string ControlGetText(object ctrl, object title, object text, object excludeTitle, object excludeText)
-			=> OwnControl(ctrl, title, text, excludeTitle, excludeText)?.Text ?? "";
+		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlText(nativeWin, selector, out var axText))
+					return axText;
+
+				return (string)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorString);
+			}
+#endif
+			return OwnControl(ctrl, title, text, excludeTitle, excludeText)?.Text ?? "";
+		}
+
+#if OSX
+		internal override long ControlGetVisible(object ctrl, object title, object text, object excludeTitle, object excludeText)
+		{
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetControlVisible(nativeWin, selector, out var visible, out var foundControl))
+					return visible ? 1L : 0L;
+
+				return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+			}
+
+			return base.ControlGetVisible(ctrl, title, text, excludeTitle, excludeText);
+		}
+
+		internal override void ControlSetText(string str, object ctrl, object title, object text, object excludeTitle, object excludeText)
+		{
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TrySetControlText(nativeWin, selector, str, out var foundControl))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else
+					_ = Errors.OSErrorOccurred("", $"macOS Accessibility could not set text on control '{selector}'.");
+				return;
+			}
+
+			base.ControlSetText(str, ctrl, title, text, excludeTitle, excludeText);
+		}
+#endif
 
 		internal override void ControlHideDropDown(object ctrl, object title, object text, object excludeTitle, object excludeText) =>
 		DropdownHelper(false, ctrl, title, text, excludeTitle, excludeText);
@@ -497,6 +852,21 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void ControlSetChecked(object val, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				var toggle = Conversions.ConvertOnOffToggle(val);
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TrySetControlChecked(nativeWin, selector, toggle, out var foundControl))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				return;
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return;
 
@@ -514,11 +884,29 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void ControlSetEnabled(object val, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+			var onoff = Conversions.ConvertOnOffToggle(val);
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TrySetControlEnabled(nativeWin, selector, onoff, out var foundControl, out var unsupported))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else if (unsupported)
+					_ = WindowHelper.WindowOperationUnsupported("ControlSetEnabled");
+				else
+					_ = Errors.OSErrorOccurred("", $"macOS Accessibility could not update enabled state for control '{selector}'.");
+				return;
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return;
 
-			var onoff = Conversions.ConvertOnOffToggle(val);
-			control.Enabled = onoff == ToggleValueType.Toggle ? !control.Enabled : onoff == ToggleValueType.On;
+			control.Enabled = ControlManagerBase.ResolveToggleValue(onoff, control.Enabled);
 			WindowInfoBase.DoControlDelay();
 		}
 
@@ -580,45 +968,107 @@ namespace Keysharp.Internals.Os.Unix
 		//a Windows edit control.
 		internal override long EditGetCurrentCol(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is not TextControl edit)
-				return 0L;
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetEditCurrentPos(nativeWin, selector, false, out var col, out var foundControl, out var unsupportedClass))
+					return col;
 
-			var before = BeforeSelection(edit);
-			return before.Length - before.LastIndexOf('\n');
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				if (unsupportedClass)
+					return (long)Errors.TargetErrorOccurred("The control is not an Edit", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				return 0L;
+			}
+#endif
+			return GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is TextControl edit
+				? ComputeColFromOffset(edit.Text ?? "", edit.Selection.Start)
+				: 0L;
 		}
 
-		internal override long EditGetCurrentLine(object ctrl, object title, object text, object excludeTitle, object excludeText) =>
-			GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is TextControl edit ? BeforeSelection(edit).Count('\n') + 1L : 0L;
+		internal override long EditGetCurrentLine(object ctrl, object title, object text, object excludeTitle, object excludeText)
+		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetEditCurrentPos(nativeWin, selector, true, out var line, out var foundControl, out var unsupportedClass))
+					return line;
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				if (unsupportedClass)
+					return (long)Errors.TargetErrorOccurred("The control is not an Edit", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				return 0L;
+			}
+#endif
+			return GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is TextControl edit
+				? ComputeLineFromOffset(edit.Text ?? "", edit.Selection.Start)
+				: 0L;
+		}
 
 		internal override string EditGetLine(int n, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is not TextControl edit)
-				return DefaultObject;
-
 			if (n < 1)
 				return (string)Errors.InvalidParameterErrorOccurred(1, "EditGetLine", n, DefaultErrorString);
 
-			var rest = (edit.Text ?? "").AsSpan();
-
-			for (var i = 1; i < n; i++)
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
 			{
-				var lineBreak = rest.IndexOf('\n');
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetEditLine(nativeWin, selector, n, out var lineText, out var totalLines, out var foundControl, out var unsupportedClass))
+					return lineText;
 
-				if (lineBreak < 0)
-					return (string)Errors.ValueErrorOccurred($"Requested line of {n} is greater than the number of lines ({i}) in the text box in window with criteria: title: {title}, text: {text}, exclude title: {excludeTitle}, exclude text: {excludeText}", null, DefaultErrorString);
-
-				rest = rest[(lineBreak + 1)..];
+				if (!foundControl)
+					return (string)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorString);
+				if (unsupportedClass)
+					return (string)Errors.TargetErrorOccurred("The control is not an Edit", title, text, excludeTitle, excludeText, DefaultErrorString);
+				if (totalLines > 0)
+					return (string)Errors.ValueErrorOccurred($"Requested line of {n} is greater than the number of lines ({totalLines}) in the text box in window with criteria: title: {title}, text: {text}, exclude title: {excludeTitle}, exclude text: {excludeText}", null, DefaultErrorString);
+				return DefaultObject;
 			}
+#endif
+			if (GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is not TextControl edit)
+				return DefaultObject;
 
-			var end = rest.IndexOf('\n');
-			return (end < 0 ? rest : rest[..end]).TrimEnd('\r').ToString();
+			return TryGetTextLine(edit.Text ?? "", n, out var line, out var lineTotal)
+				? line
+				: (string)Errors.ValueErrorOccurred($"Requested line of {n} is greater than the number of lines ({lineTotal}) in the text box in window with criteria: title: {title}, text: {text}, exclude title: {excludeTitle}, exclude text: {excludeText}", null, DefaultErrorString);
 		}
 
-		internal override long EditGetLineCount(object ctrl, object title, object text, object excludeTitle, object excludeText) =>
-			GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is TextControl edit ? (edit.Text ?? "").AsSpan().Count('\n') + 1L : 0L;
+		internal override long EditGetLineCount(object ctrl, object title, object text, object excludeTitle, object excludeText)
+		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetEditLineCount(nativeWin, selector, out var lineCount, out var foundControl, out var unsupportedClass))
+					return lineCount;
+
+				if (!foundControl)
+					return (long)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				if (unsupportedClass)
+					return (long)Errors.TargetErrorOccurred("The control is not an Edit", title, text, excludeTitle, excludeText, DefaultErrorLong);
+				return 0L;
+			}
+#endif
+			return GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is TextControl edit
+				? CountTextLines(edit.Text ?? "")
+				: 0L;
+		}
 
 		internal override string EditGetSelectedText(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetEditSelectedText(nativeWin, selector, out var selectedText, out var foundControl, out var unsupportedClass))
+					return selectedText;
+
+				if (!foundControl)
+					return (string)Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText, DefaultErrorString);
+				if (unsupportedClass)
+					return (string)Errors.TargetErrorOccurred("The control is not an Edit", title, text, excludeTitle, excludeText, DefaultErrorString);
+				return DefaultObject;
+			}
+#endif
 			if (GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is not TextControl edit)
 				return DefaultObject;
 
@@ -628,6 +1078,24 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void EditPaste(string str, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryPasteEditText(nativeWin, selector, str, out var foundControl, out var unsupportedClass))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else if (unsupportedClass)
+					_ = Errors.TargetErrorOccurred("The control is not an Edit", title, text, excludeTitle, excludeText);
+				else
+					_ = Errors.OSErrorOccurred("", $"macOS Accessibility could not paste into edit control '{selector}'.");
+				return;
+			}
+#endif
 			if (GetEtoTextControl(ctrl, title, text, excludeTitle, excludeText) is not TextControl edit)
 				return;
 
@@ -656,51 +1124,50 @@ namespace Keysharp.Internals.Os.Unix
 			return null;
 		}
 
-		private static ReadOnlySpan<char> BeforeSelection(TextControl edit)
-		{
-			var all = edit.Text ?? "";
-			return all.AsSpan(0, Math.Min(edit.Selection.Start, all.Length));
-		}
-
 		internal override object ListViewGetContent(string options, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+			var opts = ParseListViewQueryOptions(options);
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TryGetListViewContent(
+					nativeWin,
+					selector,
+					in opts,
+					out var axResult,
+					out var foundControl,
+					out var unsupportedClass,
+					out var colCount))
+					return axResult;
+
+				if (!foundControl)
+					return Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				if (unsupportedClass)
+					return Errors.TargetErrorOccurred($"Control {selector} did not match SysListView32", title, text, excludeTitle, excludeText);
+				return Errors.ValueErrorOccurred($"Column {opts.ColumnIndex + 1} is outside the list view column count of {colCount}.");
+			}
+#endif
 			object ret = null;
 
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is Control control)
 			{
-				var focused = false;
-				var count = false;
-				var sel = false;
-				var countcol = false;
-				var col = int.MinValue;
-				var opts = Options.ParseOptions(options);
-
-				foreach (var opt in opts)
-				{
-					if (string.Compare(opt, "focused", true) == 0) { focused = true; }
-					else if (string.Compare(opt, "count", true) == 0) { count = true; }
-					else if (string.Compare(opt, "selected", true) == 0) { sel = true; }
-					else if (string.Compare(opt, "col", true) == 0) { countcol = true; }
-					else if (Options.TryParse(opt, "col", ref col)) { col--; }
-				}
-
 				if (control is KeysharpListView lv)
 				{
 					//As in AutoHotkey, Focused takes precedence over Selected.
-					if (count && focused)
+					if (opts.Count && opts.Focused)
 						ret = lv.FocusedRow + 1L;
-					else if (count && sel)
+					else if (opts.Count && opts.Selected)
 						ret = (long)lv.SelectedIndices.Count;
-					else if (count && countcol)
+					else if (opts.Count && opts.CountCols)
 						ret = (long)lv.Columns.Count;
-					else if (count)
+					else if (opts.Count)
 						ret = (long)lv.Items.Count;
 					else
 					{
-						if (col != int.MinValue && (col < 0 || col >= lv.Columns.Count))
-							return Errors.ValueErrorOccurred($"Column {col + 1} is outside the list view column count of {lv.Columns.Count}.");
+						if (opts.ColumnIndex != int.MinValue && (opts.ColumnIndex < 0 || opts.ColumnIndex >= lv.Columns.Count))
+							return Errors.ValueErrorOccurred($"Column {opts.ColumnIndex + 1} is outside the list view column count of {lv.Columns.Count}.");
 
-						IEnumerable<int> rows = focused ? (lv.FocusedRow is var focusedRow and >= 0 ? [focusedRow] : []) : sel ? lv.SelectedIndices : Enumerable.Range(0, lv.Items.Count);
+						IEnumerable<int> rows = opts.Focused ? (lv.FocusedRow is var focusedRow and >= 0 ? [focusedRow] : []) : opts.Selected ? lv.SelectedIndices : Enumerable.Range(0, lv.Items.Count);
 						var sb = new StringBuilder(1024);
 						var firstRow = true;
 
@@ -713,8 +1180,8 @@ namespace Keysharp.Internals.Os.Unix
 							firstRow = false;
 							var cells = lv.Items[row];
 
-							if (col >= 0)
-								_ = sb.Append(GetCellText(cells, col));
+							if (opts.ColumnIndex >= 0)
+								_ = sb.Append(GetCellText(cells, opts.ColumnIndex));
 							else
 								for (var c = 0; c < lv.Columns.Count; c++)
 									_ = (c > 0 ? sb.Append('\t') : sb).Append(GetCellText(cells, c));
@@ -945,6 +1412,29 @@ namespace Keysharp.Internals.Os.Unix
 
 		private static void DropdownHelper(bool val, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
+#if OSX
+			if (TryResolveForeignMacControlTarget(ctrl, title, text, excludeTitle, excludeText, out var nativeWin, out var selector))
+			{
+				if (Keysharp.Internals.Window.MacOS.MacAccessibility.TrySetControlDropDownState(
+					nativeWin,
+					selector,
+					val,
+					out var foundControl,
+					out var unsupportedClass))
+				{
+					WindowInfoBase.DoControlDelay();
+					return;
+				}
+
+				if (!foundControl)
+					_ = Errors.TargetErrorOccurred($"Could not get control {selector}", title, text, excludeTitle, excludeText);
+				else if (unsupportedClass)
+					_ = Errors.TargetErrorOccurred($"Control {selector} did not match Combo", title, text, excludeTitle, excludeText);
+				else
+					_ = WindowHelper.WindowOperationUnsupported(val ? "ControlShowDropDown" : "ControlHideDropDown");
+				return;
+			}
+#endif
 			if (OwnControl(ctrl, title, text, excludeTitle, excludeText) is not Control control)
 				return;
 
