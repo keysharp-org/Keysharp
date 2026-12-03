@@ -105,9 +105,13 @@ Build-only project references restore the bundled components without adding thei
 parser, compiler or package-provider dependencies to the application's runtime
 dependency graph. The packagers need no separate component restore step.
 
+Linux and macOS packages include an `AutoHotkey.exe` compatibility symlink beside
+the `Keysharp` executable. On macOS, the link is included in the app bundle before
+signing.
+
 macOS packaging uses Apple's `pkgbuild`, `productbuild` and `hdiutil`. The PKG
 installs the apps for all users or only the current user, and its optional
-terminal-command, VS Code and launch choices are payload-free packages whose
+terminal-command and launch choices are payload-free packages whose
 postinstall runs `Keysharp.Install/macos/install.sh`. The DMG holds the PKG and
 `uninstall.sh` as **Uninstall Keysharp.command**; the same uninstaller is also
 in `Keysharp.app/Contents/Resources` for the dashboard. See

@@ -219,13 +219,18 @@ The uninstallers retain shared permission grants under
 
 ## VS Code
 
-For thqby's AutoHotkey v2 extension, create the interpreter shim it expects:
+For thqby's AutoHotkey v2 extension, set the interpreter path to the bundled
+`AutoHotkey.exe` compatibility symlink beside `Keysharp`. Packages and portable
+archives include it automatically:
 
-```sh
-mkdir -p ~/.local/bin
-ln -sf "$(command -v keysharp)" ~/.local/bin/AutoHotkey.exe
-```
+| Installation | Interpreter path |
+|---|---|
+| Distribution package | `/usr/lib/keysharp/AutoHotkey.exe` |
+| System-wide tar installer | `/usr/local/lib/keysharp/AutoHotkey.exe` |
+| Per-user tar installer | `/home/YOUR_USERNAME/.local/lib/keysharp/AutoHotkey.exe` |
+| Custom `PREFIX` | `<prefix>/lib/keysharp/AutoHotkey.exe` |
 
-Set its interpreter path to `~/.local/bin/AutoHotkey.exe`. Windows-specific debugging,
-help and compiler integration are unavailable. [Build instructions](building.md)
-are separate from installation.
+For a portable archive, use the absolute path to its extracted `app/AutoHotkey.exe`.
+
+Windows-specific debugging, help and compiler integration are unavailable.
+[Build instructions](building.md) are separate from installation.

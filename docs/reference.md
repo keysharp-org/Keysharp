@@ -192,12 +192,9 @@ The capability names match those used by `#Requires capability` and `RequestCapa
 
 #### VS Code extension
 
-For thqby's **AutoHotkey v2 Language Support** VS Code extension, you can create an `AutoHotkey.exe` compatibility symlink:
-```sh
-mkdir -p ~/.local/bin
-ln -sf "$(command -v keysharp)" ~/.local/bin/AutoHotkey.exe
-```
-Then use `/home/YOUR_USERNAME/.local/bin/AutoHotkey.exe` as the interpreter path in the extension. The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features; Windows-specific debugging, help, and compiler integration will not work.
+For thqby's **AutoHotkey v2 Language Support** VS Code extension, use the bundled `AutoHotkey.exe` compatibility symlink beside `Keysharp`. Packages and portable archives include it automatically. Set the interpreter path to `/usr/lib/keysharp/AutoHotkey.exe` for a distribution package, `/usr/local/lib/keysharp/AutoHotkey.exe` for a system-wide tar installation, or `/home/YOUR_USERNAME/.local/lib/keysharp/AutoHotkey.exe` for a per-user tar installation. Custom prefixes and portable archives are covered in [Linux installation](install-linux.md#vs-code).
+
+The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features; Windows-specific debugging, help, and compiler integration will not work.
 
 ### Building from source on Linux
 * Install the .NET 10 SDK (not just the runtime) as described in "Installing on Linux"
@@ -250,8 +247,9 @@ If the .NET 10 runtime is missing, the installer downloads it, which needs an in
 Under **Customize** you can choose:
 
 - **Terminal commands** (selected by default): `keysharp`, `keyview` and `keysharp-uninstall` in `/usr/local/bin`, or in `~/.local/bin` for a per-user installation. The installer adds `~/.local/bin` to your login shell's `PATH` with a line marked `# Added by Keysharp`; open a new Terminal window to use the commands.
-- **VS Code AutoHotkey v2 support**: `~/.local/bin/AutoHotkey.exe`, which runs the installed Keysharp.
 - **Open Keysharp when done** (selected by default): opens the dashboard.
+
+The `AutoHotkey.exe` compatibility symlink is included automatically in `Keysharp.app/Contents/MacOS`, beside the `Keysharp` executable.
 
 Installing prepares the .NET runtime before stopping Keysharp scripts and Keyview running from the chosen destination and replacing the apps. A runtime download failure leaves the existing apps in place. To update, or to add an option later, run a newer installer and choose the same destination.
 
@@ -280,7 +278,7 @@ sudo ln -sf /Applications/Keyview.app/Contents/MacOS/Keyview /usr/local/bin/keyv
 
 Without terminal commands, use `Keyview.app` to write and run scripts. Keyview finds the sibling `Keysharp` binary automatically. The app bundles can also run from any folder without the installer when a .NET 10 runtime is installed globally or supplied through `DOTNET_ROOT`.
 
-For thqby's **AutoHotkey v2 Language Support** VS Code extension, select **VS Code AutoHotkey v2 support** under **Customize** in Apple's Installer. It creates `~/.local/bin/AutoHotkey.exe`; then use `/Users/YOUR_USERNAME/.local/bin/AutoHotkey.exe` as the interpreter path in the extension.
+For thqby's **AutoHotkey v2 Language Support** VS Code extension, set the interpreter path to `/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe`, or `/Users/YOUR_USERNAME/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe` for a per-user installation. For a portable app bundle, use the absolute path to `Keysharp.app/Contents/MacOS/AutoHotkey.exe` where you keep the app.
 
 The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features; Windows-specific debugging, help, and compiler integration will not work.
 
@@ -303,7 +301,7 @@ Grant each permission in **System Settings → Privacy & Security** when prompte
 
 Click **Uninstall Keysharp** in Keysharp's dashboard, double-click **Uninstall Keysharp** on the DMG, or run `keysharp-uninstall`. The dashboard and installed terminal command remove the installation they belong to, in `/Applications` or `~/Applications`; the copy on the DMG removes every installation it finds. Use `--scope system` or `--scope user` to select an installation explicitly. Removing the all-users installation asks for an administrator password.
 
-The uninstaller unregisters the removed apps from Launch Services and stops running Keysharp scripts and Keyview before removing the apps, the terminal commands, the VS Code shim and `PATH` line the installer added, and the package receipts. It also cleans up leftover installer-created commands after apps were removed by hand, even when their package receipts are gone.
+The uninstaller unregisters the removed apps from Launch Services and stops running Keysharp scripts and Keyview before removing the apps (including the bundled VS Code shim), the terminal commands and `PATH` line the installer added, and the package receipts. It also cleans up leftover installer-created commands after apps were removed by hand, even when their package receipts are gone.
 
 Both terminal prompts default to Yes, and the dialog defaults to **Uninstall and Delete Settings**, which also removes your settings, preferences and caches. To keep them, choose **Uninstall** in the dialog, answer no to deleting settings, or pass `--keep-settings`. Noninteractive terminal invocations proceed without requiring `--yes`. The .NET runtime is kept.
 

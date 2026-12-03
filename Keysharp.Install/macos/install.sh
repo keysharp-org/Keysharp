@@ -1,5 +1,5 @@
 #!/bin/bash
-# Package scripts: install.sh preinstall|postinstall|terminal|vscode|launch ARCH LOCATION
+# Package scripts: install.sh preinstall|postinstall|terminal|launch ARCH LOCATION
 # Apple's Installer runs them as root for /Applications (LOCATION /) and as the user
 # for ~/Applications (LOCATION is the home directory).
 set -euo pipefail
@@ -88,11 +88,6 @@ JXA
       line='export PATH="$HOME/.local/bin:$PATH" # Added by Keysharp'
       grep -qsxF "${line}" "${home}/${profile}" || printf '\n%s\n' "${line}" >> "${home}/${profile}"
     fi
-    ;;
-
-  vscode)
-    has_user || exit 0
-    shim Keysharp | write_exec "${home}/.local/bin/AutoHotkey.exe" as_user
     ;;
 
   launch)

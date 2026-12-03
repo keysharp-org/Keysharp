@@ -312,6 +312,7 @@ stage_payload() {
   set_bundle_metadata "${PKG_ROOT}/Applications/Keyview.app"
   clean_app_bundle "${PKG_ROOT}/Applications/Keysharp.app"
   clean_app_bundle "${PKG_ROOT}/Applications/Keyview.app"
+  ln -sfn Keysharp "${PKG_ROOT}/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe"
 
   install -m 0644 "${MACOS_DIR}/uninstall.sh" "${PKG_ROOT}/Applications/Keysharp.app/Contents/Resources/"
 }
@@ -442,7 +443,7 @@ build_pkg() {
   # Installer can only make a choice optional by giving it its own package, so each option is a
   # payload-free package whose postinstall applies it.
   local option
-  for option in terminal vscode launch; do
+  for option in terminal launch; do
     write_package_scripts "${STAGING_DIR}/${PKG_NAME}-${option}-scripts" "postinstall=${option}"
     pkgbuild --nopayload --identifier "${PKG_IDENTIFIER}.${option}" --version "${VERSION}" \
       --scripts "${STAGING_DIR}/${PKG_NAME}-${option}-scripts" "${STAGING_DIR}/${PKG_NAME}-${option}.pkg"
@@ -457,7 +458,7 @@ build_pkg() {
   <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
   <volume-check><allowed-os-versions><os-version min="15.0"/></allowed-os-versions></volume-check>
   <choices-outline>
-    <line choice="app"/><line choice="terminal"/><line choice="vscode"/><line choice="launch"/>
+    <line choice="app"/><line choice="terminal"/><line choice="launch"/>
   </choices-outline>
   <choice id="app" title="Keysharp and Keyview" enabled="false">
     <pkg-ref id="${PKG_IDENTIFIER}"/>
@@ -465,15 +466,11 @@ build_pkg() {
   <choice id="terminal" title="Terminal commands" description="keysharp, keyview and keysharp-uninstall in /usr/local/bin, or in ~/.local/bin (added to your PATH) when installing only for you.">
     <pkg-ref id="${PKG_IDENTIFIER}.terminal"/>
   </choice>
-  <choice id="vscode" title="VS Code AutoHotkey v2 support" description="~/.local/bin/AutoHotkey.exe, to set as the extension's interpreter path." start_selected="false">
-    <pkg-ref id="${PKG_IDENTIFIER}.vscode"/>
-  </choice>
   <choice id="launch" title="Open Keysharp when done">
     <pkg-ref id="${PKG_IDENTIFIER}.launch"/>
   </choice>
   <pkg-ref id="${PKG_IDENTIFIER}" version="${VERSION}" onConclusion="None">${PKG_NAME}-app.pkg</pkg-ref>
   <pkg-ref id="${PKG_IDENTIFIER}.terminal" version="${VERSION}" onConclusion="None">${PKG_NAME}-terminal.pkg</pkg-ref>
-  <pkg-ref id="${PKG_IDENTIFIER}.vscode" version="${VERSION}" onConclusion="None">${PKG_NAME}-vscode.pkg</pkg-ref>
   <pkg-ref id="${PKG_IDENTIFIER}.launch" version="${VERSION}" onConclusion="None">${PKG_NAME}-launch.pkg</pkg-ref>
 </installer-gui-script>
 EOF

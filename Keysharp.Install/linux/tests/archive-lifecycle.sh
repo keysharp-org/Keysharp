@@ -30,6 +30,15 @@ assert_license_link() {
   assert_same "${REPOSITORY_ROOT}/license.txt" "${path}"
 }
 
+assert_interpreter_shim() {
+  local path="$1" output
+  [[ -L "${path}" && "$(readlink -- "${path}")" == Keysharp && -x "${path}" ]] \
+    || fail "expected executable interpreter symlink: ${path} -> Keysharp"
+  output="$("${path}" '/ErrorStdOut' 'script with spaces.ahk' '' 'a"b')"
+  [[ "${output}" == $'</ErrorStdOut>\n<script with spaces.ahk>\n<>\n<a"b>' ]] \
+    || fail "interpreter shim did not preserve arguments: ${path}"
+}
+
 # Exercise the real staging, tarball and Debian layout functions without a build.
 sed -n '/^restore() {/,/^case "${mode}" in/p' "${PACKAGER}" | sed '$d' \
   > "${temporary}/package-functions.sh"
@@ -48,13 +57,14 @@ sed -n '/^restore() {/,/^case "${mode}" in/p' "${PACKAGER}" | sed '$d' \
   source "${temporary}/package-functions.sh"
   publish() {
     mkdir -p "${PUBLISH_DIR}/Keysharp" "${PUBLISH_DIR}/Keyview"
-    printf 'fake host\n' > "${PUBLISH_DIR}/Keysharp/Keysharp"
+    printf '#!/bin/sh\nprintf "<%%s>\\n" "$@"\n' > "${PUBLISH_DIR}/Keysharp/Keysharp"
     printf 'fake viewer\n' > "${PUBLISH_DIR}/Keyview/Keyview"
     printf 'fake compiled dash\n' > "${PUBLISH_DIR}/Keysharp/Keysharp.cks"
     cp "${ROOT}/license.txt" "${PUBLISH_DIR}/Keysharp/license.txt"
   }
   stage
   assert_license_link "${APP_DIR}/license.txt" ../doc/license.txt
+  assert_interpreter_shim "${APP_DIR}/AutoHotkey.exe"
   build_tarball
   assert_same "${ROOT}/README.md" "${PKG_DIR}/doc/README.md"
   assert_same "${ROOT}/license.txt" "${PKG_DIR}/doc/license.txt"
@@ -62,6 +72,7 @@ sed -n '/^restore() {/,/^case "${mode}" in/p' "${PACKAGER}" | sed '$d' \
   assert_same "${ROOT}/README.md" "${temporary}/debian/usr/share/doc/keysharp/README.md"
   assert_same "${ROOT}/license.txt" "${temporary}/debian/usr/share/doc/keysharp/copyright"
   assert_license_link "${temporary}/debian/usr/lib/keysharp/license.txt" ../../share/doc/keysharp/copyright
+  assert_interpreter_shim "${temporary}/debian/usr/lib/keysharp/AutoHotkey.exe"
 )
 mkdir -p "${temporary}/archive"
 tar -xzf "${temporary}/dist/keysharp-linux-x64.tar.gz" -C "${temporary}/archive"
@@ -69,6 +80,7 @@ archive="${temporary}/archive/keysharp-linux-x64"
 assert_same "${REPOSITORY_ROOT}/README.md" "${archive}/doc/README.md"
 assert_same "${REPOSITORY_ROOT}/license.txt" "${archive}/doc/license.txt"
 assert_license_link "${archive}/app/license.txt" ../doc/license.txt
+assert_interpreter_shim "${archive}/app/AutoHotkey.exe"
 
 mkdir -p "${temporary}/staging-stubs"
 for name in dotnet pkill dpkg-query rpm pacman apt-get dnf yum zypper pkttyagent \
@@ -93,6 +105,7 @@ staging_path="${temporary}/staging-stubs:${PATH}"
 for package in 'arch package' source-package; do
   tree="${temporary}/${package}"
   diff -r "${temporary}/debian" "${tree}" || fail "staging layouts differ: ${package}"
+  assert_interpreter_shim "${tree}/usr/lib/keysharp/AutoHotkey.exe"
   for entry in keysharp keyview; do
     [[ -x "${tree}/usr/bin/${entry}" ]] || fail "broken staged command: ${entry}"
     grep -Fq "Exec=/usr/bin/${entry} %f" "${tree}/usr/share/applications/${entry}.desktop" \
@@ -172,6 +185,7 @@ prepare_case() {
   assert_same "${archive}/70-keysharp-i2c-uaccess.rules" "${docs}/70-keysharp-i2c-uaccess.rules"
   [[ -x "${docs}/uninstall.sh" ]] || fail "${name}: installed uninstaller is not executable"
   assert_license_link "${PREFIX}/lib/keysharp/license.txt" ../../share/doc/keysharp/license.txt
+  assert_interpreter_shim "${PREFIX}/lib/keysharp/AutoHotkey.exe"
   assert_absent "${PREFIX}/README.md"
   assert_absent "${PREFIX}/license.txt"
 }

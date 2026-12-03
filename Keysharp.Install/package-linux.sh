@@ -146,6 +146,7 @@ stage() {
   mkdir -p "${APP_DIR}"
   cp -a "${PUBLISH_DIR}/Keyview/." "${APP_DIR}/"
   cp -a "${PUBLISH_DIR}/Keysharp/." "${APP_DIR}/"
+  ln -sfn Keysharp "${APP_DIR}/AutoHotkey.exe"
   install -Dm644 "${ROOT}/README.md" "${PKG_DIR}/doc/README.md"
   install -Dm644 "${ROOT}/license.txt" "${PKG_DIR}/doc/license.txt"
   rm -f -- "${APP_DIR}/license.txt"

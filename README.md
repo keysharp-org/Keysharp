@@ -77,6 +77,9 @@ Setup adds the optional `keysharp-input` and `keysharp-desktop` services and kee
 healthy compatible installations. [Linux installation](docs/install-linux.md) covers
 updates, optional components, diagnosis, portable installs, removal and VS Code.
 
+For VS Code, use the bundled `AutoHotkey.exe` compatibility shim beside `Keysharp`;
+see the [interpreter paths](docs/install-linux.md#vs-code).
+
 On NixOS, use the [NixOS guide](docs/linux-nixos.md) for a flake-based installation,
 GNOME or COSMIC setup, and source-build commands. The release installer does not
 configure NixOS services.
@@ -84,7 +87,7 @@ configure NixOS services.
 ### macOS
 
 - **Requirements:** macOS 15 or later. Download `osx-arm64` for Apple Silicon or `osx-x64` for an Intel Mac.
-- **Install:** open the **DMG** and double-click **Install Keysharp** (or run the standalone **PKG**). Apple's Installer lets you install for all users in `/Applications` (administrator password) or only for yourself in `~/Applications`. It downloads the .NET 10 runtime if needed. Under **Customize**, terminal commands and opening Keysharp afterwards are selected by default and the VS Code shim is optional. Per-user terminal commands go in `~/.local/bin`, which is added to your login shell's `PATH`; open a new Terminal window to use them.
+- **Install:** open the **DMG** and double-click **Install Keysharp** (or run the standalone **PKG**). Apple's Installer lets you install for all users in `/Applications` (administrator password) or only for yourself in `~/Applications`. It downloads the .NET 10 runtime if needed. Under **Customize**, terminal commands and opening Keysharp afterwards are selected by default. Per-user terminal commands go in `~/.local/bin`, which is added to your login shell's `PATH`; open a new Terminal window to use them.
 - **Gatekeeper:** local self-signed, ad-hoc-signed, and unsigned builds are not notarized. If macOS blocks setup, try opening it and then choose **System Settings → Privacy & Security → Open Anyway**, following [Apple's instructions](https://support.apple.com/en-us/102445). For a trusted download whose quarantine flag prevents opening, clear that flag:
 
   ```bash
@@ -101,7 +104,7 @@ configure NixOS services.
   For a per-user installation, replace `/Applications` with `"$HOME/Applications"`.
 - **Run:** `keysharp hello.ks`, or use `Keyview.app`. Keysharp requests **Input Monitoring**, **Accessibility**, and **Screen Recording** permissions as features need them — grant them in System Settings → Privacy & Security.
 - **Uninstall:** click **Uninstall Keysharp** in Keysharp's dashboard, double-click **Uninstall Keysharp** in the DMG, or run `keysharp-uninstall`. Both terminal prompts default to Yes, and the dialog defaults to **Uninstall and Delete Settings**. To keep settings, choose **Uninstall** in the dialog, answer no to deleting settings, or pass `--keep-settings` in the terminal. The .NET runtime and macOS privacy permissions are kept.
-- **VS Code:** select the compatibility shim under **Customize** during installation. Use `/Users/YOUR_USERNAME/.local/bin/AutoHotkey.exe` as the interpreter path.
+- **VS Code:** the compatibility shim is included automatically. Use `/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe` as the interpreter path, or `/Users/YOUR_USERNAME/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe` for a per-user installation.
 - **GUI editing shortcuts:** GUIs are automatically given a minimal macOS menu bar (an App menu plus the standard Edit menu), so ⌘C/⌘V/⌘X/⌘A/⌘Z work in their text controls. Add the `-AppMenu` option (e.g. `MyGui := Gui("-AppMenu")`) to opt out; it has no effect on Windows/Linux.
 
 > thqby's VS Code extension targets AutoHotkey on Windows: editing and running scripts work cross-platform, but Windows-specific debugging, help, and compiler integration do not. See the [full setup guide](docs/reference.md) for portable runs, permissions, and platform details.
