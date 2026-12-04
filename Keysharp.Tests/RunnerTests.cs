@@ -259,10 +259,8 @@ public class RunnerTests : TestRunner
 		using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 		listener.Bind(new UnixDomainSocketEndPoint(Path.Combine(directory, name)));
 		listener.Listen(1);
-		const string source = """
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
+		// C# reads directive lines inside raw strings when this platform block is disabled.
+		const string source = "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n" + """
 			try {
 				FileOpen(A_ScriptFullPath "-missing", "w")
 				ExitApp(1)
@@ -293,11 +291,7 @@ public class RunnerTests : TestRunner
 		var directory = Directory.CreateTempSubdirectory("keysharp-headless-").FullName;
 
 		using var cleanup = new TestDirectory(directory);
-		File.WriteAllText(Path.Combine(directory, "dialogs.ahk"), """
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
-			#Requires AutoHotkey v2.0
+		File.WriteAllText(Path.Combine(directory, "dialogs.ahk"), "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#Requires AutoHotkey v2.0\n" + """
 			for show in [() => MsgBox("text"), () => InputBox("prompt"), () => FileSelect(), () => DirSelect()]
 				try show()
 				catch Error as e
