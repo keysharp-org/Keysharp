@@ -4946,8 +4946,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Displays the native folder-selection dialog on every platform. Some legacy Windows folder-dialog option flags have no portable equivalent.",
-                     "tested-by":  "ControlTests/dir_select_hotkey.ahk"
+                     "notes":  "Displays the native folder-selection dialog on every platform. Some legacy Windows folder-dialog option flags have no portable equivalent. On Linux and macOS, raises Error in headless mode.",
+                     "tested-by":  "ControlTests/dir_select_hotkey.ahk; RunnerTests.DialogsRaiseAnErrorWithoutADisplay"
                  },
                  {
                      "category":  "Interop/Memory",
@@ -5338,7 +5338,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Writes text or binary data to the end of a file (first creating the file, if necessary). Writing to stdout (*) or stderr (**) uses the requested encoding, without a byte order mark.",
+                     "notes":  "Writes text or binary data to the end of a file (first creating the file, if necessary). Writing to stdout (*) or stderr (**) uses the requested encoding, without a byte order mark. On Linux and macOS, a filename beginning with \\\\.\\pipe\\ connects to a Unix domain socket of that name.",
                      "tested-by":  "file-fileappend.ahk; FileAndDirTests.StandardStreamEncoding"
                  },
                  {
@@ -5503,8 +5503,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Platform statuses inherited from curated \u0027File and directory operations\u0027; per-function validation pending. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. An omitted encoding uses A_FileEncoding; an explicit empty string uses the system ANSI encoding. A File returned straight into a member access closes after the full expression; Close() or Using releases a stored File immediately.",
-                     "tested-by":  "external-com.ahk; file-fileopen.ahk"
+                     "notes":  "Platform statuses inherited from curated \u0027File and directory operations\u0027; per-function validation pending. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. An omitted encoding uses A_FileEncoding; an explicit empty string uses the system ANSI encoding. A File returned straight into a member access closes after the full expression; Close() or Using releases a stored File immediately. On Linux and macOS, a filename beginning with \\\\.\\pipe\\ connects to a Unix domain socket of that name.",
+                     "tested-by":  "external-com.ahk; file-fileopen.ahk; RunnerTests.ScriptRunsFromSocketNamedAsPipe"
                  },
                  {
                      "category":  "FileSystem",
@@ -5717,8 +5717,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Retrieves the contents of a file. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding.",
-                     "tested-by":  "assign-multiline.ahk"
+                     "notes":  "Retrieves the contents of a file. An encoding name which cannot be resolved raises a ValueError rather than falling back to another encoding. On Linux and macOS, a filename beginning with \\\\.\\pipe\\ connects to a Unix domain socket of that name.",
+                     "tested-by":  "assign-multiline.ahk; RunnerTests.ScriptRunsFromSocketNamedAsPipe"
                  },
                  {
                      "category":  "FileSystem",
@@ -5750,8 +5750,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Displays the native open/save file dialog, including cancellation and multiple selection, on every platform.",
-                     "tested-by":  "ControlTests/copy_image_to_clipboard.ahk"
+                     "notes":  "Displays the native open/save file dialog, including cancellation and multiple selection, on every platform. On Linux and macOS, raises Error in headless mode.",
+                     "tested-by":  "ControlTests/copy_image_to_clipboard.ahk; RunnerTests.DialogsRaiseAnErrorWithoutADisplay"
                  },
                  {
                      "category":  "FileSystem",
@@ -7061,8 +7061,8 @@
                      "linux_x11":  "partial",
                      "linux_wayland":  "partial",
                      "macos":  "partial",
-                     "notes":  "Displays an input box with Password, W/H sizing and T timeout options on every platform. Linux and macOS dialogs are fixed-size. Explicit X/Y placement on Wayland requires a keysharp-desktop backend with window movement support. Omitted axes retain compositor placement; omitting both coordinates leaves placement entirely to the compositor. Without movement support, all placement follows compositor policy. On X11 and macOS, omitting both coordinates keeps the toolkit default placement.",
-                     "tested-by":  "gui-inputbox-position.ahk; Gui/guitest.ks"
+                     "notes":  "Displays an input box with Password, W/H sizing and T timeout options on every platform. Linux and macOS dialogs are fixed-size. Explicit X/Y placement on Wayland requires a keysharp-desktop backend with window movement support. Omitted axes retain compositor placement; omitting both coordinates leaves placement entirely to the compositor. Without movement support, all placement follows compositor policy. On X11 and macOS, omitting both coordinates keeps the toolkit default placement. On Linux and macOS, raises Error in headless mode.",
+                     "tested-by":  "gui-inputbox-position.ahk; Gui/guitest.ks; RunnerTests.DialogsRaiseAnErrorWithoutADisplay"
                  },
                  {
                      "category":  "Input/Automation",
@@ -9027,8 +9027,8 @@
                      "linux_x11":  "partial",
                      "linux_wayland":  "partial",
                      "macos":  "partial",
-                     "notes":  "Displays the specified text in a small window containing one or more buttons. Option values 6, 768, 4096, 8192, 262144 and 16384 are not supported on any platform (there is no help button), and when a timeout or an owner window is used the text is right justified. On Linux and macOS the toolkit offers only the OK, OK/Cancel, Yes/No and Yes/No/Cancel button sets, so button options 2 (Abort/Retry/Ignore), 5 (Retry/Cancel) and 6 (Cancel/Try Again/Continue) are unavailable there and fall back to OK. The four icon options behave the same everywhere. The OK result uses AHK casing on every platform.",
-                     "tested-by":  "ControlTests/control_add_delete_item.ahk"
+                     "notes":  "Displays the specified text in a small window containing one or more buttons. Option values 6, 768, 4096, 8192, 262144 and 16384 are not supported on any platform (there is no help button), and when a timeout or an owner window is used the text is right justified. On Linux and macOS the toolkit offers only the OK, OK/Cancel, Yes/No and Yes/No/Cancel button sets, so button options 2 (Abort/Retry/Ignore), 5 (Retry/Cancel) and 6 (Cancel/Try Again/Continue) are unavailable there and fall back to OK. The four icon options behave the same everywhere. The OK result uses AHK casing on every platform. On Linux and macOS, raises Error in headless mode.",
+                     "tested-by":  "ControlTests/control_add_delete_item.ahk; RunnerTests.DialogsRaiseAnErrorWithoutADisplay"
                  },
                  {
                      "category":  "Core Language",
@@ -9420,7 +9420,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Checks a script file or script text for syntax errors in the calling process with the optional parser component, as the --validate-syntax switch does, without compiling it or using the daemon. Returns {IsValid, Errors, Warnings}, the last two Arrays of messages prefixed with file and line. Raises an Error if the parser component is not installed.",
+                     "notes":  "Checks a script file or script text for syntax errors in the calling process with the optional parser component, as the --validate-syntax switch does, without compiling it or using the daemon. Returns {IsValid, Errors, Warnings}, the last two Arrays of messages prefixed with file and line. Raises an Error if the parser component is not installed. A \\\\.\\pipe\\Name source path reads a Windows named pipe, or a Unix domain socket with that filename on Linux and macOS.",
                      "tested-by":  "DirectiveTests.CompileScriptCSharp; ScriptingComponentTests.cs"
                  },
                  {
@@ -9431,7 +9431,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Compiles a script file or script text in memory with the optional compiler component, as the --validate switch does, without running or writing it; this also catches lowering and C# errors. When daemon use is enabled, prefers an existing compatible daemon without starting one, falling back to local compilation when unavailable. Never restores packages. Returns {IsValid, Errors, Warnings}. Local compilation raises an Error if the compiler component is not installed.",
+                     "notes":  "Compiles a script file or script text in memory with the optional compiler component, as the --validate switch does, without running or writing it; this also catches lowering and C# errors. When daemon use is enabled, prefers an existing compatible daemon without starting one, falling back to local compilation when unavailable. Never restores packages. Returns {IsValid, Errors, Warnings}. Local compilation raises an Error if the compiler component is not installed. A \\\\.\\pipe\\Name source path reads a Windows named pipe, or a Unix domain socket with that filename on Linux and macOS.",
                      "tested-by":  "DirectiveTests.CompileScriptCSharp; ScriptingComponentTests.cs; DaemonCompilationTests.ExistingDaemonAndLocalFallback"
                  },
                  {
@@ -10161,7 +10161,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Executes script source text/file in a child process and returns a ScriptProcess. Async controls waiting independently of the optional exit Callback, which runs on the caller\u0027s scheduler. All three standard streams are redirected. Compiled source is streamed to the child without a temporary assembly file; StdIn remains available for script input and closing it supplies end-of-file. A source file keeps its original script path. Source compilation prefers an existing compatible daemon when enabled, without starting one, and falls back to local compilation when unavailable or packages need restoring. Requires the optional compiler component at runtime; compiled artifacts detect this call and include the component unless it is explicitly excluded.",
+                     "notes":  "Executes script source text/file in a child process and returns a ScriptProcess. Async controls waiting independently of the optional exit Callback, which runs on the caller\u0027s scheduler. All three standard streams are redirected. Compiled source is streamed to the child without a temporary assembly file; StdIn remains available for script input and closing it supplies end-of-file. A source file keeps its original script path. Source compilation prefers an existing compatible daemon when enabled, without starting one, and falls back to local compilation when unavailable or packages need restoring. Requires the optional compiler component at runtime; compiled artifacts detect this call and include the component unless it is explicitly excluded. A \\\\.\\pipe\\Name source path reads a Windows named pipe, or a Unix domain socket with that filename on Linux and macOS.",
                      "tested-by":  "ProcessTests.ProcessRunScript; process-runscript.ahk; external-com.ahk; DaemonCompilationTests.ExistingDaemonAndLocalFallback; ProgramTransportTests"
                  },
                  {

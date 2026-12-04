@@ -146,7 +146,8 @@ internal sealed class CompileInputs : IDisposable
 		if (current.Value == null || path.IsNamedPipe())
 		{
 			if (current.Value != null) Incomplete();
-			return System.IO.File.ReadAllText(path, encoding ?? Encoding.UTF8);
+			using var source = new StreamReader(FilePaths.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read), encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+			return source.ReadToEnd();
 		}
 		var bytes = ReadRecorded(path);
 		var name = ResolvePath(path);
@@ -165,7 +166,7 @@ internal sealed class CompileInputs : IDisposable
 	{
 		try
 		{
-			using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+			using var file = FilePaths.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
 			if (!file.CanSeek || file.Length == 0)
 			{
 				using var stream = new MemoryStream();

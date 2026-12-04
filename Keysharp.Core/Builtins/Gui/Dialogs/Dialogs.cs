@@ -36,6 +36,19 @@ namespace Keysharp.Builtins
 
 		private static T RunInterruptibleDialog<T>(Func<T> func)
 		{
+#if !WINDOWS
+			// Report the missing display before Eto tries to create a dialog.
+			if (Script.IsHeadless)
+			{
+				_ = Errors.ErrorOccurred("The dialog could not be displayed, as the script is running without a display."
+#if LINUX
+					+ (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
+						? " Neither DISPLAY nor WAYLAND_DISPLAY is set." : "")
+#endif
+				);
+				return default;
+			}
+#endif
 			var script = Script.TheScript;
 			using var scope = Keysharp.Internals.Flow.BeginDialogInterruptibilityScope();
 #if OSX
@@ -418,7 +431,7 @@ namespace Keysharp.Builtins
 
 				var selected = ShowEtoDialog(token => select.ShowDialogAsync(GetEtoDialogOwner(), token));
 				return selected == Eto.Forms.DialogResult.Ok ? select.Directory ?? "" : "";
-			});
+			}) ?? "";
 #endif
 		}
 
@@ -650,7 +663,7 @@ namespace Keysharp.Builtins
 				}
 			}
 
-			return files;
+			return files ?? DefaultObject;
 		}
 
 		internal static string FixFilters(string filter)
@@ -1086,7 +1099,7 @@ namespace Keysharp.Builtins
 				{
 					script.nMessageBoxes--;
 				}
-			});
+			}) ?? "";
 #endif
 		}
 

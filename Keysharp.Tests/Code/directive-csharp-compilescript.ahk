@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #import KS
@@ -41,6 +42,12 @@ try
 
 	AssertEq(ErrorsOf(Ks.CompileScript(WriteScript("#NoTrayIcon`n#CSharp`npublic static long F() => 42;`n#EndCSharp`nF()`n", "good"))), "", A_LineNumber)
 	AssertEq(ErrorsOf(Ks.CompileScript(WriteScript("#NoTrayIcon`nx := 1`n", "plain"))), "", A_LineNumber)
+
+	; A pipe-like literal is source text, including after a leading block comment.
+	for source in ['value := "x/\\.\pipe\name"', '/* source */value := "x/\\.\pipe\name"'] {
+		AssertEq(ErrorsOf(Ks.ValidateScript(source)), "", A_LineNumber)
+		AssertEq(ErrorsOf(Ks.CompileScript(source)), "", A_LineNumber)
+	}
 
 	; %A_ScriptName% in an #Include names the compiled script, and the compiling script keeps its own identity.
 	FileAppend("y := 2`n", csDir "/withinc.ks.inc")

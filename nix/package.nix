@@ -157,6 +157,14 @@ buildDotnetModule rec {
     ln -s Keyview "$out/lib/keysharp/keyview"
     mkdir -p "$out/bin"
 
+    # The editor shim starts the wrapper beside it, which sets what Keysharp needs to run. The tools are named in
+    # full, as a shell given no PATH finds neither on NixOS.
+    install -m755 Keysharp.Install/editor-shim.sh "$out/bin/Keysharp.exe"
+    substituteInPlace "$out/bin/Keysharp.exe" \
+      --replace-fail 'awk -v' '${gawk}/bin/awk -v' \
+      --replace-fail '$(readlink ' '$(${coreutils}/bin/readlink ' \
+      --replace-fail '/Keysharp" "$@"' '/keysharp" "$@"'
+
     install -Dm644 Keysharp.Install/linux/keysharp.desktop \
       "$out/share/applications/keysharp.desktop"
     install -Dm644 Keysharp.Install/linux/keyview.desktop \

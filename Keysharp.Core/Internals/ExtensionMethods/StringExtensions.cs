@@ -6,13 +6,18 @@ namespace System
 	/// </summary>
 	public static class StringExtensions
 	{
-		// File.Exists and Directory.Exists connect to named pipes and consume the connection carrying the source.
-		internal static bool IsNamedPipe(this string path) =>
-#if WINDOWS
-			path.AsSpan().StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase);
-#else
-			false;
+		// Windows existence checks consume a pipe connection. On Unix, Node uses the pipe name as a socket filename.
+		internal static bool IsNamedPipe(this string path)
+		{
+			var name = path.AsSpan();
+#if !WINDOWS
+			var start = name.LastIndexOf('/') + 1;
+			if (start > 0)
+				// Unix existence checks are safe, and distinguish paths from source containing a pipe-like string.
+				return name[start..].StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase) && File.Exists(path);
 #endif
+			return name.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase);
+		}
 
 		/// <summary>
 		/// Provides an easy way to iterate through the lines of a string without using as much memory as <see cref="string.Split"/>.<br/>

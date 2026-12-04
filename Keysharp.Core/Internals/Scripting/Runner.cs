@@ -894,7 +894,7 @@ namespace Keysharp.Internals.Scripting
 			if (!ScriptingComponentRegistry.TryGetSyntaxValidator(out var validator, out var componentFailure))
 				return Message(componentFailure, true);
 
-			var source = command.FromStdin ? command.ScriptName : File.ReadAllText(command.ScriptName);
+			var source = command.FromStdin ? command.ScriptName : CompileInputs.ReadAllText(command.ScriptName);
 			var result = validator.ValidateSyntax(new Keysharp.Components.Scripting.ScriptSyntaxValidationRequest
 			{
 				SourceText = source,

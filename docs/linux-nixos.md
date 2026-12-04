@@ -83,6 +83,10 @@ Both X11 and Wayland clients are included; you do not select a session type. Key
 
 For COSMIC, use NixOS's standard `services.desktopManager.cosmic.enable` module, which configures its portals. See [COSMIC setup and limitations](linux-cosmic.md).
 
+## VS Code
+
+For thqby's AutoHotkey v2 extension, set the interpreter path to `/run/current-system/sw/bin/Keysharp.exe`, and use the same path as the `runtime` of vscode-autohotkey-debug. It is the compatibility shim other Linux packages carry, and starts the `keysharp` command beside it. See [Linux installation](install-linux.md#vs-code).
+
 ## Build and develop
 
 From a Keysharp checkout:

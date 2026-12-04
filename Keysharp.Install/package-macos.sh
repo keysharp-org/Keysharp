@@ -312,7 +312,7 @@ stage_payload() {
   set_bundle_metadata "${PKG_ROOT}/Applications/Keyview.app"
   clean_app_bundle "${PKG_ROOT}/Applications/Keysharp.app"
   clean_app_bundle "${PKG_ROOT}/Applications/Keyview.app"
-  ln -sfn Keysharp "${PKG_ROOT}/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe"
+  install -m 0755 "${ROOT}/Keysharp.Install/editor-shim.sh" "${PKG_ROOT}/Applications/Keysharp.app/Contents/MacOS/Keysharp.exe"
 
   install -m 0644 "${MACOS_DIR}/uninstall.sh" "${PKG_ROOT}/Applications/Keysharp.app/Contents/Resources/"
 }

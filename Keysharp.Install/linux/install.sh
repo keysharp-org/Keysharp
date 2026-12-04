@@ -161,7 +161,7 @@ set_mime_default() {
 normalize_root_app_permissions() {
   find "${APP_DIR_TARGET}" -type d -exec chmod 0755 {} +
   find "${APP_DIR_TARGET}" -type f -exec chmod 0644 {} +
-  for exe in Keysharp Keyview; do
+  for exe in Keysharp Keysharp.exe Keyview; do
     if [[ -f "${APP_DIR_TARGET}/${exe}" ]]; then
       chmod 0755 "${APP_DIR_TARGET}/${exe}"
     fi

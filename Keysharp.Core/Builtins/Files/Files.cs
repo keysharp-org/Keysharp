@@ -1113,14 +1113,7 @@ namespace Keysharp.Builtins
 			try
 			{
 				// Shared for writing and deletion, so that a log another process holds open can be read.
-				using var stream = new FileStream(file, new FileStreamOptions
-				{
-					Mode = FileMode.Open,
-					Access = FileAccess.Read,
-					Share = FileShare.ReadWrite | FileShare.Delete,
-					Options = FileOptions.SequentialScan,
-					BufferSize = 0
-				});
+				using var stream = FilePaths.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.SequentialScan);
 				// As AutoHotkey reads it, mN is a count of bytes, and a negative one is no limit.
 				var limit = max < 0 ? long.MaxValue : max;
 				string text;

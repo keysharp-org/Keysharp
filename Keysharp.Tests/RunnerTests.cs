@@ -247,6 +247,78 @@ public class RunnerTests : TestRunner
 		Assert.That(output.ToString(), Is.EqualTo("startup,pass"));
 	}
 
+#if !WINDOWS
+	// Node-based editors use a Windows pipe name for a Unix socket and separate source and reply connections.
+	[Test, Category("Internal"), Category("Curated")]
+	public void ScriptRunsFromSocketNamedAsPipe()
+	{
+		const string name = @"\\.\pipe\keysharp-test";
+		var directory = Directory.CreateTempSubdirectory("keysharp-pipe-").FullName;
+
+		using var cleanup = new TestDirectory(directory);
+		using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+		listener.Bind(new UnixDomainSocketEndPoint(Path.Combine(directory, name)));
+		listener.Listen(1);
+		const string source = """
+			#ErrorStdOut
+			#Warn StdOut
+			#Warn All, StdOut
+			try {
+				FileOpen(A_ScriptFullPath "-missing", "w")
+				ExitApp(1)
+			} catch OSError {
+			}
+			read := FileRead(A_ScriptFullPath, "UTF-8")
+			FileOpen(A_ScriptFullPath, "w", "UTF-8-RAW").Write(read "|" A_ScriptFullPath "|" A_Args[1])
+			""";
+		var served = Task.Run(() =>
+		{
+			foreach (var text in new[] { source, "read" })
+				using (var connection = new NetworkStream(listener.Accept(), ownsSocket: true))
+					connection.Write(Encoding.UTF8.GetBytes(text));
+
+			using var answer = new StreamReader(new NetworkStream(listener.Accept(), ownsSocket: true));
+			return answer.ReadToEnd();
+		});
+		var result = TestProcess.Run(TestProcess.Launcher, directory, ["/ErrorStdOut", name, "argument"]);
+		Assert.That(result.ExitCode, Is.Zero, result.Error);
+		Assert.That(served.Wait(10000), Is.True, "the script did not connect three times");
+		Assert.That(served.Result, Is.EqualTo($"read|{Path.Combine(directory, name)}|argument"));
+		Assert.That(File.Exists(Path.Combine(directory, name + "-missing")), Is.False);
+	}
+
+	[Test, Category("Internal"), Category("Curated")]
+	public void DialogsRaiseAnErrorWithoutADisplay()
+	{
+		var directory = Directory.CreateTempSubdirectory("keysharp-headless-").FullName;
+
+		using var cleanup = new TestDirectory(directory);
+		File.WriteAllText(Path.Combine(directory, "dialogs.ahk"), """
+			#ErrorStdOut
+			#Warn StdOut
+			#Warn All, StdOut
+			#Requires AutoHotkey v2.0
+			for show in [() => MsgBox("text"), () => InputBox("prompt"), () => FileSelect(), () => DirSelect()]
+				try show()
+				catch Error as e
+					FileAppend(Type(e) ": " e.Message "`n", "*")
+			ContinueDialogError(e, mode) {
+				FileAppend(Type(e) ":" mode "`n", "*")
+				return -1
+			}
+			OnError(ContinueDialogError)
+			for show in [() => MsgBox("text"), () => FileSelect(), () => DirSelect()]
+				FileAppend(show() == "" ? "empty`n" : "nonempty`n", "*")
+			""");
+		var result = TestProcess.Run(TestProcess.Launcher, directory, ["dialogs.ahk"]);
+		Assert.That(result.ExitCode, Is.Zero, result.Error);
+		var lines = result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+		Assert.That(lines, Has.Length.EqualTo(10), result.Output);
+		Assert.That(lines.Take(4), Has.All.StartsWith("Error: The dialog could not be displayed, as the script is running without a display."));
+		Assert.That(lines.Skip(4), Is.EqualTo(new[] { "Error:Return", "empty", "Error:Return", "empty", "Error:Return", "empty" }));
+	}
+#endif
+
 	[Test, Category("Misc")]
 	public void ErrorStdOutRouting()
 	{

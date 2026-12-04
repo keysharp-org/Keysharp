@@ -220,17 +220,26 @@ The uninstallers retain shared permission grants under
 ## VS Code
 
 For thqby's AutoHotkey v2 extension, set the interpreter path to the bundled
-`AutoHotkey.exe` compatibility symlink beside `Keysharp`. Packages and portable
+`Keysharp.exe` compatibility shim beside `Keysharp`. Packages and portable
 archives include it automatically:
 
 | Installation | Interpreter path |
 |---|---|
-| Distribution package | `/usr/lib/keysharp/AutoHotkey.exe` |
-| System-wide tar installer | `/usr/local/lib/keysharp/AutoHotkey.exe` |
-| Per-user tar installer | `/home/YOUR_USERNAME/.local/lib/keysharp/AutoHotkey.exe` |
-| Custom `PREFIX` | `<prefix>/lib/keysharp/AutoHotkey.exe` |
+| Distribution package | `/usr/lib/keysharp/Keysharp.exe` |
+| System-wide tar installer | `/usr/local/lib/keysharp/Keysharp.exe` |
+| Per-user tar installer | `/home/YOUR_USERNAME/.local/lib/keysharp/Keysharp.exe` |
+| Custom `PREFIX` | `<prefix>/lib/keysharp/Keysharp.exe` |
+| NixOS module | `/run/current-system/sw/bin/Keysharp.exe` |
 
-For a portable archive, use the absolute path to its extracted `app/AutoHotkey.exe`.
+For a portable archive, use the absolute path to its extracted `app/Keysharp.exe`.
 
-Windows-specific debugging, help and compiler integration are unavailable.
+The shim forwards arguments to `Keysharp`. Both extensions expect `.exe` paths:
+thqby's filters interpreter paths by that suffix, and vscode-autohotkey-debug
+adds it when `runtime` has no extension. The shim also restores environment
+variables renamed to lower case by vscode-autohotkey-debug, including those
+needed to connect to the display.
+
+Debugging uses vscode-autohotkey-debug with the same path as its `runtime`; see
+[Debugging scripts](reference.md#debugging-scripts). The help and compiler
+integration of thqby's extension are for Windows and are unavailable.
 [Build instructions](building.md) are separate from installation.

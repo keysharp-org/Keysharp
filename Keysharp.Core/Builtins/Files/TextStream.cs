@@ -160,7 +160,7 @@ namespace Keysharp.Builtins
 				TextStreamMode.Write => (FileMode.Create, FileAccess.Write),
 				_ => (FileMode.OpenOrCreate, FileAccess.ReadWrite)
 			};
-			var file = new FileStream(path, fileMode, access, share);
+			var file = FilePaths.Open(path, fileMode, access, share);
 
 			try
 			{

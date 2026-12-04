@@ -192,9 +192,9 @@ The capability names match those used by `#Requires capability` and `RequestCapa
 
 #### VS Code extension
 
-For thqby's **AutoHotkey v2 Language Support** VS Code extension, use the bundled `AutoHotkey.exe` compatibility symlink beside `Keysharp`. Packages and portable archives include it automatically. Set the interpreter path to `/usr/lib/keysharp/AutoHotkey.exe` for a distribution package, `/usr/local/lib/keysharp/AutoHotkey.exe` for a system-wide tar installation, or `/home/YOUR_USERNAME/.local/lib/keysharp/AutoHotkey.exe` for a per-user tar installation. Custom prefixes and portable archives are covered in [Linux installation](install-linux.md#vs-code).
+For thqby's **AutoHotkey v2 Language Support** VS Code extension, use the bundled `Keysharp.exe` compatibility shim beside `Keysharp`. Packages and portable archives include it automatically. Set the interpreter path to `/usr/lib/keysharp/Keysharp.exe` for a distribution package, `/usr/local/lib/keysharp/Keysharp.exe` for a system-wide tar installation, or `/home/YOUR_USERNAME/.local/lib/keysharp/Keysharp.exe` for a per-user tar installation. Custom prefixes and portable archives are covered in [Linux installation](install-linux.md#vs-code).
 
-The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features; Windows-specific debugging, help, and compiler integration will not work.
+The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features. Debugging uses vscode-autohotkey-debug with the same path as its `runtime`; see [Debugging scripts](#debugging-scripts). The extension's help and compiler integration will not work.
 
 ### Building from source on Linux
 * Install the .NET 10 SDK (not just the runtime) as described in "Installing on Linux"
@@ -249,7 +249,7 @@ Under **Customize** you can choose:
 - **Terminal commands** (selected by default): `keysharp`, `keyview` and `keysharp-uninstall` in `/usr/local/bin`, or in `~/.local/bin` for a per-user installation. The installer adds `~/.local/bin` to your login shell's `PATH` with a line marked `# Added by Keysharp`; open a new Terminal window to use the commands.
 - **Open Keysharp when done** (selected by default): opens the dashboard.
 
-The `AutoHotkey.exe` compatibility symlink is included automatically in `Keysharp.app/Contents/MacOS`, beside the `Keysharp` executable.
+The `Keysharp.exe` compatibility shim is included automatically in `Keysharp.app/Contents/MacOS`, beside the `Keysharp` executable.
 
 Installing prepares the .NET runtime before stopping Keysharp scripts and Keyview running from the chosen destination and replacing the apps. A runtime download failure leaves the existing apps in place. To update, or to add an option later, run a newer installer and choose the same destination.
 
@@ -278,9 +278,9 @@ sudo ln -sf /Applications/Keyview.app/Contents/MacOS/Keyview /usr/local/bin/keyv
 
 Without terminal commands, use `Keyview.app` to write and run scripts. Keyview finds the sibling `Keysharp` binary automatically. The app bundles can also run from any folder without the installer when a .NET 10 runtime is installed globally or supplied through `DOTNET_ROOT`.
 
-For thqby's **AutoHotkey v2 Language Support** VS Code extension, set the interpreter path to `/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe`, or `/Users/YOUR_USERNAME/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe` for a per-user installation. For a portable app bundle, use the absolute path to `Keysharp.app/Contents/MacOS/AutoHotkey.exe` where you keep the app.
+For thqby's **AutoHotkey v2 Language Support** VS Code extension, set the interpreter path to `/Applications/Keysharp.app/Contents/MacOS/Keysharp.exe`, or `/Users/YOUR_USERNAME/Applications/Keysharp.app/Contents/MacOS/Keysharp.exe` for a per-user installation. For a portable app bundle, use the absolute path to `Keysharp.app/Contents/MacOS/Keysharp.exe` where you keep the app.
 
-The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features; Windows-specific debugging, help, and compiler integration will not work.
+The extension is designed for AutoHotkey on Windows, so static language features and running scripts are the most compatible features. Debugging uses vscode-autohotkey-debug with the same path as its `runtime`; see [Debugging scripts](#debugging-scripts). The extension's help and compiler integration will not work.
 
 #### macOS permissions
 
@@ -489,7 +489,7 @@ Controlling another application needs **Automation** permission, granted per tar
 
 ## Debugging scripts
 
-`Keysharp.exe /Debug[=host:port] Script.ahk` runs a script from source under a DBGp client such as [vscode-autohotkey-debug](https://github.com/zero-plusplus/vscode-autohotkey-debug), as AutoHotkey's `/Debug` does. [Interactive Debugging](https://keysharp-org.github.io/KeysharpDocs/Scripts.htm#idebug) describes the setup and what a client can do. For vscode-autohotkey-debug, set `runtime` in the launch configuration to `Keysharp.exe`.
+`Keysharp.exe /Debug[=host:port] Script.ahk` runs a script from source under a DBGp client such as [vscode-autohotkey-debug](https://github.com/zero-plusplus/vscode-autohotkey-debug), as AutoHotkey's `/Debug` does. [Interactive Debugging](https://keysharp-org.github.io/KeysharpDocs/Scripts.htm#idebug) describes the setup and what a client can do. For vscode-autohotkey-debug, set `runtime` in the launch configuration to `Keysharp.exe`. On Linux and macOS, use the full path of the packaged `Keysharp.exe` shim beside `Keysharp`; it restores environment variables renamed to lower case by the extension.
 
 * `/Debug` compiles the script with a checkpoint before each statement and function return, and publishes every function's variables. A normal run's code is unchanged.
 * `Keysharp.exe --attach[=host:port] <PID|WinTitle>` connects a script already running with `/Debug` to a debugger, in place of AutoHotkey's `AHK_ATTACH_DEBUGGER` message, which Keysharp does not handle. The target is the script's process ID, or a WinTitle that one of its windows matches, hidden windows included. The script connects when it has no debugger, as after its IDE detached, disconnected or was not listening at startup, and stops at its next statement. vscode-autohotkey-debug's attach configuration cannot be used: it lists running scripts by their `ahk_class AutoHotkey` windows, which Keysharp's windows are not, and cancels when it finds none.
@@ -508,6 +508,8 @@ Controlling another application needs **Automation** permission, granted per tar
 ## Differences
 
 ### Behaviors and Functionality
+
+* On Linux and macOS, script source paths and `--include` accept Unix domain sockets whose file names begin with `\\.\pipe\`. `FileOpen`, `FileRead` and `FileAppend` connect to the same paths. This supports editor probes which use Windows pipe names. Directive paths in `#Include`, `#Import` and `#CSharp` still normalize backslashes as directory separators and cannot name these sockets.
 * Linux support is partial. See [Linux Platform Support](#linux-platform-support) above for a detailed breakdown by display server and compositor.
 	+ Control commands only work on windows created by the running Keysharp process. This is because "controls" don't exist in Linux the same way they do in Windows.
 		+ As an alternative it's recommended to use [AtSpi.ks](https://github.com/keysharp-org/Keysharp/blob/master/Keysharp/Scripts/AtSpi.ks): running it directly displays AtSpiViewer which can be used to inspect windows, and it also contains methods to manipulate windows and controls similarly to Acc/UIA in Windows.

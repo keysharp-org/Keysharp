@@ -931,7 +931,7 @@ namespace Keysharp.Builtins
 			var isFile = text.IsNamedPipe() || File.Exists(text);
 			var result = validator.ValidateSyntax(new Keysharp.Components.Scripting.ScriptSyntaxValidationRequest
 			{
-				SourceText = isFile ? File.ReadAllText(text) : text,
+				SourceText = isFile ? CompileInputs.ReadAllText(text) : text,
 				ScriptPath = isFile ? text : null,
 				IncludeDirectory = isFile ? Path.GetDirectoryName(Path.GetFullPath(text)) : null,
 			});

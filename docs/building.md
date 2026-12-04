@@ -105,9 +105,9 @@ Build-only project references restore the bundled components without adding thei
 parser, compiler or package-provider dependencies to the application's runtime
 dependency graph. The packagers need no separate component restore step.
 
-Linux and macOS packages include an `AutoHotkey.exe` compatibility symlink beside
-the `Keysharp` executable. On macOS, the link is included in the app bundle before
-signing.
+Linux and macOS packages include a `Keysharp.exe` compatibility shim beside the
+`Keysharp` executable: the script `Keysharp.Install/editor-shim.sh`. On macOS, it
+is added to the app bundle before signing.
 
 macOS packaging uses Apple's `pkgbuild`, `productbuild` and `hdiutil`. The PKG
 installs the apps for all users or only the current user, and its optional

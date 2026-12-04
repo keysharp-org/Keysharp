@@ -77,7 +77,7 @@ Setup adds the optional `keysharp-input` and `keysharp-desktop` services and kee
 healthy compatible installations. [Linux installation](docs/install-linux.md) covers
 updates, optional components, diagnosis, portable installs, removal and VS Code.
 
-For VS Code, use the bundled `AutoHotkey.exe` compatibility shim beside `Keysharp`;
+For VS Code, use the bundled `Keysharp.exe` compatibility shim beside `Keysharp`;
 see the [interpreter paths](docs/install-linux.md#vs-code).
 
 On NixOS, use the [NixOS guide](docs/linux-nixos.md) for a flake-based installation,
@@ -104,10 +104,10 @@ configure NixOS services.
   For a per-user installation, replace `/Applications` with `"$HOME/Applications"`.
 - **Run:** `keysharp hello.ks`, or use `Keyview.app`. Keysharp requests **Input Monitoring**, **Accessibility**, and **Screen Recording** permissions as features need them — grant them in System Settings → Privacy & Security.
 - **Uninstall:** click **Uninstall Keysharp** in Keysharp's dashboard, double-click **Uninstall Keysharp** in the DMG, or run `keysharp-uninstall`. Both terminal prompts default to Yes, and the dialog defaults to **Uninstall and Delete Settings**. To keep settings, choose **Uninstall** in the dialog, answer no to deleting settings, or pass `--keep-settings` in the terminal. The .NET runtime and macOS privacy permissions are kept.
-- **VS Code:** the compatibility shim is included automatically. Use `/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe` as the interpreter path, or `/Users/YOUR_USERNAME/Applications/Keysharp.app/Contents/MacOS/AutoHotkey.exe` for a per-user installation.
+- **VS Code:** the compatibility shim is included automatically. Use `/Applications/Keysharp.app/Contents/MacOS/Keysharp.exe` as the interpreter path, or `/Users/YOUR_USERNAME/Applications/Keysharp.app/Contents/MacOS/Keysharp.exe` for a per-user installation.
 - **GUI editing shortcuts:** GUIs are automatically given a minimal macOS menu bar (an App menu plus the standard Edit menu), so ⌘C/⌘V/⌘X/⌘A/⌘Z work in their text controls. Add the `-AppMenu` option (e.g. `MyGui := Gui("-AppMenu")`) to opt out; it has no effect on Windows/Linux.
 
-> thqby's VS Code extension targets AutoHotkey on Windows: editing and running scripts work cross-platform, but Windows-specific debugging, help, and compiler integration do not. See the [full setup guide](docs/reference.md) for portable runs, permissions, and platform details.
+> thqby's VS Code extension targets AutoHotkey on Windows: editing and running scripts work cross-platform, and debugging works through [vscode-autohotkey-debug](docs/reference.md#debugging-scripts), but the extension's own help and compiler integration do not. See the [full setup guide](docs/reference.md) for portable runs, permissions, and platform details.
 
 ## Platform Compatibility
 

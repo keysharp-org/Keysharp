@@ -125,7 +125,7 @@ verify_dash_present() {
 normalize_app_permissions() {
   find "${APP_DIR}" -type d -exec chmod 0755 {} +
   find "${APP_DIR}" -type f -exec chmod 0644 {} +
-  chmod 0755 "${APP_DIR}/Keysharp" "${APP_DIR}/Keyview"
+  chmod 0755 "${APP_DIR}/Keysharp" "${APP_DIR}/Keysharp.exe" "${APP_DIR}/Keyview"
 }
 
 verify_no_local_paths() {
@@ -146,7 +146,7 @@ stage() {
   mkdir -p "${APP_DIR}"
   cp -a "${PUBLISH_DIR}/Keyview/." "${APP_DIR}/"
   cp -a "${PUBLISH_DIR}/Keysharp/." "${APP_DIR}/"
-  ln -sfn Keysharp "${APP_DIR}/AutoHotkey.exe"
+  install -m 0755 "${ROOT}/Keysharp.Install/editor-shim.sh" "${APP_DIR}/Keysharp.exe"
   install -Dm644 "${ROOT}/README.md" "${PKG_DIR}/doc/README.md"
   install -Dm644 "${ROOT}/license.txt" "${PKG_DIR}/doc/license.txt"
   rm -f -- "${APP_DIR}/license.txt"
