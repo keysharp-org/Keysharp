@@ -3,6 +3,14 @@
 #Warn StdOut
 #Warn All, StdOut
 #Include <assert>
+#Import Ks { RequestCapabilities }
+
+; An uncaught error ends the test even while its windows keep the script running.
+OnError(ExitOnError)
+ExitOnError(e, *) {
+    FileAppend "fail: " e.Message " at line " e.Line "`n", "*"
+    ExitApp 1
+}
 
 #if WINDOWS
 ; Gui.Opt changes an existing window in place, as AutoHotkey does, so a script that keyed anything by the Hwnd
@@ -612,7 +620,7 @@ win.Destroy()
 
 #if LINUX
 ; Plain windows keep their Gui handles when queried by the compositor, including after a remap.
-if EnvGet("XDG_SESSION_TYPE") == "wayland" && WinGetList().Length {
+if EnvGet("XDG_SESSION_TYPE") == "wayland" && RequestCapabilities().WindowMonitoring == "Granted" && WinGetList().Length {
 	queryTitle := "Plain own windows " A_TickCount
 	firstQueryGui := Gui(, queryTitle)
 	secondQueryGui := Gui(, queryTitle)

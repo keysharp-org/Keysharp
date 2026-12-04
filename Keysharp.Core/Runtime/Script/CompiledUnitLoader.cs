@@ -17,6 +17,27 @@ public static class CompiledUnitLoader
 	/// rule for the platform. It is here because a run-time import compiles in the compiler component's own copy.</summary>
 	internal static bool? MergingOverride { get; set; }
 
+	/// <summary>Whether a program loads into a context that can be unloaded, which only tests set: they load hundreds of
+	/// programs into one process. A script's process ends with its program, and collectible code reaches its statics
+	/// more slowly.</summary>
+	internal static bool UnloadablePrograms { get; set; }
+
+	/// <summary>
+	/// Unloads the program of a script that has ended, which was loaded while <see cref="UnloadablePrograms"/> was set; it is
+	/// collected once nothing refers to it. The runtime's caches are keyed by the types and members they describe so that a
+	/// lookup is one probe, which holds a program in memory; what they hold of collectible code is dropped here instead of
+	/// being held weakly. Any other program ends with its process, and nothing is done for it.
+	/// </summary>
+	internal static void Unload(ScriptUnits units)
+	{
+		if (units.Context is not ProgramLoadContext { IsCollectible: true } context) return;
+		Keysharp.Internals.Invoke.MethodPropertyHolder.ForgetCollectible();
+		Keysharp.Internals.Invoke.FastCtor.ForgetCollectible();
+		ModuleData.ForgetCollectible();
+		Keysharp.Builtins.TypeResolver.ForgetCollectible();
+		context.Unload();
+	}
+
 	/// <summary>
 	/// Validates a graph compiled for a run, which no assembly carries, loads every instance into a new context of the
 	/// program's own and registers their metadata. Returns the assembly of the instance holding the entry module. Nothing
@@ -437,7 +458,7 @@ internal sealed class ProgramLoadContext : AssemblyLoadContext
 	// and only what it cannot bind, such as a package assembly, reaches the shared resolver.
 	private static readonly bool hostBindsNatively = GetLoadContext(typeof(Script).Assembly) == Default;
 
-	internal ProgramLoadContext() : base("Keysharp program", isCollectible: false)
+	internal ProgramLoadContext() : base("Keysharp program", isCollectible: CompiledUnitLoader.UnloadablePrograms)
 	{
 		Resolving += (_, name) => UnitNames.IsUnitName(name.Name) ? null : ResolveShared(name);
 		ResolvingUnmanagedDll += ResolveNative;

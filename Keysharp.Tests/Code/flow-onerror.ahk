@@ -1,5 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #Warn Unreachable, Off ; OnError can resume a bare throw outside a catch.
 #import KS { A_Thread }
@@ -23,8 +24,9 @@ LogError3(exception, mode) {
 	return -1
 }
 
+; A missing process raises a continuable TargetError without desktop access.
 x := 0
-WinActivate("C3D38B48-B165-4A69-9D8F-020DCD360712")
+ProcessGetName("C3D38B48-B165-4A69-9D8F-020DCD360712")
 
 AssertEq(x, 3, A_LineNumber)
 
@@ -32,7 +34,7 @@ OnError(LogError1, 0)
 OnError(LogError2, 0)
 
 x := 0
-WinActivate("C3D38B48-B165-4A69-9D8F-020DCD360712")
+ProcessGetName("C3D38B48-B165-4A69-9D8F-020DCD360712")
 
 AssertEq(x, 1, A_LineNumber)
 
@@ -93,7 +95,7 @@ ContinuingHandler(exception, mode) {
 
 OnError(ExitingHandler)
 OnError(ContinuingHandler)
-WinActivate("C3D38B48-exit-then-continue")
+ProcessGetName("C3D38B48-exit-then-continue")
 Sleep(-1)
 AssertEq(trail, "ab", A_LineNumber)
 AssertEq(thr.ExitCode, "", A_LineNumber)
@@ -117,10 +119,10 @@ RunThread(fn) {
 	}
 }
 
-RaiseTargetError(title) {
+RaiseTargetError(name) {
 	global started, reached
 	started := true
-	WinActivate(title)
+	ProcessGetName(name)
 	reached := true
 }
 
@@ -217,7 +219,7 @@ ThrowingHandler(exception, mode) {
 FailingBuiltinHandler(exception, mode) {
 	global failures
 	failures += 1
-	WinActivate("C3D38B48-inner-builtin")
+	ProcessGetName("C3D38B48-inner-builtin")
 }
 
 RethrowingHandler(exception, mode) {
@@ -282,14 +284,14 @@ LocationHandler(exception, mode) {
 }
 
 RaiseLocatedBuiltin() {
-	WinActivate("C3D38B48-located-builtin")
+	ProcessGetName("C3D38B48-located-builtin")
 }
 
 OnError(LocationHandler, -1)
 RaiseLocatedBuiltin()
 OnError(LocationHandler, 0)
-Assert(InStr(location.Stack, "[WinActivate]") && InStr(location.Stack, "[RaiseLocatedBuiltin]") && !InStr(location.Stack, "LocationHandler"), A_LineNumber)
-AssertEq(location.What, "WinActivate", A_LineNumber)
+Assert(InStr(location.Stack, "[ProcessGetName]") && InStr(location.Stack, "[RaiseLocatedBuiltin]") && !InStr(location.Stack, "LocationHandler"), A_LineNumber)
+AssertEq(location.What, "ProcessGetName", A_LineNumber)
 AssertEq(location.File, A_LineFile, A_LineNumber)
 Assert(location.Line > 0, A_LineNumber)
 
@@ -310,7 +312,7 @@ RemovedHandler(exception, mode) {
 OnError(RemovedHandler, -1)
 OnError(RemovingHandler, -1)
 raised := ""
-WinActivate("C3D38B48-removed-callback")
+ProcessGetName("C3D38B48-removed-callback")
 AssertEq(calls, "r", A_LineNumber)
 AssertEq(raised, "TargetError Return;", A_LineNumber)
 OnError(RemovingHandler, 0)
@@ -418,7 +420,7 @@ BuiltinPastOtherClass() {
 	started := true
 
 	try
-		WinActivate("C3D38B48-late-builtin")
+		ProcessGetName("C3D38B48-late-builtin")
 	catch ValueError
 		order .= "[wrong catch]"
 	finally
@@ -532,5 +534,5 @@ Assert(started, A_LineNumber)
 OnError((exception, mode) => ExitApp())
 OnError((exception, mode) => -1)
 FileAppend "pass", "*"
-WinActivate("C3D38B48-exitapp")
+ProcessGetName("C3D38B48-exitapp")
 FileAppend " fail line " A_LineNumber, "*"

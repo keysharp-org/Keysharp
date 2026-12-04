@@ -25,6 +25,10 @@ public class KeyStateProviderTests : TestRunner
 				AssertEq(KeyWait("A", "D T0"), false, A_LineNumber)
 				AssertEq(KeyWait("A", "D L T0"), true, A_LineNumber)
 				AssertEq(KeyWait("A", "L T0"), false, A_LineNumber)
+				; T without a number means zero; a fractional timeout is accepted and a negative one is rejected.
+				AssertEq(KeyWait("B", "D L T"), false, A_LineNumber)
+				AssertEq(KeyWait("B", "L T0.01"), true, A_LineNumber)
+				Throws(() => KeyWait("B", "D L T-1"), A_LineNumber, ValueError)
 				Throws(() => GetKeyState("C"), A_LineNumber, OSError)
 				Throws(() => KeyWait("C", "T0"), A_LineNumber, OSError)
 				continued := []

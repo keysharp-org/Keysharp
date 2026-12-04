@@ -9,23 +9,21 @@ namespace Keysharp.Builtins
 		/// raised a TargetError if <paramref name="throwifnull"/>, or when a parameter raised an error the script
 		/// continued; <see cref="TrySearchControl"/> tells the two apart.
 		/// </summary>
-		internal static WindowInfoBase SearchControl(object ctrl, object title, object text, object excludeTitle, object excludeText, bool throwifnull = true)
-			=> TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, throwifnull) ? item : null;
+		internal static WindowInfoBase SearchControl(object ctrl, object title, object text, object excludeTitle, object excludeText, bool throwifnull = true, string controlOperation = null)
+			=> TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, throwifnull, controlOperation) ? item : null;
 
 		/// <summary>
 		/// As <see cref="SearchControl"/>. False when an error was raised and the script continued it: a
 		/// parameter's, the TargetError for a missing window, or with <paramref name="throwifnull"/> the one for a
 		/// missing control. The caller then returns its empty value at once without raising another.
 		/// </summary>
-		internal static bool TrySearchControl(object ctrl, object title, object text, object excludeTitle, object excludeText, out WindowInfoBase item, bool throwifnull = false)
-			=> TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out item, out _, throwifnull);
+		internal static bool TrySearchControl(object ctrl, object title, object text, object excludeTitle, object excludeText, out WindowInfoBase item, bool throwifnull = false, string controlOperation = null)
+			=> TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out item, out _, throwifnull, controlOperation);
 
-		internal static bool TrySearchControl(object ctrl, object title, object text, object excludeTitle, object excludeText, out WindowInfoBase item, out WindowInfoBase target, bool throwifnull = false)
+		internal static bool TrySearchControl(object ctrl, object title, object text, object excludeTitle, object excludeText, out WindowInfoBase item, out WindowInfoBase target, bool throwifnull = false, string controlOperation = null)
 		{
 			item = null;
 			target = null;
-			EnsureWindowMonitoringPermission("control query");
-
 			if (!TryCtrlTonint(ctrl, out var parsed, out var ptr))
 				return false;
 
@@ -41,6 +39,8 @@ namespace Keysharp.Builtins
 					return true;
 				}
 #endif
+				EnsureSearchPermission("control query", controlOperation);
+
 				if (WindowQuery.IsWindow(ptr))
 					item = WindowQuery.CreateWindow(ptr);
 				else if (throwifnull && !script.IsTearingDown)
@@ -53,7 +53,7 @@ namespace Keysharp.Builtins
 				return true;
 			}
 
-			if (SearchWindow(title, text, excludeTitle, excludeText, true) is not WindowInfoBase parent)
+			if (SearchWindow(title, text, excludeTitle, excludeText, true, controlOperation: controlOperation) is not WindowInfoBase parent)
 				return false;
 
 			target = parent;
@@ -92,8 +92,9 @@ namespace Keysharp.Builtins
 				object excludeTitle,
 				object excludeText,
 				bool throwifnull,
-				bool last = false)
-			=> TrySearchWindow(winTitle, winText, excludeTitle, excludeText, out var win, throwifnull, last) ? win : null;
+				bool last = false,
+				string controlOperation = null)
+			=> TrySearchWindow(winTitle, winText, excludeTitle, excludeText, out var win, throwifnull, last, controlOperation) ? win : null;
 
 		/// <summary>
 		/// As <see cref="SearchWindow"/>. False when an error was raised and the script continued it: a
@@ -106,12 +107,22 @@ namespace Keysharp.Builtins
 				object excludeText,
 				out WindowInfoBase win,
 				bool throwifnull = false,
-				bool last = false)
+				bool last = false,
+				string controlOperation = null)
 		{
-			EnsureWindowMonitoringPermission("window query");
+			win = null;
 
-			if (!WindowQuery.TryFindWindow(winTitle, winText, excludeTitle, excludeText, out win, last))
-				return false;
+			if (winTitle is Gui gui)
+				win = WindowQuery.LastFound = WindowQuery.CreateWindow((nint)gui.Hwnd);
+			else
+			{
+				if (!WindowQuery.TryToCriteria(winTitle, winText, excludeTitle, excludeText, out var criteria))
+					return false;
+
+				var handle = criteria == null ? (nint)Script.TheScript.HwndLastUsed : criteria.HasID && !criteria.Active ? criteria.ID : 0;
+				EnsureSearchPermission("window query", controlOperation, handle);
+				win = WindowQuery.Exist(criteria, last);
+			}
 
 			if (win == null && throwifnull && !Script.TheScript.IsTearingDown)
 			{
@@ -120,6 +131,15 @@ namespace Keysharp.Builtins
 			}
 
 			return true;
+		}
+
+		// A mutation requests its scopes together before a foreign query can prompt for monitoring alone.
+		private static void EnsureSearchPermission(string queryOperation, string controlOperation, nint handle = 0)
+		{
+			if (controlOperation != null)
+				EnsureWindowControlPermission(controlOperation, handle);
+			else
+				EnsureWindowMonitoringPermission(queryOperation, handle);
 		}
 
 		/// <summary>
@@ -156,9 +176,10 @@ namespace Keysharp.Builtins
 				object winText,
 				object excludeTitle,
 				object excludeText,
-				out List<WindowInfoBase> windows)
+				out List<WindowInfoBase> windows,
+				string controlOperation = null)
 		{
-			EnsureWindowMonitoringPermission("window list query");
+			EnsureSearchPermission("window list query", controlOperation);
 			return WindowQuery.TryFindWindowGroup(winTitle, winText, excludeTitle, excludeText, out windows, out _, true);
 		}
 

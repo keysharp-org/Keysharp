@@ -118,6 +118,8 @@ namespace Keysharp.Internals.Window.Linux.Wayland
 		// hasn't. Bounded: a compositor that genuinely can't move windows costs this fixed delay once, not a spin.
 		private const int PositionVerifyAttempts = 8;
 		private const int PositionVerifyDelayMs = 50;
+		// Longer than the compositor's own placement takes to land after map (~150 ms measured on Muffin).
+		private const int PositionHoldMs = 250;
 		private const int SelfResizeWaitMs = 500;
 		private const int PositionTolerance = 2;
 
@@ -757,6 +759,8 @@ namespace Keysharp.Internals.Window.Linux.Wayland
 				if (!backend.TryMoveResizeWindow(handle, rect, place, resize))
 					return !setPos;
 
+				ForgetSurfaceOrigin(state, generation, handle);
+
 				if (place)
 				{
 					lock (sync)
@@ -1089,10 +1093,11 @@ namespace Keysharp.Internals.Window.Linux.Wayland
 		}
 
 		// Move the window and make the move STICK. The compositor's initial placement for a freshly mapped
-		// window can be applied AFTER our move: the move round-trip reports success, yet the window ends up at
-		// the compositor's default spot (a Muffin/Mutter window asked for a corner appears at the top-left).
-		// Re-issue while the frame still disagrees with the target. Only the axes actually requested are
-		// checked, so a one-axis move isn't retried forever over the axis we never set.
+		// window can be applied AFTER ours: the move round-trip reports success, or a reservation has already put
+		// the window there, yet it ends up at the compositor's default spot (Muffin moves a window mapped at its
+		// reserved position there about 100 ms later). So the first placement is held for a while, re-issued
+		// whenever the frame leaves the target. Only the axes actually requested are checked, so a one-axis move
+		// isn't retried forever over the axis we never set.
 		private static bool ApplyPosition(IWaylandBackend backend, FormState state, int generation,
 			nint handle, int tx, int ty)
 		{
@@ -1106,28 +1111,25 @@ namespace Keysharp.Internals.Window.Linux.Wayland
 				settled = state.PositionSettled;
 			}
 
-			// Already where it belongs - the compositor placed it from a reservation before it was ever painted -
-			// so there is nothing to move and nothing to verify. Costs one cheap query to save the move plus a
-			// verify delay on the common path.
-			if (!settled && TryAtTarget(backend, state, generation, handle, tx, ty, out var alreadyAtTarget)
-				&& alreadyAtTarget)
-			{
-				lock (sync)
-					if (IsBoundLocked(state, generation, handle))
-						state.PositionSettled = true;
+			var rect = new Rectangle(tx, ty, WindowInfoBase.Unchanged, WindowInfoBase.Unchanged);
 
-				return true;
+			// A window a reservation placed before it was painted needs no move, but still needs the hold.
+			if (settled || !TryAtTarget(backend, state, generation, handle, tx, ty, out var placed) || !placed)
+			{
+				var moved = backend.TryMoveResizeWindow(handle, rect, true, false);
+
+				if (moved)
+					ForgetSurfaceOrigin(state, generation, handle);
+
+				// Later drag frames need only the mutation acknowledgement.
+				if (settled || !moved)
+					return moved;
 			}
 
-			var rect = new Rectangle(tx, ty, WindowInfoBase.Unchanged, WindowInfoBase.Unchanged);
-			var moved = backend.TryMoveResizeWindow(handle, rect, true, false);
+			var deadline = Environment.TickCount64 + PositionVerifyAttempts * PositionVerifyDelayMs;
+			var heldSince = Environment.TickCount64;
 
-			// Initial compositor placement can override the first move. Verify it within one bounded budget;
-			// later drag frames need only the mutation acknowledgement.
-			if (settled || !moved)
-				return moved;
-
-			for (var attempt = 0; attempt < PositionVerifyAttempts; attempt++)
+			while (Environment.TickCount64 - heldSince < PositionHoldMs && Environment.TickCount64 < deadline)
 			{
 				// A newer target (the next frame of a drag) supersedes this placement: leave it unsettled and let
 				// the worker loop re-read the target, so the move that actually matters is the one we verify.
@@ -1140,20 +1142,34 @@ namespace Keysharp.Internals.Window.Linux.Wayland
 
 				_ = DesktopClient.Current.WindowChangeSignal.WaitWithoutInterruption(PositionVerifyDelayMs);
 
-				if (!TryAtTarget(backend, state, generation, handle, tx, ty, out var atTarget) || atTarget)
+				if (!TryAtTarget(backend, state, generation, handle, tx, ty, out var atTarget))
 					break;
 
-				_ = backend.TryMoveResizeWindow(handle, rect, true, false);
+				if (atTarget)
+					continue;
+
+				heldSince = Environment.TickCount64;
+
+				if (backend.TryMoveResizeWindow(handle, rect, true, false))
+					ForgetSurfaceOrigin(state, generation, handle);
 			}
 
-			// Settled on success, on an unreadable frame, and on exhausting the attempts alike: the budget is spent
-			// once per window either way, so a compositor whose reported geometry never matches (a frame origin we
-			// measure differently) can't make every later move pay the full verify budget.
+			// Settled on success, on an unreadable frame, and on exhausting the budget alike: it is spent once per
+			// window either way, so a compositor whose reported geometry never matches (a frame origin we measure
+			// differently) can't make every later move pay for it.
 			lock (sync)
 				if (IsBoundLocked(state, generation, handle))
 					state.PositionSettled = true;
 
 			return true;
+		}
+
+		// The origin cached before our own move would place the window's controls where it was.
+		private static void ForgetSurfaceOrigin(FormState state, int generation, nint handle)
+		{
+			lock (sync)
+				if (IsBoundLocked(state, generation, handle))
+					state.SurfaceTick = 0;
 		}
 
 		private static bool TryAtTarget(IWaylandBackend backend, FormState state, int generation, nint handle,

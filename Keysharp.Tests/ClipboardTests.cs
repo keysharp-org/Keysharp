@@ -412,6 +412,7 @@ public partial class ClipboardTests : TestRunner
 		Assert.IsTrue((bool)Ks.KeysharpClipboard.Wait(Clip, 1, 1));
 	}
 
+	// Registry tests inject notifications without requiring native clipboard permission; ScriptSurface covers the public entry points.
 	private static void DispatchClipboardChange(long dataType)
 	{
 		var script = Script.TheScript;
@@ -424,24 +425,24 @@ public partial class ClipboardTests : TestRunner
 	{
 		var values = new List<object>();
 		var callback = new KeysharpFunc((Func<object, object>)(type => { values.Add(type); return ""; }));
-		_ = Ks.KeysharpClipboard.OnChange(null, callback);
+		_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 1L);
 
 		try
 		{
-			_ = Env.OnClipboardChange(callback);
-			Assert.That(Script.TheScript.ClipFunctions.Count, Is.EqualTo(1), "Both spellings identify the same registration.");
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 1L);
+			Assert.That(Script.TheScript.ClipFunctions.Count, Is.EqualTo(1), "Adding the same callback twice keeps one registration.");
 			DispatchClipboardChange(1L);
 			DispatchClipboardChange(0L);
 			DispatchClipboardChange(2L);
 			Assert.That(values, Is.EqualTo(new object[] { 1L, 0L, 2L }));
-			_ = Env.OnClipboardChange(callback, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
 			DispatchClipboardChange(1L);
-			Assert.That(values.Count, Is.EqualTo(3), "Either spelling removes the shared registration.");
-			_ = Ks.KeysharpClipboard.OnChange(null, callback, 0L);
+			Assert.That(values.Count, Is.EqualTo(3), "Removing the callback stops subsequent notifications.");
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
 		}
 		finally
 		{
-			_ = Ks.KeysharpClipboard.OnChange(null, callback, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
 		}
 	}
 
@@ -452,11 +453,11 @@ public partial class ClipboardTests : TestRunner
 		KeysharpFunc callback = null;
 		callback = new KeysharpFunc((Func<object, object>)(type =>
 		{
-			_ = Ks.KeysharpClipboard.OnChange(null, callback, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
 			calls++;
 			return "";
 		}));
-		_ = Ks.KeysharpClipboard.OnChange(null, callback);
+		_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 1L);
 
 		try
 		{
@@ -468,7 +469,7 @@ public partial class ClipboardTests : TestRunner
 		}
 		finally
 		{
-			_ = Ks.KeysharpClipboard.OnChange(null, callback, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
 		}
 	}
 
@@ -478,21 +479,21 @@ public partial class ClipboardTests : TestRunner
 		var order = new List<string>();
 		var tail = new KeysharpFunc((Func<object, object>)(_ => { order.Add("tail"); return ""; }));
 		var first = new KeysharpFunc((Func<object, object>)(_ => { order.Add("first"); return 1L; }));
-		_ = Env.OnClipboardChange(tail);
-		_ = Ks.KeysharpClipboard.OnChange(null, first, -1L);
+		_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(tail, 1L);
+		_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(first, -1L);
 
 		try
 		{
 			DispatchClipboardChange(1L);
-			Assert.That(order, Is.EqualTo(new[] { "first" }), "A nonzero return stops handlers registered through either spelling.");
-			_ = Env.OnClipboardChange(first, 0L);
+			Assert.That(order, Is.EqualTo(new[] { "first" }), "A nonzero return stops the remaining handlers.");
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(first, 0L);
 			DispatchClipboardChange(2L);
 			Assert.That(order, Is.EqualTo(new[] { "first", "tail" }));
 		}
 		finally
 		{
-			_ = Ks.KeysharpClipboard.OnChange(null, first, 0L);
-			_ = Ks.KeysharpClipboard.OnChange(null, tail, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(first, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(tail, 0L);
 		}
 	}
 
@@ -503,15 +504,15 @@ public partial class ClipboardTests : TestRunner
 		var lateCalls = 0;
 		var callback = new KeysharpFunc((Func<object, object>)(_ => { calls++; return ""; }));
 		var late = new KeysharpFunc((Func<object, object>)(_ => { lateCalls++; return ""; }));
-		_ = Ks.KeysharpClipboard.OnChange(null, callback);
+		_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 1L);
 
 		try
 		{
 			var script = Script.TheScript;
 			script.ClipFunctions.InvokeEventHandlers(1L);
-			_ = Env.OnClipboardChange(callback, 0L);
-			_ = Ks.KeysharpClipboard.OnChange(null, callback);
-			_ = Ks.KeysharpClipboard.OnChange(null, late);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 1L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(late, 1L);
 			Keysharp.Internals.Flow.TryDoEvents(script.EventScheduler, propagateExit: false, pumpUi: false);
 			Assert.That(calls, Is.Zero, "Re-registering the callback does not revive an earlier notification.");
 			Assert.That(lateCalls, Is.Zero, "A new listener cannot receive a notification queued before it registered.");
@@ -521,8 +522,8 @@ public partial class ClipboardTests : TestRunner
 		}
 		finally
 		{
-			_ = Ks.KeysharpClipboard.OnChange(null, callback, 0L);
-			_ = Ks.KeysharpClipboard.OnChange(null, late, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(callback, 0L);
+			_ = Script.TheScript.ClipFunctions.ModifyEventHandlers(late, 0L);
 		}
 	}
 

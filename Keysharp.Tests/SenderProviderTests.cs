@@ -34,7 +34,9 @@ public class SenderProviderTests : TestRunner
 		var provider = new Recorder();
 		using var registration = s.RegisterSenderProvider(provider);
 		Keyboard.SendMode("Play");
-		Keysharp.Builtins.Mouse.MouseMove(7, -3, 0, "D");
+		// The recorder owns delivery; the public wrapper separately authorizes native input.
+		s.HookThread.kbdMsSender.PerformMouseCommon(Actions.ACT_MOUSEMOVEDELTA, 0, 7, -3, 0, 0,
+			1, KeyEventTypes.KeyDownAndUp, 0, false);
 		Assert.That(provider.Mouse.Select(mouse => (mouse.Flags, mouse.X, mouse.Y)), Is.EqualTo(new[] { (1u, 7, -3) }),
 			"each platform's event array hands a delta to the provider as relative input");
 	}

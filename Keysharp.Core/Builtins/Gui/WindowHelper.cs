@@ -4,16 +4,28 @@ namespace Keysharp.Builtins
 {
 	internal static class WindowHelper
 	{
-		internal static void EnsureWindowMonitoringPermission(string operation)
-			=> _ = Script.TheScript.Permissions.EnsureWindowMonitoring(operation: operation);
+		internal static void EnsureWindowMonitoringPermission(string operation, nint handle = 0)
+		{
+#if !WINDOWS
+			if (handle != 0 && Control.FromHandle(handle) != null)
+				return;
+#endif
+			_ = Script.TheScript.Permissions.EnsureWindowMonitoring(operation: operation);
+		}
 
 		// Through the shared Ensure gate, which lets an uninstalled component degrade to the empty result its
 		// backend returns -- WinActivate then reports the window it could not find -- and errors only on a refusal.
-		internal static void EnsureWindowControlPermission(string operation)
-			=> _ = Script.TheScript.Permissions.EnsureCapabilities(
+		internal static void EnsureWindowControlPermission(string operation, nint handle = 0)
+		{
+#if !WINDOWS
+			if (handle != 0 && Control.FromHandle(handle) != null)
+				return;
+#endif
+			_ = Script.TheScript.Permissions.EnsureCapabilities(
 				windowMonitoring: true,
 				windowControl: true,
 				operation: operation);
+		}
 
 		internal static object WindowOperationUnsupported(string commandName)
 			=> Errors.UnsupportedErrorOccurred($"{commandName} is unsupported for this target on {WindowOperationPlatformName()}.");
@@ -137,12 +149,11 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureWindowControlPermission("window style operation");
 			var function = ex ? "WinSetExStyle" : "WinSetStyle";
 
 			// No A_WinDelay: AHK's WinSetStyle/WinSetExStyle do not call DoWinDelay.
 			if (StyleChange.TryParse(value, function, out var change)
-					&& SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win)
+					&& SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: function) is WindowInfoBase win)
 				SetStyle(win, ex, change, function);
 		}
 

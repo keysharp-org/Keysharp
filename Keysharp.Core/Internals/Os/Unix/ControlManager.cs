@@ -172,11 +172,11 @@ namespace Keysharp.Internals.Os.Unix
 
 			if (ctrlorpos.IsNullOrEmpty())
 			{
-				item = target = WindowSearch.SearchWindow(title, text, excludeTitle, excludeText, true);
+				item = target = WindowSearch.SearchWindow(title, text, excludeTitle, excludeText, true, controlOperation: "ControlClick");
 			}
 			else if (!posoverride)
 			{
-				if (!WindowSearch.TrySearchControl(ctrlorpos, title, text, excludeTitle, excludeText, out item, out target))
+				if (!WindowSearch.TrySearchControl(ctrlorpos, title, text, excludeTitle, excludeText, out item, out target, controlOperation: "ControlClick"))
 					return;
 
 				if (item == null)
@@ -195,7 +195,7 @@ namespace Keysharp.Internals.Os.Unix
 
 			if (getctrlbycoords)
 			{
-				item = target ?? WindowSearch.SearchWindow(title, text, excludeTitle, excludeText, true);
+				item = target ?? WindowSearch.SearchWindow(title, text, excludeTitle, excludeText, true, controlOperation: "ControlClick");
 				if (item != null)
 				{
 					var pt = new POINT(winx, winy);
@@ -236,6 +236,8 @@ namespace Keysharp.Internals.Os.Unix
 				WindowInfoBase.DoControlDelay();
 				return;
 			}
+
+			_ = Script.TheScript.Permissions.EnsureInputControl(operation: "ControlClick");
 
 #if LINUX
 			if (!Platform.Desktop.IsX11Available)
@@ -337,7 +339,7 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void ControlFocus(object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is not WindowInfoBase item)
+			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText, controlOperation: "ControlFocus") is not WindowInfoBase item)
 				return;
 
 			if (Control.FromHandle(item.Handle) is Control control)
@@ -425,10 +427,20 @@ namespace Keysharp.Internals.Os.Unix
 			if (WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target, true)
 				&& item != null && Control.FromHandle(item.Handle) is Control control)
 			{
-				var bounds = control.GetScreenBounds(true);
-				var origin = WindowSearch.GetControlReferenceWindow(item, target).ClientToScreen();
-				outX = (long)(bounds.X - origin.X);
-				outY = (long)(bounds.Y - origin.Y);
+				if (TryGetLocalControlOrigin(control, item, target, out var origin))
+				{
+					var location = control.GetLocationRelativeToForm();
+					outX = (long)(location.X - origin.X);
+					outY = (long)(location.Y - origin.Y);
+				}
+				else
+				{
+					var bounds = control.GetScreenBounds(true);
+					var screenOrigin = WindowSearch.GetControlReferenceWindow(item, target).ClientToScreen();
+					outX = (long)(bounds.X - screenOrigin.X);
+					outY = (long)(bounds.Y - screenOrigin.Y);
+				}
+
 				outWidth = control.Width;
 				outHeight = control.Height;
 				return;
@@ -440,9 +452,24 @@ namespace Keysharp.Internals.Os.Unix
 			outHeight = 0L;
 		}
 
+		// A child's local position must not mix compositor snapshots taken while its window is moving.
+		private static bool TryGetLocalControlOrigin(Control control, WindowInfoBase item, WindowInfoBase target, out Point origin)
+		{
+			origin = default;
+			if (control is Forms.Window || control.ParentWindow is not Form form)
+				return false;
+
+			var reference = item.Handle == target.Handle ? form : Control.FromHandle(target.Handle);
+			if (reference == null || (reference as Forms.Window ?? reference.ParentWindow) != form)
+				return false;
+
+			origin = reference.GetLocationRelativeToForm();
+			return true;
+		}
+
 		internal override void ControlMove(int x, int y, int width, int height, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (!WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target, true) || item == null)
+			if (!WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target, true, "ControlMove") || item == null)
 				return;
 
 			var setPos = x != int.MinValue || y != int.MinValue;
@@ -450,7 +477,13 @@ namespace Keysharp.Internals.Os.Unix
 
 			if (Control.FromHandle(item.Handle) is Control control)
 			{
-				var origin = setPos ? WindowSearch.GetControlReferenceWindow(item, target).ClientToScreen() : default;
+				var local = TryGetLocalControlOrigin(control, item, target, out var origin);
+
+				if (setPos && !local)
+				{
+					var screen = WindowSearch.GetControlReferenceWindow(item, target).ClientToScreen();
+					origin = new Point(screen.X, screen.Y);
+				}
 #if LINUX
 				// Wayland placement goes through the compositor; omitted axes stay in its screen coordinates.
 				if (control is Form && WaylandOwnToplevels.IsSupported)
@@ -461,7 +494,7 @@ namespace Keysharp.Internals.Os.Unix
 				{
 					if (setPos)
 					{
-						var parentOrigin = control.Parent?.ScreenOrigin(true) ?? PointF.Empty;
+						PointF parentOrigin = local ? control.Parent?.GetLocationRelativeToForm() ?? Point.Empty : control.Parent?.ScreenOrigin(true) ?? PointF.Empty;
 						var location = control is Forms.Window window ? window.Location : control.GetLocation();
 						control.SetLocation(new Point(x == int.MinValue ? location.X : x + origin.X - Convert.ToInt32(parentOrigin.X),
 							y == int.MinValue ? location.Y : y + origin.Y - Convert.ToInt32(parentOrigin.Y)));
@@ -525,7 +558,7 @@ namespace Keysharp.Internals.Os.Unix
 		private static void ControlSendHelper(string str, object ctrl, object title, object text, object excludeTitle, object excludeText, SendRawModes mode)
 		{
 #if OSX
-			if (!WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target))
+			if (!WindowSearch.TrySearchControl(ctrl, title, text, excludeTitle, excludeText, out var item, out var target, controlOperation: "ControlSend"))
 				return;
 
 			var script = Script.TheScript;
@@ -786,7 +819,7 @@ namespace Keysharp.Internals.Os.Unix
 
 		internal override void PostMessage(uint msg, nint wparam, nint lparam, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is not WindowInfoBase item)
+			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText, controlOperation: "PostMessage") is not WindowInfoBase item)
 				return;
 
 			var handle = item.Handle;
@@ -815,7 +848,7 @@ namespace Keysharp.Internals.Os.Unix
 			if (!CoerceMessageParam(wparam, out var wp) || !CoerceMessageParam(lparam, out var lp))
 				return DefaultErrorLong;
 
-			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is not WindowInfoBase item)
+			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText, controlOperation: "SendMessage") is not WindowInfoBase item)
 				return 0L;
 
 			var handle = item.Handle;

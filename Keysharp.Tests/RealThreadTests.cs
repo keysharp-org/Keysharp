@@ -228,7 +228,7 @@ public class RealThreadTests : TestRunner
 					_ = registrations.Overlay.__New(0L, 0L, 10L, 10L);
 					_ = registrations.Overlay.OnEvent("Click", new KeysharpFunc((Func<object, object, object, object>)((_, _, _) => probe.Record("overlay"))));
 
-					_ = Env.OnClipboardChange(new KeysharpFunc((Func<object, object>)(_ => probe.Record("clipboard"))));
+					_ = s.ClipFunctions.ModifyEventHandlers(new KeysharpFunc((Func<object, object>)(_ => probe.Record("clipboard"))), 1L);
 					_ = Dll.CallbackCreate(new KeysharpFunc(() => probe.Record("callbackcreate")));
 					registrations.CallbackHolder = s.EventScheduler.GetOwnedDelegatesSnapshot().Single();
 				}
@@ -318,7 +318,7 @@ public class RealThreadTests : TestRunner
 		{
 			worker = StartWorker(() =>
 			{
-				_ = Env.OnClipboardChange(new KeysharpFunc((Func<object, object>)(_ => 0L)));
+				_ = s.ClipFunctions.ModifyEventHandlers(new KeysharpFunc((Func<object, object>)(_ => 0L)), 1L);
 				ready.Set();
 			});
 
@@ -431,7 +431,7 @@ public class RealThreadTests : TestRunner
 		{
 			worker = StartWorker(() =>
 			{
-				_ = Env.OnClipboardChange(new KeysharpFunc((Func<object, object>)(_ => 0L)));
+				_ = s.ClipFunctions.ModifyEventHandlers(new KeysharpFunc((Func<object, object>)(_ => 0L)), 1L);
 				ready.Set();
 			});
 

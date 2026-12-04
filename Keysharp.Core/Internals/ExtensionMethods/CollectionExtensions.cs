@@ -602,6 +602,14 @@ namespace Keysharp.Internals.ExtensionMethods
 			return new Stack<T>(frames);
 		}
 
+		/// <summary>Removes the entries describing collectible code, which keep its context loaded.</summary>
+		internal static void RemoveCollectible<TKey, TValue>(this ConcurrentDictionary<TKey, TValue> cache) where TKey : MemberInfo
+		{
+			foreach (var pair in cache)
+				if (pair.Key.IsCollectible)
+					_ = cache.TryRemove(pair);
+		}
+
 		internal static bool TrySetCapacity<T>(this List<T> list, int capacity)
 		{
 			try

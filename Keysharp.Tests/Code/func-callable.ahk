@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #import KS { WinEvent, Timer, A_Timers }
@@ -266,7 +267,7 @@ class ErrorSink {
 }
 errSink := ErrorSink()
 OnError(errSink)
-WinActivate("C3D38B48-B165-4A69-9D8F-020DCD360712")
+ProcessGetName("C3D38B48-B165-4A69-9D8F-020DCD360712")
 OnError(errSink, 0)
 AssertEq(errSink.seen, true, A_LineNumber)
 

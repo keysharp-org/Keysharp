@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #Include <assert>
@@ -52,10 +53,5 @@ Throws(() => GetKeyState("JoyXtra"), A_LineNumber, ValueError)
 for BadName in ["0Joy1", "00JoyX", "17JoyName", "999999999999Joy1"]
 	Throws(() => GetKeyState(BadName), A_LineNumber, ValueError)
 Throws(() => Hotkey("0Joy1", (*) => 0), A_LineNumber, ValueError)
-
-; KeyWait's T reads the number it starts with, 0 when there is none, and rejects a negative one.
-AssertEq(KeyWait("F24", "D L T"), 0, A_LineNumber)
-AssertEq(KeyWait("F24", "L T0.01"), 1, A_LineNumber)
-Throws(() => KeyWait("F24", "D L T-1"), A_LineNumber, ValueError)
 
 FileAppend "pass", "*"

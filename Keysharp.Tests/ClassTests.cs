@@ -134,9 +134,8 @@ public class ClassTests : TestRunner
 		var ns = "HostType_" + Guid.NewGuid().ToString("N");
 		var typeName = ns + ".Shape";
 		var source = $"namespace {ns} {{ public class Shape {{}} public class Program {{ public class __Main : Keysharp.Runtime.Module {{ public static object AutoExecSection() => null; }} }} }}";
-		var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
-			.Where(path => Path.GetFileNameWithoutExtension(path) is "System.Private.CoreLib" or "System.Runtime")
-			.Append(typeof(Keysharp.Runtime.Module).Assembly.Location).Select(path => MetadataReference.CreateFromFile(path));
+		var references = PlatformReferences("System.Private.CoreLib", "System.Runtime")
+			.Append(MetadataReference.CreateFromFile(typeof(Keysharp.Runtime.Module).Assembly.Location));
 		for (var index = 0; index < 2; index++)
 		{
 			using var image = new MemoryStream();
@@ -205,9 +204,7 @@ public class ClassTests : TestRunner
 				2 => $"public void M{i}<T>() {{ }}\n",
 				_ => $"public static object M{i}(object self) => self;\n"
 			})) + "}";
-		var framework = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
-			.Where(path => Path.GetFileNameWithoutExtension(path) is "System.Private.CoreLib" or "System.Runtime")
-			.Select(path => MetadataReference.CreateFromFile(path));
+		var framework = PlatformReferences("System.Private.CoreLib", "System.Runtime");
 		using var emittedImage = new MemoryStream();
 		var emitted = CSharpCompilation.Create("DeclaredMemberShapes", [CSharpSyntaxTree.ParseText(source)], framework,
 			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true)).Emit(emittedImage);

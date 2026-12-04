@@ -196,7 +196,7 @@ public class DaemonCompilationTests
 			foreach (var client in clients) { TestProcess.Stop(client); client.Dispose(); }
 			StopRecordedDaemon(launcher, directory);
 			if (daemon != null) { TestProcess.Stop(daemon); daemon.Dispose(); }
-			foreach (var key in kept.Where(CompiledUnitFormat.IsCodeId)) File.Delete(Path.Combine(ChildProcessEnvironment.CacheRoot, "compiled", key));
+			DeleteStoreEntries(kept);
 		}
 	}
 
@@ -877,8 +877,7 @@ public class DaemonCompilationTests
 				TestProcess.Stop(daemon);
 				daemon.Dispose();
 			}
-			foreach (var key in kept.Where(key => key?.Length == 64))
-				File.Delete(Path.Combine(store, key));
+			DeleteStoreEntries(kept);
 			Directory.Delete(directory, true);
 		}
 	}
@@ -924,7 +923,7 @@ public class DaemonCompilationTests
 				TestProcess.Stop(daemon);
 				daemon.Dispose();
 			}
-			File.Delete(Path.Combine(ChildProcessEnvironment.CacheRoot, "compiled", LaunchRecord.KeyOf(main, "main", [], 0, null)));
+			DeleteStoreEntries([LaunchRecord.KeyOf(main, "main", [], 0, null)]);
 		}
 	}
 #endif
@@ -938,7 +937,6 @@ public class DaemonCompilationTests
 		using var cleanup = new TestDirectory(directory);
 		CreatePrivateDirectory(Path.Combine(directory, "runtime"));
 		var kept = new HashSet<string>();
-		var store = Path.Combine(ChildProcessEnvironment.CacheRoot, "compiled");
 		try
 		{
 			File.Copy(Path.Combine(TestRunner.FindRepositoryRoot(AppContext.BaseDirectory), "assets", "Keysharp." + extension), Path.Combine(directory, "tray." + extension));
@@ -961,7 +959,7 @@ public class DaemonCompilationTests
 		}
 		finally
 		{
-			foreach (var key in kept) File.Delete(Path.Combine(store, key));
+			DeleteStoreEntries(kept);
 		}
 	}
 
@@ -976,7 +974,6 @@ public class DaemonCompilationTests
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
 			Assert.Ignore("Keysharp launcher is not built.");
 		var directory = Directory.CreateTempSubdirectory("keysharp-launch-record-").FullName;
-		var store = Path.Combine(ChildProcessEnvironment.CacheRoot, "compiled");
 		var kept = new HashSet<string>();
 		try
 		{
@@ -1038,8 +1035,7 @@ public class DaemonCompilationTests
 		}
 		finally
 		{
-			foreach (var key in kept.Where(key => key?.Length == 64))
-				File.Delete(Path.Combine(store, key));
+			DeleteStoreEntries(kept);
 			Directory.Delete(directory, true);
 		}
 	}
@@ -1443,6 +1439,14 @@ public class DaemonCompilationTests
 	[DllImport("libc", EntryPoint = "kill", SetLastError = true)]
 	private static extern int SendSignal(int pid, int signal);
 #endif
+
+	private static void DeleteStoreEntries(IEnumerable<string> keys)
+	{
+		var store = Path.Combine(ChildProcessEnvironment.CacheRoot, "compiled");
+		if (Directory.Exists(store))
+			foreach (var key in keys.Where(CompiledUnitFormat.IsCodeId))
+				File.Delete(Path.Combine(store, key));
+	}
 
 	private static Process VerifiedDaemon(string owner, string launcher)
 	{

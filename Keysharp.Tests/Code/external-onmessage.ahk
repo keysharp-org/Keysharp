@@ -1,5 +1,6 @@
 #NoTrayIcon
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #Import Ks { RealThread, Await, A_RealThread }
 #Include <assert>
@@ -73,11 +74,13 @@ AssertEq(calls[1][4], A_ScriptHwnd, A_LineNumber)
 AssertEq(calls[1][5], 0, A_LineNumber)
 AssertEq(SendMessage(WM_APP, 1, 2, , g), 37, A_LineNumber)
 AssertEq(calls[2][4], g.Hwnd, A_LineNumber)
+AssertEq(SendMessage(0, 0, 0, , {Hwnd: g.Hwnd}), 0, A_LineNumber)
 
 ; A message sent rather than posted to a control reaches only the control's own monitors.
 ControlMessage(ctrl, wParam, lParam, Msg) => wParam + lParam
 ed.OnMessage(WM_APP, ControlMessage)
 AssertEq(SendMessage(WM_APP, 5, 6, ed), 11, A_LineNumber)
+AssertEq(SendMessage(WM_APP, 5, 6, {Hwnd: ed.Hwnd}), 11, A_LineNumber)
 AssertEq(SendMessage(WM_APP, "", {Ptr: 6}, ed), 6, A_LineNumber)
 AssertEq(SendMessage(WM_APP, {Ptr: 6}, "", ed), 6, A_LineNumber)
 AssertEq(calls.Length, 2, A_LineNumber)

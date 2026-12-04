@@ -150,7 +150,8 @@ public class EventHookTests : TestRunner
 	[Test, Category("Internal"), NonParallelizable]
 	public void DeleteDoesNotStopTheSubscription()
 	{
-		var hook = CreateWinEvent();
+		using var manager = CreateWinEventManager();
+		var hook = CreateWinEvent(manager);
 		_ = hook.__Delete();
 		AssertState(hook, true, "");
 		_ = hook.Stop();
@@ -240,24 +241,23 @@ public class EventHookTests : TestRunner
 	[Test, Category("Internal"), NonParallelizable]
 	public void HookSurfaceIsIdenticalAcrossSources()
 	{
-		var hook = CreateWinEvent();
+		using var manager = CreateWinEventManager();
+		var hook = CreateWinEvent(manager);
 		AssertState(hook, true, "");
 		_ = hook.Start();
 		AssertState(hook, true, "");
-		var callback = ((WinEventRegistration)hook.sub).callbacks[(int)WindowEventType.Active];
+		var callback = ((WinEventRegistration)hook.sub).callbacks[(int)WindowEventType.Move];
 		_ = hook.Stop();
 		AssertState(hook, false, "Stopped");
 
 		_ = hook.Start();
-		Assert.That(((WinEventRegistration)hook.sub).callbacks[(int)WindowEventType.Active], Is.SameAs(callback),
+		Assert.That(((WinEventRegistration)hook.sub).callbacks[(int)WindowEventType.Move], Is.SameAs(callback),
 			"A restart preserves the configured callback.");
-		var restarted = hook.EndReason;
-		Assert.IsTrue(restarted is "" or "Failed");
-		AssertState(hook, restarted == "", restarted);
+		AssertState(hook, true, "");
 		_ = hook.Stop();
-		AssertState(hook, false, restarted == "" ? "Stopped" : "Failed");
+		AssertState(hook, false, "Stopped");
 		_ = hook.Stop();
-		AssertState(hook, false, restarted == "" ? "Stopped" : "Failed");
+		AssertState(hook, false, "Stopped");
 	}
 
 	/// <summary>A running hook keeps the script alive exactly when its AHK counterpart would: a window or clipboard
@@ -272,13 +272,13 @@ public class EventHookTests : TestRunner
 		Assert.That(script.InputEventManager.KeepsScriptRunning, Is.False);
 		var idle = !script.AnyPersistent(includeWindows: false);
 		var callback = new KeysharpFunc((Func<object, object>)(_ => ""));
-		_ = Ks.KeysharpClipboard.OnChange(null, callback);
+		_ = script.ClipFunctions.ModifyEventHandlers(callback, 1L);
 
 		try
 		{
 			Assert.That(script.ClipFunctions.Count, Is.EqualTo(1));
 			Assert.IsTrue(script.AnyPersistent(includeWindows: false));
-			_ = Env.OnClipboardChange(callback, 0L);
+			_ = script.ClipFunctions.ModifyEventHandlers(callback, 0L);
 			Assert.That(script.ClipFunctions.Count, Is.Zero);
 
 			if (idle)
@@ -286,14 +286,22 @@ public class EventHookTests : TestRunner
 		}
 		finally
 		{
-			_ = Ks.KeysharpClipboard.OnChange(null, callback, 0L);
+			_ = script.ClipFunctions.ModifyEventHandlers(callback, 0L);
 		}
 	}
 
 	/// <summary>A running WinEvent keeps the real thread that started it running and a display-change hook does not,
 	/// as their AHK counterparts keep a script running or not.</summary>
 	[Test, Category("Internal"), NonParallelizable]
-	public void RealThreadRootsFollowTheFamily() => Assert.IsTrue(TestScript("events-realthread-roots", false));
+	public void RealThreadRootsFollowTheFamily()
+	{
+		var permission = s.Permissions.RequestWindowMonitoring(prompt: false);
+
+		if (!permission.IsGranted)
+			Assert.Ignore($"The native window-event source is unavailable: {permission.Message}");
+
+		Assert.IsTrue(TestScript("events-realthread-roots", false));
+	}
 
 	/// <summary>
 	/// A full round trip through the manager — register, enumerate, stop, sweep by owner — so the registration
@@ -370,15 +378,13 @@ public class EventHookTests : TestRunner
 	[Test, Category("Internal"), NonParallelizable]
 	public void StartAfterAnEndStillUnregisteringBeginsANewRun()
 	{
-		var hook = CreateWinEvent();
+		using var manager = CreateWinEventManager();
+		var hook = CreateWinEvent(manager);
 		var old = hook.sub;
 		old.Register();
 
 		try
 		{
-			if (hook.EndReason == "Failed")
-				Assert.Ignore("This environment has no window-event source.");
-
 			Assert.IsTrue(old.End(EventSubscriptionBase.EndReasonStopped), "A Stop elsewhere records the end first.");
 			Assert.That(hook.InProgress, Is.False, "The ended run reads as over while it is still listed.");
 			_ = hook.Start();
@@ -397,22 +403,20 @@ public class EventHookTests : TestRunner
 	[Test, Category("Internal"), NonParallelizable]
 	public void StopRacingSlotRestartsLeavesTheHookStopped()
 	{
-		var we = new Ks.WinEvent("ahk_class NoSuchWindowClassForThisTest")
+		using var manager = CreateWinEventManager();
+		var we = new Ks.WinEvent(manager)
 		{
-			OnExist = SlotCallback()
+			OnMove = SlotCallback()
 		};
 		_ = we.Start();
-
-		if (we.EndReason == "Failed")
-			Assert.Ignore("This environment has no window-event source.");
 
 		var rounds = 0;
 		var restarter = new Thread(() =>
 		{
 			for (var i = 0; i < 100; i++)
 			{
-				we.OnNotExist = SlotCallback();          // an empty slot set: a restart
-				we.OnNotExist = "";                      // and cleared again: another
+				we.OnMinimize = SlotCallback();          // an empty slot set: a restart
+				we.OnMinimize = "";                      // and cleared again: another
 				_ = Interlocked.Increment(ref rounds);
 			}
 		});
@@ -426,8 +430,8 @@ public class EventHookTests : TestRunner
 
 			Assert.That(we.InProgress, Is.False, "The hook stays stopped.");
 			Assert.That(we.EndReason, Is.EqualTo("Stopped"));
-			Assert.That(((Keysharp.Builtins.Array)Ks.WinEvent.staticget_Hooks(null)).Length, Is.Zero, "No run is left listed.");
-			Assert.That(Script.TheScript.WinEventManager.IsKeepingScriptRunning, Is.False);
+			Assert.That(((Keysharp.Builtins.Array)manager.Hooks()).Length, Is.Zero, "No run is left listed.");
+			Assert.That(manager.IsKeepingScriptRunning, Is.False);
 		}
 		finally
 		{
@@ -444,7 +448,9 @@ public class EventHookTests : TestRunner
 	[Test, Category("Internal"), NonParallelizable]
 	public void WinEventIsConstructedIdleAndStarted()
 	{
-		var we = new Ks.WinEvent("ahk_class NoSuchWindowClassForThisTest");
+		using var manager = CreateWinEventManager();
+		var we = new Ks.WinEvent(manager);
+		_ = we.__New("ahk_class NoSuchWindowClassForThisTest");
 		Assert.That(we.InProgress, Is.False);
 		Assert.That(we.EndReason, Is.EqualTo("Stopped"), "An idle hook reads Stopped, as an unstarted AHK InputHook does.");
 		Assert.That(we.WinTitle, Is.EqualTo("ahk_class NoSuchWindowClassForThisTest"));
@@ -457,37 +463,34 @@ public class EventHookTests : TestRunner
 		_ = we.Start();
 		Assert.That(we.InProgress, Is.False, "Start() with no slot set does nothing, as such a run could never report.");
 
-		we.OnExist = cb;
-		Assert.That(we.OnExist, Is.SameAs(cb));
+		we.OnMove = cb;
+		Assert.That(we.OnMove, Is.SameAs(cb));
 		_ = we.Start();
 
 		try
 		{
-			if (we.EndReason == "Failed")
-				Assert.Ignore("This environment has no window-event source.");
-
 			Assert.IsTrue(we.InProgress);
-			Assert.IsTrue(Script.TheScript.WinEventManager.IsKeepingScriptRunning, "A running WinEvent keeps the script alive.");
+			Assert.IsTrue(manager.IsKeepingScriptRunning, "A running WinEvent keeps the script alive.");
 			var run = we.sub;
 			var owner = run.OwnerScheduler;
 
 			var other = new KeysharpFunc((Func<object, object, object, object>)((hook, hwnd, time) => ""));
-			we.OnExist = other;
+			we.OnMove = other;
 			Assert.That(we.sub, Is.SameAs(run), "A new callback for a set slot keeps the run.");
-			Assert.That(((WinEventRegistration)we.sub).callbacks[(int)WindowEventType.Exist], Is.SameAs(other), "The running run calls the new callback.");
+			Assert.That(((WinEventRegistration)we.sub).callbacks[(int)WindowEventType.Move], Is.SameAs(other), "The running run calls the new callback.");
 
-			we.OnNotExist = cb;
+			we.OnMinimize = cb;
 			Assert.IsTrue(we.InProgress, "Setting an empty slot while running restarts the hook.");
 			Assert.That(we.sub, Is.Not.SameAs(run), "The restart is a fresh run.");
 			Assert.That(we.sub.OwnerScheduler, Is.SameAs(owner), "The restart stays on the thread that started the hook.");
 			Assert.That(run.IsActive, Is.False, "The old run ended, so its queued callbacks are discarded.");
-			Assert.That(((Keysharp.Builtins.Array)Ks.WinEvent.staticget_Hooks(null)).Length, Is.EqualTo(1L), "One object is listed once.");
+			Assert.That(((Keysharp.Builtins.Array)manager.Hooks()).Length, Is.EqualTo(1L), "One object is listed once.");
 
-			we.OnExist = "";
-			Assert.IsNotInstanceOf<KeysharpFunc>(we.OnExist, "An empty string clears a slot.");
+			we.OnMove = "";
+			Assert.IsNotInstanceOf<KeysharpFunc>(we.OnMove, "An empty string clears a slot.");
 			Assert.IsTrue(we.InProgress, "A slot is still set, so the hook runs on.");
 
-			we.OnNotExist = "";
+			we.OnMinimize = "";
 			Assert.That(we.InProgress, Is.False, "Clearing the last slot stops the hook.");
 			Assert.That(we.EndReason, Is.EqualTo("Stopped"));
 		}
@@ -497,7 +500,7 @@ public class EventHookTests : TestRunner
 		}
 
 		Assert.That(we.EndReason, Is.EqualTo("Stopped"));
-		Assert.That(Script.TheScript.WinEventManager.IsKeepingScriptRunning, Is.False);
+		Assert.That(manager.IsKeepingScriptRunning, Is.False);
 	}
 
 	private static void AssertState(Ks.WinEvent hook, bool inProgress, string endReason)
@@ -506,13 +509,16 @@ public class EventHookTests : TestRunner
 		Assert.That(hook.EndReason, Is.EqualTo(endReason));
 	}
 
-	// The idle object is given the run's slot first, so a restart rebuilds the same description from it.
-	private static Ks.WinEvent CreateWinEvent()
+	private static WinEventManager CreateWinEventManager()
+		=> new(Script.TheScript, () => 0, () => new ForegroundBackend());
+
+	// Lifecycle tests use a movement slot so registration needs no native window snapshot.
+	private static Ks.WinEvent CreateWinEvent(WinEventManager manager)
 	{
-		var reg = WinEventRun(WindowEventType.Active);
-		var hook = new Ks.WinEvent
+		var reg = WinEventRun(WindowEventType.Move, manager);
+		var hook = new Ks.WinEvent(manager)
 		{
-			OnActive = reg.callbacks[(int)WindowEventType.Active],
+			OnMove = reg.callbacks[(int)WindowEventType.Move],
 			sub = reg
 		};
 		reg.scriptObject = hook;
@@ -522,13 +528,13 @@ public class EventHookTests : TestRunner
 	private static KeysharpFunc SlotCallback() => new((Func<object, object, object, object>)((hook, hwnd, time) => ""));
 
 	// A one-slot run built directly, so no native window hook is installed until a test registers it.
-	private static WinEventRegistration WinEventRun(WindowEventType slot)
+	private static WinEventRegistration WinEventRun(WindowEventType slot, WinEventManager manager = null)
 	{
 		var script = Script.TheScript;
 		var callbacks = new object[WinEventManager.typeCount];
 		callbacks[(int)slot] = SlotCallback();
 		return new WinEventRegistration(null, WindowSearchSettings.Current, callbacks,
-			script.EventScheduler, script.WinEventManager);
+			script.EventScheduler, manager ?? script.WinEventManager);
 	}
 
 	private sealed class ForegroundBackend : IWindowEventBackend

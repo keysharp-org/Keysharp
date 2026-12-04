@@ -2,12 +2,6 @@ namespace Keysharp.Builtins
 {
 	public static class ControlX
 	{
-		private static void EnsureControlPermission(string operation)
-			=> WindowHelper.EnsureWindowControlPermission(operation);
-
-		private static void EnsureControlMonitoringPermission(string operation)
-			=> WindowHelper.EnsureWindowMonitoringPermission(operation);
-
 		private static void EnsureControlInputPermission(string operation)
 			=> _ = Script.TheScript.Permissions.EnsureInputControl(operation: operation);
 
@@ -18,8 +12,6 @@ namespace Keysharp.Builtins
 										  object excludeTitle = null,
 										  object excludeText = null)
 		{
-			EnsureControlPermission("ControlAddItem");
-
 			if (!@string.CoerceString(out var str))
 				return 0L;
 
@@ -39,8 +31,6 @@ namespace Keysharp.Builtins
 												object excludeTitle = null,
 												object excludeText = null)
 		{
-			EnsureControlPermission("ControlChooseIndex");
-
 			if (!n.CoerceInt(out var index))
 				return DefaultObject;
 
@@ -61,8 +51,6 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureControlPermission("ControlChooseString");
-
 			if (!@string.CoerceString(out var str))
 				return 0L;
 
@@ -84,8 +72,9 @@ namespace Keysharp.Builtins
 										  object excludeTitle = null,
 										  object excludeText = null)
 		{
-			EnsureControlPermission("ControlClick");
+#if WINDOWS
 			EnsureControlInputPermission("ControlClick");
+#endif
 
 			if (!whichButton.CoerceString(out var button) || !options.CoerceString(out var opts))
 				return DefaultObject;
@@ -112,8 +101,6 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureControlPermission("ControlDeleteItem");
-
 			if (!n.CoerceInt(out var index))
 				return DefaultObject;
 
@@ -134,8 +121,6 @@ namespace Keysharp.Builtins
 										   object excludeTitle = null,
 										   object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlFindItem");
-
 			if (!@string.CoerceString(out var str))
 				return 0L;
 
@@ -154,7 +139,6 @@ namespace Keysharp.Builtins
 										  object excludeTitle = null,
 										  object excludeText = null)
 		{
-			EnsureControlPermission("ControlFocus");
 			Platform.Control.ControlFocus(
 				controlID,
 				winTitle,
@@ -170,7 +154,6 @@ namespace Keysharp.Builtins
 											 object excludeTitle = null,
 											 object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetChecked");
 			return Platform.Control.ControlGetChecked(
 													 controlID,
 													 winTitle,
@@ -185,7 +168,6 @@ namespace Keysharp.Builtins
 											  object excludeTitle = null,
 											  object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetChoice");
 			return Platform.Control.ControlGetChoice(
 													  controlID,
 													  winTitle,
@@ -200,7 +182,6 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetClassNN");
 			return Platform.Control.ControlGetClassNN(
 													   controlID,
 													   winTitle,
@@ -215,7 +196,6 @@ namespace Keysharp.Builtins
 											 object excludeTitle = null,
 											 object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetEnabled");
 			return Platform.Control.ControlGetEnabled(
 													 controlID,
 													 winTitle,
@@ -230,7 +210,6 @@ namespace Keysharp.Builtins
 											 object excludeTitle = null,
 											 object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetExStyle");
 			return Platform.Control.ControlGetExStyle(
 													 controlID,
 													 winTitle,
@@ -244,7 +223,6 @@ namespace Keysharp.Builtins
 										   object excludeTitle = null,
 										   object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetFocus");
 			return Platform.Control.ControlGetFocus(
 											   winTitle,
 											   winText,
@@ -258,7 +236,6 @@ namespace Keysharp.Builtins
 										  object excludeTitle = null,
 										  object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetHwnd");
 			return Platform.Control.ControlGetHwnd(
 											  controlID,
 											  winTitle,
@@ -273,7 +250,6 @@ namespace Keysharp.Builtins
 										   object excludeTitle = null,
 										   object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetIndex");
 			return Platform.Control.ControlGetIndex(
 											   controlID,
 											   winTitle,
@@ -288,7 +264,6 @@ namespace Keysharp.Builtins
 											object excludeTitle = null,
 											object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetItems");
 			return Platform.Control.ControlGetItems(
 												controlID,
 												winTitle,
@@ -307,7 +282,6 @@ namespace Keysharp.Builtins
 										   object excludeTitle = null,
 										   object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetPos");
 			object valX = null, valY = null, valWidth = null, valHeight = null;
 			Platform.Control.ControlGetPos(
 				ref valX,
@@ -332,7 +306,6 @@ namespace Keysharp.Builtins
 										   object excludeTitle = null,
 										   object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetStyle");
 			return Platform.Control.ControlGetStyle(
 											   controlID,
 											   winTitle,
@@ -347,7 +320,6 @@ namespace Keysharp.Builtins
 											object excludeTitle = null,
 											object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetText");
 			return Platform.Control.ControlGetText(
 												controlID,
 												winTitle,
@@ -362,7 +334,6 @@ namespace Keysharp.Builtins
 											 object excludeTitle = null,
 											 object excludeText = null)
 		{
-			EnsureControlMonitoringPermission("ControlGetVisible");
 			return Platform.Control.ControlGetVisible(
 													 controlID,
 													 winTitle,
@@ -377,7 +348,6 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureControlPermission("ControlHide");
 			Platform.Control.ControlHide(
 				controlID,
 				winTitle,
@@ -393,7 +363,6 @@ namespace Keysharp.Builtins
 				object excludeTitle = null,
 				object excludeText = null)
 		{
-			EnsureControlPermission("ControlHideDropDown");
 			Platform.Control.ControlHideDropDown(
 				controlID,
 				winTitle,
@@ -413,7 +382,6 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureControlPermission("ControlMove");
 			int xVal = int.MinValue, yVal = int.MinValue, widthVal = int.MinValue, heightVal = int.MinValue;
 
 			if ((x is not null && !x.CoerceInt(out xVal))
@@ -442,7 +410,6 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureControlPermission("ControlSend");
 #if WINDOWS
 			EnsureControlInputPermission("ControlSend");
 #endif
@@ -472,7 +439,6 @@ namespace Keysharp.Builtins
 				winTitle, winText, excludeTitle, excludeText))
 				return DefaultObject;
 #endif
-			EnsureControlPermission("ControlSendText");
 #if WINDOWS
 			EnsureControlInputPermission("ControlSendText");
 #endif
@@ -497,7 +463,6 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureControlPermission("ControlSetChecked");
 			Platform.Control.ControlSetChecked(
 				newSetting,
 				controlID,
@@ -515,7 +480,6 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureControlPermission("ControlSetEnabled");
 			Platform.Control.ControlSetEnabled(
 				newSetting,
 				controlID,
@@ -533,10 +497,8 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureControlPermission("ControlSetExStyle");
-
 			if (WindowHelper.StyleChange.TryParse(value, "ControlSetExStyle", out var change)
-					&& WindowSearch.SearchControl(controlID, winTitle, winText, excludeTitle, excludeText) is WindowInfoBase item)
+					&& WindowSearch.SearchControl(controlID, winTitle, winText, excludeTitle, excludeText, controlOperation: "ControlSetExStyle") is WindowInfoBase item)
 				WindowHelper.SetStyle(item, true, change, "ControlSetExStyle");
 
 			return DefaultObject;
@@ -549,10 +511,8 @@ namespace Keysharp.Builtins
 											 object excludeTitle = null,
 											 object excludeText = null)
 		{
-			EnsureControlPermission("ControlSetStyle");
-
 			if (WindowHelper.StyleChange.TryParse(value, "ControlSetStyle", out var change)
-					&& WindowSearch.SearchControl(controlID, winTitle, winText, excludeTitle, excludeText) is WindowInfoBase item)
+					&& WindowSearch.SearchControl(controlID, winTitle, winText, excludeTitle, excludeText, controlOperation: "ControlSetStyle") is WindowInfoBase item)
 				WindowHelper.SetStyle(item, false, change, "ControlSetStyle");
 
 			return DefaultObject;
@@ -565,8 +525,6 @@ namespace Keysharp.Builtins
 											object excludeTitle = null,
 											object excludeText = null)
 		{
-			EnsureControlPermission("ControlSetText");
-
 			if (!newText.CoerceString(out var text))
 				return DefaultObject;
 
@@ -586,7 +544,6 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureControlPermission("ControlShow");
 			Platform.Control.ControlShow(
 				controlID,
 				winTitle,
@@ -602,7 +559,6 @@ namespace Keysharp.Builtins
 				object excludeTitle = null,
 				object excludeText = null)
 		{
-			EnsureControlPermission("ControlShowDropDown");
 			Platform.Control.ControlShowDropDown(
 				controlID,
 				winTitle,

@@ -78,6 +78,42 @@ public class PackageDirectiveTests : TestRunner
 #endif
 	}
 
+#if LINUX
+	[Test, Category("Curated")]
+	[System.Runtime.Versioning.SupportedOSPlatform("linux")]
+	public void PackageRestoreKeepsANewCachePrivate()
+	{
+		if (!File.Exists(TestProcess.Launcher)) Assert.Ignore("Keysharp launcher is not built.");
+		var directory = Directory.CreateTempSubdirectory("ks-package-private-").FullName;
+		using var cleanup = new TestDirectory(directory);
+		var feed = Path.Combine(directory, "feed");
+		OwnedPackageFeed.WritePackage(feed, "private-cache");
+		OwnedPackageFeed.Configure(directory, feed, Path.Combine(directory, "nuget-cache"));
+		var script = Path.Combine(directory, "main.ahk");
+		File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#SingleInstance Off\n"
+			+ OwnedPackageFeed.Directive + OwnedPackageFeed.InlineValue + "FileAppend(PackageValue(), \"*\")\n");
+		const UnixFileMode privateFolder = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+		var cache = Directory.CreateDirectory(Path.Combine(directory, "cache"), privateFolder).FullName;
+		var start = TestProcess.StartInfo("/bin/sh", directory, ["-c", "umask 002; exec \"$@\"", "sh", TestProcess.Launcher, "--errorstdout", script]);
+		start.Environment["KEYSHARP_DAEMON"] = "0";
+		start.Environment["KEYSHARP_FORCE_HEADLESS"] = "1";
+		start.Environment["XDG_CACHE_HOME"] = cache;
+		var stored = Path.Combine(cache, "Keysharp");
+		for (var launch = 0; launch < 2; launch++)
+		{
+			var result = TestProcess.Run(start, 120_000);
+			Assert.That((result.ExitCode, result.Output), Is.EqualTo((0, "private-cache")), result.Error);
+			Assert.That(File.GetUnixFileMode(stored), Is.EqualTo(privateFolder));
+		}
+
+		File.SetUnixFileMode(stored, privateFolder | UnixFileMode.GroupWrite);
+		var refused = TestProcess.Run(start, 120_000);
+		Assert.That(refused.ExitCode, Is.Not.Zero, refused.Output + refused.Error);
+		Assert.That(refused.Error, Does.Contain("another user can change its home or cache folder"));
+		Assert.That(File.GetUnixFileMode(stored), Is.EqualTo(privateFolder | UnixFileMode.GroupWrite));
+	}
+#endif
+
 	/// <summary>
 	/// An elevated process can't be started here, so the decision is tested with injected levels and the refusal by taking
 	/// the elevated standing: nothing is resolved or restored, so a run or validate from source and Clr.LoadPackage are

@@ -213,31 +213,44 @@ public partial class UnitMergeTests : TestRunner
 	}
 
 	// One assembly holds 16 MB of string literals. A program over that runs from several merged assemblies, which bind each
-	// other as units do, across a cycle and a base class.
-	[Test]
-	public void LiteralsBeyondOneAssemblyRunFromSeveralMergedAssemblies()
+	// other as units do, across a cycle and a base class. A compile copies a literal at every stage, so the first case
+	// lowers the limit in proportion to its text instead of writing 24 MB of it.
+	[TestCase(30_000), TestCase(FullLiteral, Explicit = true, Reason = "Takes about 1 GB of memory.")]
+	public void LiteralsBeyondOneAssemblyRunFromSeveralMergedAssemblies(int length)
 	{
-		string Big(char c) => "Text() => \"" + new string(c, 3_000_000) + "\"\n";
+		string Big(char c) => "Text() => \"" + new string(c, length) + "\"\n";
 		var main = Write(("a.ahk", "#Import \"d.ahk\" {DText}\n" + Big('a') + "class Base {\n  Who() => \"base\"\n}\nFromD() => SubStr(DText(), 1, 1)\n"),
 			("b.ahk", Big('b')), ("c.ahk", Big('c')),
 			("d.ahk", "#Import \"a.ahk\" {Base}\n" + Big('d').Replace("Text()", "DText()") + "class Derived extends Base {\n  Who() => \"derived>\" super.Who()\n}\n"),
 			("main.ahk", Directives + "#Import \"a.ahk\" as A\n#Import \"b.ahk\" as B\n#Import \"c.ahk\" as C\n#Import \"d.ahk\" as D\n"
 				+ "FileAppend(StrLen(A.Text()) StrLen(B.Text()) StrLen(C.Text()) StrLen(D.DText()) \" \" D.Derived().Who() \" \" A.FromD(), \"*\")\n"));
-		const string expected = "3000000300000030000003000000 derived>base d";
-		Assert.That(Run(main, merging: true, out _, out _, out var graph), Is.EqualTo(expected));
-		Assert.That(graph.Merged, Has.Length.EqualTo(2), "two merged assemblies, each below the limit");
-		Assert.That(graph.Merged.SelectMany(image => image.Instances), Is.EquivalentTo(Enumerable.Range(0, graph.Instances.Length)
-			.Where(instance => instance != graph.Schedule.Entry.InstanceIndex)), "the library images cover every non-entry unit exactly once");
-		_ = AssertMergedImagesAreEquivalent(graph);
-		CompiledStore.ClearMemory();
-		Assert.That(Layout(new CompilerComponent(), main).Statuses, Is.EqualTo(new[] { "kept", "kept" }), "both stored groups are retained");
-		File.Delete(Path.Combine(CompiledStore.Folder, graph.Merged[0].CodeId));
-		CompiledStore.ClearMemory();
-		Assert.That(Layout(new CompilerComponent(), main).Statuses, Is.EqualTo(new[] { "merge", "kept" }), "a missing group does not discard the other cached image");
-		CompiledStore.ClearMemory();
-		Assert.That(CompiledStore.Read(graph.Merged[0].CodeId), Is.Not.Null, "the rebuilt group was persisted");
-		Assert.That(Run(main, merging: false), Is.EqualTo(expected));
+		var expected = $"{length}{length}{length}{length} derived>base d";
+		var limit = Lowerer.AssemblyLimit;
+		Lowerer.AssemblyLimit = (int)((long)limit * length / FullLiteral);
+		try
+		{
+			Assert.That(Run(main, merging: true, out _, out _, out var graph), Is.EqualTo(expected));
+			Assert.That(graph.Merged, Has.Length.EqualTo(2), "two merged assemblies, each below the limit");
+			Assert.That(graph.Merged.SelectMany(image => image.Instances), Is.EquivalentTo(Enumerable.Range(0, graph.Instances.Length)
+				.Where(instance => instance != graph.Schedule.Entry.InstanceIndex)), "the library images cover every non-entry unit exactly once");
+			_ = AssertMergedImagesAreEquivalent(graph);
+			CompiledStore.ClearMemory();
+			Assert.That(Layout(new CompilerComponent(), main).Statuses, Is.EqualTo(new[] { "kept", "kept" }), "both stored groups are retained");
+			File.Delete(Path.Combine(CompiledStore.Folder, graph.Merged[0].CodeId));
+			CompiledStore.ClearMemory();
+			Assert.That(Layout(new CompilerComponent(), main).Statuses, Is.EqualTo(new[] { "merge", "kept" }), "a missing group does not discard the other cached image");
+			CompiledStore.ClearMemory();
+			Assert.That(CompiledStore.Read(graph.Merged[0].CodeId), Is.Not.Null, "the rebuilt group was persisted");
+			Assert.That(Run(main, merging: false), Is.EqualTo(expected));
+		}
+		finally
+		{
+			Lowerer.AssemblyLimit = limit;
+		}
 	}
+
+	// A literal of this length is 6 MB in an assembly, so that three of them pass the limit.
+	private const int FullLiteral = 3_000_000;
 
 	[Test]
 	public void MergedRunWithAPackage()

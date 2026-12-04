@@ -180,7 +180,7 @@ namespace Keysharp.Internals.Os
 		//internal abstract void ControlSetText(string str, object ctrl, object title, object text, object excludeTitle, object excludeText);
 		internal virtual void ControlSetText(string str, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is WindowInfoBase item)
+			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText, controlOperation: "ControlSetText") is WindowInfoBase item)
 			{
 				if (Control.FromHandle(item.Handle) is Control ctrl2)//No matter what I've tried, sending WM_SETTEXT will not work with buttons, however this method works flawlessly.
 					ctrl2.Text = str;
@@ -252,7 +252,7 @@ namespace Keysharp.Internals.Os
 
 		private static void ShowHideHelper(bool val, object ctrl, object title, object text, object excludeTitle, object excludeText)
 		{
-			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText) is WindowInfoBase item)
+			if (WindowSearch.SearchControl(ctrl, title, text, excludeTitle, excludeText, controlOperation: val ? "ControlShow" : "ControlHide") is WindowInfoBase item)
 			{
 				if (Control.FromHandle(item.Handle) is Control ctrl2)
 					ctrl2.Visible = val;

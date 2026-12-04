@@ -349,12 +349,14 @@ public partial class HotstringTests : TestRunner
 		Assert.That(oldVal, Is.EqualTo(origVal));
 	}
 
-	// RequiresHook: exercises real hotstring firing, which needs the global keyboard/mouse hook to install
-	// (keysharp-input on Linux). Excluded from the non-interactive curated CI set; the full interactive
-	// run still executes it and may prompt for input-access permission.
+	// Real hotstring firing needs existing input permissions and a working global keyboard/mouse hook.
 	[Test, Category("Hotstring"), Category("RequiresHook"), NonParallelizable]
 	public void CreateHotstring()
 	{
+		var permission = s.Permissions.RequestCapabilities(inputMonitoring: true, inputControl: true, prompt: false);
+		if (!permission.IsGranted)
+			Assert.Ignore("Hotstring hook integration requires input monitoring and control: " + permission.Message);
+
 		//Can't seem to simulate uppercase here, so we can't test case sensitive hotstrings.
 		btwtyped = false;
 		btwTypedEvent.Reset();

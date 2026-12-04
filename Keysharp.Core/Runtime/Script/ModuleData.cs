@@ -21,6 +21,8 @@ namespace Keysharp.Runtime
 
 		internal static ModuleData GetOrCreate(System.Type moduleType) =>
 			cache.GetOrAdd(Script.TheScript.CanonicalModule(moduleType), static t => new ModuleData(t));
+
+		internal static void ForgetCollectible() => cache.RemoveCollectible();
 	}
 
 	public sealed class ModuleVars

@@ -2,15 +2,23 @@ namespace Keysharp.Tests;
 
 public partial class ScreenTests : TestRunner
 {
+	private void RequireScreenFixturePermissions()
+	{
+		if (Script.IsHeadless)
+			Assert.Ignore("Screen capture tests require a desktop session.");
+
+		var permission = s.Permissions.RequestCapabilities(windowMonitoring: true, screenCapture: true, prompt: false);
+		if (!permission.IsGranted)
+			Assert.Ignore("Screen capture tests require window monitoring and screen capture permissions: " + permission.Message);
+	}
+
 	[Test, Category("Screen"), Category("Curated")]
 	public void ImageSearchOptions() => Assert.IsTrue(TestScript("screen-imagesearch-options", false));
 
 	[Test, Category("Screen")]
 	public void ImageSearch()
 	{
-		if (Script.IsHeadless)
-			Assert.Ignore("ImageSearch requires a non-headless GUI session.");
-
+		RequireScreenFixturePermissions();
 		Assert.IsTrue(TestScript("screen-imagesearch", false));
 	}
 
@@ -67,18 +75,14 @@ public partial class ScreenTests : TestRunner
 	[Test, Category("Screen")]
 	public void PixelGetColor()
 	{
-		if (Script.IsHeadless)
-			Assert.Ignore("PixelGetColor requires a non-headless GUI session.");
-
+		RequireScreenFixturePermissions();
 		Assert.IsTrue(TestScript("screen-pixelgetcolor", true));
 	}
 
 	[Test, Category("Screen")]
 	public void PixelSearch()
 	{
-		if (Script.IsHeadless)
-			Assert.Ignore("PixelSearch requires a non-headless GUI session.");
-
+		RequireScreenFixturePermissions();
 		Assert.IsTrue(TestScript("screen-pixelsearch", true));
 	}
 }

@@ -9,6 +9,9 @@ public class ChildProcessEnvironment
 	private string previousDaemon;
 	private bool previousRetention;
 	private static string cacheRoot;
+#if LINUX
+	private string previousCache;
+#endif
 #if WINDOWS
 	private const string CacheVariable = "USERPROFILE";
 #else
@@ -22,12 +25,16 @@ public class ChildProcessEnvironment
 	[OneTimeSetUp]
 	public void SetEnvironment()
 	{
+#if LINUX
+		previousCache = Environment.GetEnvironmentVariable(CacheVariable);
+#endif
 #if WINDOWS
 		if (CompileDaemonSecurity.IsAboveMedium && CacheFolder.ProfileFolder is { } profile)
 			TemporaryRoot = Directory.CreateDirectory(Path.Combine(profile, "AppData", "Local", "Temp", "keysharp-tests-" + Guid.NewGuid().ToString("N"))).FullName;
 		else
 #endif
 			TemporaryRoot = Directory.CreateTempSubdirectory("keysharp-test-bundles-").FullName;
+		CompiledUnitLoader.UnloadablePrograms = true;
 		previousStore = CompiledStore.Folder;
 		previousRetention = CompiledStore.RemembersEntries;
 		previousDaemon = Environment.GetEnvironmentVariable("KEYSHARP_DAEMON");
@@ -38,7 +45,7 @@ public class ChildProcessEnvironment
 		// An executable the host cannot start reports on stderr instead of opening a window.
 		Environment.SetEnvironmentVariable("DOTNET_DISABLE_GUI_ERRORS", "1");
 
-		// What the processes compile stays out of the user's cache. The test host keeps its own profile, which
+		// Compilation and package resolution stay out of the user's cache. The test host keeps its own profile, which
 		// A_MyDocuments and the library search read. Above medium integrity a cache outside the user's own profile is
 		// refused, and macOS derives its cache from HOME, which is too much to move.
 		CacheRoot = CacheFolder.Root;
@@ -53,6 +60,10 @@ public class ChildProcessEnvironment
 		CacheRoot = Path.Combine(local, "Keysharp", "Cache");
 #else
 		CacheRoot = Path.Combine(cacheRoot, "Keysharp");
+		const UnixFileMode privateFolder = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+		if (OperatingSystem.IsLinux())
+			Directory.CreateDirectory(CacheRoot, privateFolder);
+		Environment.SetEnvironmentVariable(CacheVariable, cacheRoot);
 #endif
 #endif
 	}
@@ -72,6 +83,9 @@ public class ChildProcessEnvironment
 		CompiledStore.Folder = previousStore;
 		CompiledStore.RemembersEntries = previousRetention;
 		Environment.SetEnvironmentVariable("KEYSHARP_DAEMON", previousDaemon);
+#if LINUX
+		Environment.SetEnvironmentVariable(CacheVariable, previousCache);
+#endif
 
 		foreach (var folder in new[] { TemporaryRoot, cacheRoot })
 			try { if (folder != null) Directory.Delete(folder, true); }

@@ -12,6 +12,8 @@ namespace Keysharp.Internals.Invoke
 
 		internal static Factory For(Type type) => type == null ? null : ByClass.GetOrAdd(type, ForClass);
 
+		internal static void ForgetCollectible() => ByClass.RemoveCollectible();
+
 		internal static bool CanConstruct(Type type) => For(type) != null;
 
 		internal static Any Create(Any prototype) => Required(prototype.type).Create(prototype);

@@ -328,6 +328,11 @@ public class GuiTests : TestRunner
 	public void OwnWindowFromPoint()
 	{
 		SkipIfUiInitializationBlocked("Window point queries require a live GUI application.");
+		var permission = s.Permissions.RequestWindowMonitoring(prompt: false);
+
+		if (!permission.IsGranted)
+			Assert.Ignore($"Window point queries require existing window monitoring permission: {permission.Message}");
+
 		Assert.IsTrue(TestScript("gui-window-from-point", false));
 	}
 

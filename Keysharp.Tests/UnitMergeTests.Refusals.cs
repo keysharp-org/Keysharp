@@ -22,9 +22,7 @@ public partial class UnitMergeTests
 		EmitOptions emit = null, IEnumerable<ResourceDescription> resources = null, Stream win32 = null)
 	{
 		var tree = CSharpSyntaxTree.ParseText(code.Replace("NS", UnitNames.NamespacePlaceholder(vocabulary, 0)));
-		var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
-			.Where(path => Path.GetFileName(path) is "System.Private.CoreLib.dll" or "System.Runtime.dll" or "System.Runtime.InteropServices.dll")
-			.Select(path => MetadataReference.CreateFromFile(path));
+		var references = PlatformReferences("System.Private.CoreLib", "System.Runtime", "System.Runtime.InteropServices");
 		var compilation = CSharpCompilation.Create(name ?? UnitNames.AssemblyPlaceholder(vocabulary, 0), [tree], references,
 			new CSharpCompilationOptions(kind).WithDeterministic(true).WithOptimizationLevel(OptimizationLevel.Release));
 		using var stream = new MemoryStream();

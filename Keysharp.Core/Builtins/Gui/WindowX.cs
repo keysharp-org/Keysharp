@@ -274,8 +274,6 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureWindowControlPermission("PostMessage");
-
 			if (!winText.CoerceString(out var text) || !excludeTitle.CoerceString(out var exTitle) || !excludeText.CoerceString(out var exText))
 				return DefaultObject;
 
@@ -306,8 +304,6 @@ namespace Keysharp.Builtins
 									   object excludeText = null,
 									   object timeout = null)
 		{
-			EnsureWindowControlPermission("SendMessage");
-
 			if (!winText.CoerceString(out var text) || !excludeTitle.CoerceString(out var exTitle) || !excludeText.CoerceString(out var exText))
 				return 0L;
 
@@ -503,8 +499,7 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureWindowControlPermission("WinActivate");
-			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win)
+			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: nameof(WinActivate)) is WindowInfoBase win)
 			{
 				if (!Platform.Window.TryActivate(win.Handle))
 					return WindowOperationUnsupported(nameof(WinActivate));
@@ -519,8 +514,7 @@ namespace Keysharp.Builtins
 											   object excludeTitle = null,
 											   object excludeText = null)
 		{
-			EnsureWindowControlPermission("WinActivateBottom");
-			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, true) is WindowInfoBase win)
+			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, true, nameof(WinActivateBottom)) is WindowInfoBase win)
 			{
 				if (!Platform.Window.TryActivate(win.Handle))
 					return WindowOperationUnsupported(nameof(WinActivateBottom));
@@ -884,7 +878,6 @@ namespace Keysharp.Builtins
 									 object excludeTitle = null,
 									 object excludeText = null)
 		{
-			EnsureWindowControlPermission("WinMove");
 			int _x = int.MinValue, _y = int.MinValue, w = int.MinValue, h = int.MinValue;
 
 			if ((x is not null && !x.CoerceInt(out _x))
@@ -893,7 +886,7 @@ namespace Keysharp.Builtins
 					|| (height is not null && !height.CoerceInt(out h)))
 				return DefaultObject;
 
-			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win)
+			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: nameof(WinMove)) is WindowInfoBase win)
 			{
 				if (_x != int.MinValue || _y != int.MinValue || w != int.MinValue || h != int.MinValue)
 				{
@@ -1101,8 +1094,7 @@ namespace Keysharp.Builtins
 										 object excludeTitle = null,
 										 object excludeText = null)
 		{
-			EnsureWindowControlPermission("WinSetTitle");
-			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win)
+			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: nameof(WinSetTitle)) is WindowInfoBase win)
 			{
 				if (!newTitle.CoerceString(out var title))
 					return DefaultObject;
@@ -1122,8 +1114,7 @@ namespace Keysharp.Builtins
 											  object excludeTitle = null,
 											  object excludeText = null)
 		{
-			EnsureWindowControlPermission("WinSetTransColor");
-			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win)
+			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: nameof(WinSetTransColor)) is WindowInfoBase win)
 			{
 				if (!Platform.Window.TrySetTransparentColor(win.Handle, color))
 					return WindowOperationUnsupported(nameof(WinSetTransColor));
@@ -1154,9 +1145,7 @@ namespace Keysharp.Builtins
 				n = alpha;
 			}
 
-			EnsureWindowControlPermission("WinSetTransparent");
-
-			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win)
+			if (SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: nameof(WinSetTransparent)) is WindowInfoBase win)
 			{
 				if (!Platform.Window.TrySetTransparency(win.Handle, n))
 					return WindowOperationUnsupported(nameof(WinSetTransparent));
@@ -1286,9 +1275,8 @@ namespace Keysharp.Builtins
 			object excludeText, WindowAction act, out Exception failure)
 		{
 			failure = null;
-			EnsureWindowControlPermission(name);
 
-			if (WinActTargets(winTitle, winText, excludeTitle, excludeText, out _) is not List<WindowInfoBase> windows)
+			if (WinActTargets(name, winTitle, winText, excludeTitle, excludeText, out _) is not List<WindowInfoBase> windows)
 				return true;
 
 			var acted = true;
@@ -1309,10 +1297,8 @@ namespace Keysharp.Builtins
 		/// </summary>
 		private static object CloseWindows(string name, bool kill, object winTitle, object winText, object secondsToWait, object excludeTitle, object excludeText)
 		{
-			EnsureWindowControlPermission(name);
-
 			if (!secondsToWait.CoerceDouble(out var seconds, double.NaN)
-					|| WinActTargets(winTitle, winText, excludeTitle, excludeText, out var group) is not List<WindowInfoBase> windows)
+					|| WinActTargets(name, winTitle, winText, excludeTitle, excludeText, out var group) is not List<WindowInfoBase> windows)
 				return DefaultObject;
 
 			var waitMs = double.IsNaN(seconds) ? (group ? 0 : 20) : SecondsToMs(seconds);
@@ -1342,16 +1328,16 @@ namespace Keysharp.Builtins
 		/// other parameters are blank, otherwise the one window the parameters name. Null when there is none, having
 		/// raised a TargetError, or when a parameter raised an error the script continued.
 		/// </summary>
-		private static List<WindowInfoBase> WinActTargets(object winTitle, object winText, object excludeTitle, object excludeText, out bool group)
+		private static List<WindowInfoBase> WinActTargets(string operation, object winTitle, object winText, object excludeTitle, object excludeText, out bool group)
 		{
 			group = winTitle is string title && title.StartsWith(Keyword_ahk_group, StringComparison.OrdinalIgnoreCase)
 					&& winText.IsNullOrEmpty() && excludeTitle.IsNullOrEmpty() && excludeText.IsNullOrEmpty()
 					&& Script.TheScript.WindowGroups.ContainsKey(title.AsSpan(Keyword_ahk_group.Length).TrimStart(SpaceTab).ToString());
 
 			if (group)
-				return TrySearchWindows(winTitle, null, null, null, out var members) ? members : null;
+				return TrySearchWindows(winTitle, null, null, null, out var members, operation) ? members : null;
 
-			return SearchWindow(winTitle, winText, excludeTitle, excludeText, true) is WindowInfoBase win ? [win] : null;
+			return SearchWindow(winTitle, winText, excludeTitle, excludeText, true, controlOperation: operation) is WindowInfoBase win ? [win] : null;
 		}
 
 		// AutoHotkey's int(seconds * 1000), clamped where that would overflow.

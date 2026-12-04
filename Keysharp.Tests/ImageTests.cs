@@ -35,6 +35,10 @@ public class ImageTests : TestRunner
 		if (Script.IsHeadless)
 			Assert.Ignore("Window capture requires a desktop session.");
 
+		var permission = s.Permissions.RequestScreenCapture(prompt: false);
+		if (!permission.IsGranted)
+			Assert.Ignore("Window capture requires screen capture permission: " + permission.Message);
+
 		Assert.IsTrue(TestScript("image-fromwindow-own", false));
 	}
 

@@ -1,7 +1,15 @@
 #NoTrayIcon
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #Include <assert>
+
+; An uncaught error ends the test even while its windows keep the script running.
+OnError(ExitOnError)
+ExitOnError(e, *) {
+    FileAppend "fail: " e.Message " at line " e.Line "`n", "*"
+    ExitApp 1
+}
 
 ; The Win and Control functions on the script's own windows and controls, and on native controls made here, which
 ; are reached the way another program's controls are.

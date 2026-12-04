@@ -3,6 +3,32 @@ namespace Keysharp.Tests;
 [TestFixture]
 public class CoordWindowTests : TestRunner
 {
+#if !WINDOWS
+	[TestCase("external-onmessage"), TestCase("window-functions"), Category("Internal"), Category("Curated")]
+	public void OwnWindowsWithoutDesktopPermissions(string script)
+	{
+		SkipIfUiInitializationBlocked("Own-window routing requires the local UI toolkit.");
+		var permissions = new DeniedDesktopPermissions();
+		using var platform = new PlatformSwap(Platform.Window, permissions: permissions);
+		Assert.IsTrue(TestScript(script, false));
+		Assert.That(permissions.Requests, Is.Zero, "Script-owned operations must not request global desktop or input access.");
+	}
+
+	private sealed class DeniedDesktopPermissions : DefaultPermissionManager
+	{
+		internal int Requests;
+
+		public override PermissionResult RequestWindowMonitoring(bool? prompt = null, string operation = null) => Deny();
+		public override PermissionResult RequestWindowControl(bool? prompt = null, string operation = null) => Deny();
+		public override PermissionResult RequestInputControl(bool? prompt = null, string operation = null) => Deny();
+
+		private PermissionResult Deny()
+		{
+			Interlocked.Increment(ref Requests);
+			return new(PermissionStatus.Denied, "The test permits only script-owned window operations.");
+		}
+	}
+#endif
 	[Test, Category("Internal"), Category("Curated")]
 	public void CoordinateOrigin()
 	{
@@ -284,20 +310,18 @@ public class CoordWindowTests : TestRunner
 		private static readonly FieldInfo host = typeof(Platform).GetField("host", BindingFlags.Static | BindingFlags.NonPublic);
 		private readonly object previous;
 
-		internal PlatformSwap(IWindow window, IScreen screen = null, IMouse mouse = null)
+		internal PlatformSwap(IWindow window, IScreen screen = null, IMouse mouse = null, IPermissionManager permissions = null)
 		{
 			var resolved = Platform.Instance;
 			previous = host.GetValue(null);
-			host.SetValue(null, new Lazy<PlatformHost>(new Host(resolved, window, screen ?? resolved.Screen, mouse ?? resolved.Mouse)));
+			host.SetValue(null, new Lazy<PlatformHost>(new Host(resolved, window, screen ?? resolved.Screen, mouse ?? resolved.Mouse, permissions ?? new DefaultPermissionManager())));
 		}
 
 		public void Dispose() => host.SetValue(null, previous);
 	}
 
-	private sealed class Host(PlatformHost inner, IWindow window, IScreen screen, IMouse mouse) : PlatformHost
+	private sealed class Host(PlatformHost inner, IWindow window, IScreen screen, IMouse mouse, IPermissionManager permissions) : PlatformHost
 	{
-		private readonly IPermissionManager permissions = new DefaultPermissionManager();
-
 		internal override IWindow Window => window;
 		internal override ControlManagerBase Control => inner.Control;
 		internal override IScreen Screen => screen;

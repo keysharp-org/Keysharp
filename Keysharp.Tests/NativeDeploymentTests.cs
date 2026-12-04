@@ -44,9 +44,7 @@ public class NativeDeploymentTests : TestRunner
 					+ $"[DllImport(\"{native}\")] public static extern void Missing();"
 					+ "public static void Register() => NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, (_,_,_) => IntPtr.Zero); }";
 				var file = Path.Combine(root, name + ".dll");
-				var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
-					.Where(path => Path.GetFileNameWithoutExtension(path) is "System.Private.CoreLib" or "System.Runtime" or "System.Runtime.InteropServices")
-					.Select(path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));
+				var references = PlatformReferences("System.Private.CoreLib", "System.Runtime", "System.Runtime.InteropServices");
 				var emitted = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(name,
 					[Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(text)], references,
 					new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)).Emit(file);

@@ -418,7 +418,6 @@ public partial class FlowTests : TestRunner
 	[Test, Category("Flow"), NonParallelizable]
 	public void FlowOnError()
 	{
-		SkipIfUiInitializationBlocked("Error dispatch path differs when UI initialization is blocked.");
 		// The script's #ErrorStdOut makes the default error dialog its message on stderr, so the markers there
 		// name exactly the errors which got the dialog.
 		var previousError = Console.Error;

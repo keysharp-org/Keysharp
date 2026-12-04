@@ -431,6 +431,32 @@ namespace Keysharp.Builtins
 			}
 		}
 
+		/// <summary>Drops collectible assemblies from the index, which keeps them loaded.</summary>
+		internal static void ForgetCollectible()
+		{
+			lock (_indexLock)
+			{
+				for (var count = PendingAssemblies.Count; count > 0 && PendingAssemblies.TryDequeue(out var assembly); count--)
+					if (!assembly.IsCollectible) PendingAssemblies.Enqueue(assembly);
+				if (IndexedAssemblies.RemoveWhere(assembly => assembly.IsCollectible) == 0) return;
+				foreach (var assembly in AssemblyNamespaces.Keys.Where(assembly => assembly.IsCollectible).ToArray())
+					_ = AssemblyNamespaces.Remove(assembly);
+				foreach (var pair in FullNameCache)
+					if (pair.Value.IsCollectible) _ = FullNameCache.TryRemove(pair);
+				foreach (var (name, value) in SimpleNameIndex.ToArray())
+					if (value is Type type)
+					{
+						if (type.IsCollectible) _ = SimpleNameIndex.Remove(name);
+					}
+					else if (System.Array.Exists((Type[])value, candidate => candidate.IsCollectible))
+					{
+						var kept = System.Array.FindAll((Type[])value, candidate => !candidate.IsCollectible);
+						if (kept.Length == 0) _ = SimpleNameIndex.Remove(name);
+						else SimpleNameIndex[name] = kept.Length == 1 ? kept[0] : kept;
+					}
+			}
+		}
+
 		internal static IEnumerable<Type> SafeGetTypes(Assembly a)
 		{
 			try { return a.GetTypes(); }

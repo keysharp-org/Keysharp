@@ -24,6 +24,14 @@ internal static class TestProcess
 		};
 		if (directory != null) start.WorkingDirectory = directory;
 		ChildProcessEnvironment.Apply(start);
+		// Daemon fingerprints and launch records include the runtime build, so children must share the test host's runtime.
+		if (CompileDaemonClient.FindDotnetHost() is { } dotnet)
+		{
+			if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+				start.FileName = dotnet;
+			start.Environment[$"DOTNET_ROOT_{RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant()}"] = Path.GetDirectoryName(dotnet);
+			start.Environment["DOTNET_HOST_PATH"] = dotnet;
+		}
 		foreach (var argument in arguments ?? []) start.ArgumentList.Add(argument);
 		return start;
 	}

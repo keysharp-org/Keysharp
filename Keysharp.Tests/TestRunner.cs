@@ -115,9 +115,39 @@ public abstract class TestRunner
 				DeleteStore();
 				CompiledStore.Folder = previousStore;
 				CompiledStore.RemembersEntries = previousRetention;
+				ForgetInterpretedCalls();
 			}
 		}
 	}
+
+	// A script unloads its program when it is disposed. The expression interpreter, which runs a member's cold calls, keeps
+	// the last methods it called in a table of its own: nothing public empties it, and each entry holds an unloaded
+	// program in memory until another replaces it.
+	private static readonly System.Array interpretedCalls = InterpretedCalls();
+
+	private static System.Array InterpretedCalls()
+	{
+		const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+		var cache = typeof(System.Linq.Expressions.Expression).Assembly.GetType("System.Linq.Expressions.Interpreter.CallInstruction")
+			?.GetField("s_cache", hidden)?.GetValue(null);
+		return cache?.GetType().GetField("_entries", hidden)?.GetValue(cache) as System.Array;
+	}
+
+	protected static void ForgetInterpretedCalls()
+	{
+		if (interpretedCalls != null)
+			System.Array.Clear(interpretedCalls);
+	}
+
+	// A reference holds its file's whole image in native memory until it is finalized, which the collector does not hurry
+	// for memory it cannot see, so the tests share one reference per file.
+	private static readonly ConcurrentDictionary<string, MetadataReference> platformReferences = new();
+
+	/// <summary>References to the named assemblies of the running framework.</summary>
+	internal static IEnumerable<MetadataReference> PlatformReferences(params string[] names) =>
+		((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
+			.Where(path => names.Contains(Path.GetFileNameWithoutExtension(path)))
+			.Select(path => platformReferences.GetOrAdd(path, static file => MetadataReference.CreateFromFile(file)));
 
 	// Each test owns its in-process store. The processes TestProcess starts share the run's cache folder, which ChildProcessEnvironment chooses.
 	private static string testStore;

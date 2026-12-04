@@ -29,6 +29,33 @@ public class CompiledUnitLinkTests : TestRunner
 		try { Directory.Delete(root, true); } catch { }
 	}
 
+	// The test host loads a program for every script test, so each has to leave memory once its script is disposed, as
+	// the next run disposes it.
+	[Test]
+	public void ProgramsUnloadWithTheirScript()
+	{
+		const string script = Directives + "class Greeter {\n  Greet(name) => \"hello \" name\n}\nFileAppend(Greeter().Greet(\"x\"), \"*\")\n";
+		var first = RunTracked(script);
+		// The runs after the first pump what it left queued.
+		for (var run = 0; run < 3; run++)
+			_ = RunTracked(script);
+		ForgetInterpretedCalls();
+		for (var attempt = 0; first.IsAlive && attempt < 10; attempt++)
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+		}
+		Assert.That(first.IsAlive, Is.False, "nothing in the runtime still refers to the first program");
+	}
+
+	// Its own frame, so no local of the run outlives it.
+	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+	private WeakReference RunTracked(string script)
+	{
+		Assert.That(RunScript(script, "unload", true, false), Is.EqualTo("hello x"));
+		return new WeakReference(AssemblyLoadContext.GetLoadContext(ScriptExecutionState.Assembly));
+	}
+
 	[TestCase("a+b[c]d&e*f"), TestCase("a,b=c'd\"e\\f")]
 	public void SerializedAssemblyNamesUseSupportedEscapes(string name)
 	{
@@ -190,9 +217,7 @@ public class CompiledUnitLinkTests : TestRunner
 
 	private static byte[] EmitLinkImage(string name, string code, IEnumerable<MetadataReference> extra = null, int padding = 0)
 	{
-		var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")).Split(Path.PathSeparator)
-			.Where(path => Path.GetFileName(path) is "System.Private.CoreLib.dll" or "System.Runtime.dll")
-			.Select(path => MetadataReference.CreateFromFile(path));
+		var references = PlatformReferences("System.Private.CoreLib", "System.Runtime");
 		var compilation = CSharpCompilation.Create(name, [CSharpSyntaxTree.ParseText(code)], references.Concat(extra ?? []),
 			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, optimizationLevel: OptimizationLevel.Release));
 		using var stream = new MemoryStream();

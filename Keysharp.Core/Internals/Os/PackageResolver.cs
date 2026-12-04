@@ -109,6 +109,14 @@ namespace Keysharp.Internals.Os
 
 				try
 				{
+#if !WINDOWS
+					// A provider's recursive create would make a new cache group-writable under umask 002.
+					if (!Directory.Exists(CacheFolder.Root) && !StoreFiles.IsOwnFolder(CacheRoot(), create: true))
+					{
+						failure = $"{label}: the package cache could not be created in this user's private folder.";
+						return false;
+					}
+#endif
 					using var timeout = new CancellationTokenSource(RestoreTimeoutMs);
 					// AHK exposes package loading synchronously, often from the WinForms UI thread. NuGet's restore
 					// pipeline contains awaits which may capture the current SynchronizationContext, so blocking that

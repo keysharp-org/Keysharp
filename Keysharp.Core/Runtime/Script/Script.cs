@@ -1696,6 +1696,8 @@ namespace Keysharp.Runtime
 			Teardown(() => _manifestIcon?.Dispose());
 			_manifestTrayIcon = null;
 			_manifestIcon = null;
+			// Last, as the steps above run the program's code.
+			Teardown(() => CompiledUnitLoader.Unload(Units));
 		}
 
 		private void DisposeTrayIcon()

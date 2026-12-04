@@ -377,6 +377,13 @@ namespace Keysharp.Internals.Invoke
 			static string Normalize(string n) => string.IsNullOrEmpty(n) ? "" : n[0] == '@' ? n.Substring(1) : n;
 		}
 
+		internal static void ForgetCollectible()
+		{
+			methodCache.RemoveCollectible();
+			propertyCache.RemoveCollectible();
+			fieldCache.RemoveCollectible();
+		}
+
 		public static MethodPropertyHolder GetOrAdd(MethodInfo mi)
         {
 			return methodCache.GetOrAdd(mi, static key => new MethodPropertyHolder(key));

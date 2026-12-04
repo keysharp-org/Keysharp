@@ -1,3 +1,14 @@
+#ErrorStdOut
+#Warn StdOut
+#Warn All, StdOut
+
+; A failed capture must not leave the test waiting on its GUI event loop.
+OnError(ScreenTestExitOnError)
+ScreenTestExitOnError(e, *) {
+    FileAppend "fail: " e.Message " at line " e.Line "`n", "*"
+    ExitApp 1
+}
+
 ScreenTestFixture() {
     window := Gui(, "Keysharp screen fixture")
     window.BackColor := "112233"

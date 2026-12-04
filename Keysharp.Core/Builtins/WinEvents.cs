@@ -27,6 +27,7 @@ namespace Keysharp.Builtins
 		/// </summary>
 		public sealed class WinEvent : EventHook
 		{
+			private readonly WinEventManager manager;
 			private readonly object[] slots = new object[WinEventManager.typeCount];
 			private object winTitle = "", winText = "", excludeTitle = "", excludeText = "";
 			private SearchCriteria criteria;                      // null => match any window
@@ -40,6 +41,9 @@ namespace Keysharp.Builtins
 			}
 
 			public WinEvent() => settings = WindowSearchSettings.Current;
+
+			// A manager given here has its own event source, which needs no desktop permission.
+			internal WinEvent(WinEventManager manager) : this() => this.manager = manager;
 
 			/// <summary>
 			/// Parses the criteria, raising where WinExist would, and captures the calling thread's window-search
@@ -137,11 +141,15 @@ namespace Keysharp.Builtins
 
 			// A run takes a copy of the slots, so it fixes which events it watches.
 			private protected override EventSubscriptionBase NewRun(ScriptEventScheduler owner)
-				=> NoSlot ? null : new WinEventRegistration(criteria, settings, (object[])slots.Clone(), owner, Script.TheScript.WinEventManager);
+				=> NoSlot ? null : new WinEventRegistration(criteria, settings, (object[])slots.Clone(), owner, manager ?? Script.TheScript.WinEventManager);
 
 			private bool NoSlot => System.Array.TrueForAll(slots, callback => callback == null);
 
-			private static void EnsureMonitoring() => _ = Script.TheScript.Permissions.EnsureWindowMonitoring(operation: "WinEvent.Start");
+			private void EnsureMonitoring()
+			{
+				if (manager == null)
+					_ = Script.TheScript.Permissions.EnsureWindowMonitoring(operation: "WinEvent.Start");
+			}
 
 			private object Slot(WindowEventType slot) => slots[(int)slot] ?? DefaultObject;
 

@@ -3,7 +3,7 @@
 #Warn All, StdOut
 #NoTrayIcon
 #Requires AutoHotkey v2.0
-#Import Ks { CoordWindow, Image }
+#Import Ks { CoordWindow, Image, RequestCapabilities }
 #Include <assert>
 
 ModeNames := ["Mouse", "Pixel", "Caret", "Menu", "ToolTip"]
@@ -95,10 +95,10 @@ try {
 
     Kept := CoordWindow(First.Hwnd)
     CoordMode("Mouse", "Window")
-    Throws(() => CoordWindow("ks-coord-window-missing"), A_LineNumber, TargetError)
+    Throws(() => CoordWindow("ks-coord-window-missing ahk_id " First.Hwnd), A_LineNumber, TargetError)
     OnError(ContinueError)
     try
-        Inert := CoordWindow("ks-coord-window-missing")
+        Inert := CoordWindow("ks-coord-window-missing ahk_id " First.Hwnd)
     finally
         OnError(ContinueError, 0)
     AssertEq(Continued, 1, A_LineNumber)
@@ -186,7 +186,9 @@ try {
     AssertEq(KeptY, "unchanged Y", A_LineNumber)
     CaretGetPos()
     ToolTip()
-    MouseGetPos(, , &ObservedWindow)
+    MouseGetPos()
+    if RequestCapabilities().WindowMonitoring ~= "^(Granted|NotApplicable)$"
+        MouseGetPos(, , &ObservedWindow)
     for Name in ModeNames
         CoordMode(Name, "Screen")
     Assert(CoordWindow.Current == Orphan, A_LineNumber)

@@ -241,8 +241,8 @@ namespace Keysharp.Compilation.Syntax
 		}
 
 		/// <summary>The most one assembly holds of a table's rows and of string literals, whose offsets an instruction holds in
-		/// 24 bits.</summary>
-		internal const int AssemblyLimit = 0xFFFFFF;
+		/// 24 bits. A test lowers it, which takes a small program past it.</summary>
+		internal static int AssemblyLimit { get; set; } = 0xFFFFFF;
 
 		/// <summary>
 		/// Groups the merging units, in their order, into the assemblies they load as: the next unit starts another assembly
