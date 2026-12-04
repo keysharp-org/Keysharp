@@ -690,22 +690,31 @@ public partial class CompilerHelper
 			warnings.Add(warning with { Site = warning.Site == 0 ? 0 : local[warning.Site] });
 		}
 		// Loops rather than LINQ over value types, which a first compile in a process would have to JIT.
-		var fileLocal = new Dictionary<int, int>();
+		var fileLocal = new Dictionary<(int File, int Root), int>();
 		var files = new List<SourceFile>();
 		var groupFiles = 0;
-		void AddFile(int file)
+		void AddFile(int file, int root)
 		{
-			if (file >= 0 && fileLocal.TryAdd(file, files.Count)) files.Add(source.Files[file]);
+			if (file < 0 || !fileLocal.TryAdd((file, root), files.Count)) return;
+			var group = Array.IndexOf(plan.GroupFiles, root);
+			var place = places[plan.Groups[group].Root];
+			var slot = -1;
+			if (place.Instance != unit.Index && !unit.SlotOf.TryGetValue(place.Instance, out slot))
+			{
+				unit.SlotOf.Add(place.Instance, slot = unit.Slots.Count);
+				unit.Slots.Add(place.Instance);
+			}
+			files.Add(source.Files[file] with { FileModule = new(slot, place.Slot, place.TypeName) });
 		}
 		foreach (var group in unit.Groups)
 		{
-			AddFile(plan.GroupFiles[group]);
+			AddFile(plan.GroupFiles[group], plan.GroupFiles[group]);
 			if (plan.GroupFiles[group] >= 0) groupFiles++;
 		}
-		for (var i = 1; i < sites.Count; i++) AddFile(source.Sites[sites[i]].FileIndex);
+		for (var i = 1; i < sites.Count; i++) AddFile(source.Sites[sites[i]].FileIndex, compilation.SourceFileModules[sites[i]]);
 		var unitSites = new SourceSite[sites.Count];
 		for (var i = 1; i < unitSites.Length; i++)
-			unitSites[i] = source.Sites[sites[i]] with { FileIndex = fileLocal[source.Sites[sites[i]].FileIndex] };
+			unitSites[i] = source.Sites[sites[i]] with { FileIndex = fileLocal[(source.Sites[sites[i]].FileIndex, compilation.SourceFileModules[sites[i]])] };
 		var groupFileIndexes = new int[groupFiles];
 		for (var i = 0; i < groupFileIndexes.Length; i++) groupFileIndexes[i] = i;
 		var typeNames = unit.Modules.ToDictionary(module => Keywords.MainClassName + "+" + module.Replace('.', '+'), module => places[module].TypeName, StringComparer.Ordinal);
@@ -761,15 +770,16 @@ public partial class CompilerHelper
 	{
 		var programs = inline.Members.OfType<BaseNamespaceDeclarationSyntax>().SelectMany(ns => ns.Members.OfType<ClassDeclarationSyntax>())
 			.Where(type => type.Identifier.ValueText == Keywords.MainClassName);
-		return inline.ReplaceNodes(programs.SelectMany(program => program.Members.OfType<ClassDeclarationSyntax>())
+		var renamed = inline.ReplaceNodes(programs.SelectMany(program => program.Members.OfType<ClassDeclarationSyntax>())
 				.Where(type => topLevelTypeNames.TryGetValue(type.Identifier.ValueText, out var name) && name != type.Identifier.ValueText),
 			(original, _) => RenameClass(original, topLevelTypeNames[original.Identifier.ValueText]));
+		return LoweringSyntax.RelocateInlineSites(renamed, topLevelTypeNames);
 	}
 
 	// An inline tree's namespace, which lowering writes as the program's, is its unit's.
 	private static CompilationUnitSyntax InUnitNamespace(CompilationUnitSyntax inline, string ns) =>
-		inline.ReplaceNodes(inline.Members.OfType<BaseNamespaceDeclarationSyntax>(),
-			(original, _) => original.WithName(SyntaxFactory.ParseName(ns).WithTriviaFrom(original.Name)));
+		LoweringSyntax.RelocateInlineSites(inline.ReplaceNodes(inline.Members.OfType<BaseNamespaceDeclarationSyntax>(),
+			(original, _) => original.WithName(SyntaxFactory.ParseName(ns).WithTriviaFrom(original.Name))), namespaceName: ns);
 
 	internal static string ReferenceKey(IReadOnlyList<MetadataReference> references)
 	{
@@ -1014,8 +1024,9 @@ public partial class CompilerHelper
 			.WithConcurrentBuild(true);
 		if (applicationName != null)
 			options = options.WithMainTypeName(ns + "." + BootstrapClassName).WithModuleName(applicationName + ".exe");
-		return CSharpCompilation.Create(UnitNames.AssemblyPlaceholder(UnitNames.Vocabulary(unit.Key), 0, applicationName != null ? programWidth : UnitNames.Width),
+		var compilation = CSharpCompilation.Create(UnitNames.AssemblyPlaceholder(UnitNames.Vocabulary(unit.Key), 0, applicationName != null ? programWidth : UnitNames.Width),
 			[tree, .. unit.Inline], references, options);
+		return LoweringSyntax.GuardInlineModuleFields(compilation, ref unit.Inline);
 	}
 
 	/// <summary>Emits a prepared unit, with <paramref name="resources"/> and Win32 resources for a program's own unit.</summary>

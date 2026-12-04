@@ -1,6 +1,13 @@
 #ErrorStdOut
 #Warn All, StdOut
+#Import GlobalNames
+#Import QualifiedNames
+#Import ImportedNames
+; Each module's body holds its checks and runs when the module is first used.
+GlobalNames.Start(), QualifiedNames.Start(), ImportedNames.Start()
+
 #Module GlobalNames
+Start() => ""
 #Include <assert>
 
 ; AutoHotkey has no DelegateHolder or Prototype class, so neither is a global name.
@@ -71,11 +78,13 @@ AssertEq(match[0], "b", A_LineNumber)
 ; bring them back but fails at run time here, so these two checks write the tag themselves.
 
 #Module QualifiedNames
+Start() => ""
 
 if !(Gui.List && Gui.WebView)
 	FileAppend "fail line " A_LineNumber "`n", "*"
 
 #Module ImportedNames
+Start() => ""
 
 #import KS { Clr, Highlight }
 

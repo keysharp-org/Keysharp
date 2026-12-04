@@ -1479,36 +1479,37 @@ public class DirectiveTests : TestRunner
 	[Test, Category("Directives"), NonParallelizable]
 	public void CSharpAsyncBoundary() => Assert.IsTrue(TestScript("directive-csharp-async", false));
 
-	[Test, Category("Directives"), NonParallelizable]
-	public void CSharpPreprocessor()
+	[TestCase(true, "1:1"), TestCase(false, "2:2"), Category("Directives"), NonParallelizable]
+	public void CSharpPreprocessor(bool supplied, string expected)
 	{
-		var dir = Path.Combine(Path.GetTempPath(), "ks_csif_" + Guid.NewGuid().ToString("N"));
-		_ = Directory.CreateDirectory(dir);
-
-		try
+		var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
 		{
-			string Inline(string body, string name, IEnumerable<string> defines = null)
-			{
-				var p = Path.Combine(dir, name + ".ks");
-				File.WriteAllText(p, "#NoTrayIcon\n#CSharp\n" + body + "\n#EndCSharp\nx := Pick()\n");
-				var ch = new CompilerHelper();
-				var (arr, code, compilation) = ch.CompileCodeToByteArray(p, name, defines: defines);
-				Assert.That(arr, Is.Not.Null, "compile failed:\n" + code);
-				return compilation.InlineCode;
-			}
-
-			// Predefined and unknown symbols are covered by directive-csharp-symbols.ahk; a define supplied by the
-			// compilation's caller has no script spelling.
-			const string branch = "public static long Pick() => 1;\n#else\npublic static long Pick() => 2;\n#endif";
-			var sup = Inline("#if MYSYM\n" + branch, "sup", ["MYSYM"]);
-			Assert.IsTrue(sup.Contains("=> 1"), sup);
-		}
-		finally
-		{
-			try
-			{ Directory.Delete(dir, true); }
-			catch { }
-		}
+			SourceText = """
+				#NoTrayIcon
+				#ErrorStdOut
+				#Warn StdOut
+				#Warn All, StdOut
+				#CSharp
+				#if MYSYM
+				public static long Pick() => 1;
+				#else
+				public static long Pick() => 2;
+				#endif
+				public static long ExpressionPick() =>
+				#if MYSYM
+				    1
+				#else
+				    2
+				#endif
+				    ;
+				#EndCSharp
+				FileAppend(Pick() ":" ExpressionPick(), "*")
+				""",
+			CompilationName = "csharp-preprocessor",
+			Defines = supplied ? ["MYSYM"] : [],
+		});
+		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+		Assert.That(RunGraph(compilation.CompiledGraph), Is.EqualTo(expected));
 	}
 
 	[Test, Category("Directives"), NonParallelizable]

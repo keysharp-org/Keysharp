@@ -26,6 +26,7 @@ namespace Keysharp.Compilation.Syntax
 		private ModuleGroup _mainGroup;
 		private ModuleInfo _ahkModule;
 		private readonly Dictionary<string, ModuleGroup> _moduleFiles = new(SourcePathComparer);
+		private readonly Dictionary<ModuleInfo, long> _moduleDefinitions = new(ReferenceEqualityComparer.Instance);
 		private readonly Dictionary<ImportDirective, ModuleSource> _importModules = new();
 		private readonly List<int> _includeParents = [];   // by inclusion, see AppendInclusions
 		private long _lastSourceOrder;   // what the next parsed file's statements are ordered after
@@ -139,6 +140,7 @@ namespace Keysharp.Compilation.Syntax
 				var created = new ModuleInfo { Name = parent == null ? segment : parent.Name + ":" + segment,
 					Enclosing = parent ?? owner.Root, Group = owner, Home = ahk && owner != fileGroup ? fileGroup : null,
 					Dir = System.IO.Path.GetDirectoryName(owner.Path) ?? _includeDir, Warn = inheritedWarnings };
+				_moduleDefinitions.Add(created, Order(directive));
 				mods.Add(created);
 				return created;
 			}
@@ -175,6 +177,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 			// A parent created for a child takes this from its own directive, which can be in another splice than the child's.
 			if (module.MainInclusion < 0) module.MainInclusion = InclusionOf(directive);
+			_moduleDefinitions.TryAdd(module, Order(directive));
 			if (!mods.Contains(module)) mods.Add(module);
 			return module;
 		}
@@ -409,32 +412,130 @@ namespace Keysharp.Compilation.Syntax
 
 		private List<string> ComputeExecOrder(List<ModuleInfo> modules)
 		{
-			var order = new List<string>();
-			var visited = new HashSet<ModuleInfo>();
-			void Visit(ModuleInfo module)
+			var groups = new List<ModuleInfo[]>();
+			var dependencies = new List<HashSet<int>>();
+			var places = new Dictionary<ModuleInfo, int>(ReferenceEqualityComparer.Instance);
+			int Add(ModuleInfo module)
 			{
-				if (module.Group.Sealed is { } instance)
-				{
-					if (visited.Contains(module)) return;
-					// A closed artifact's modules stay together in its own execution order.
-					foreach (var entry in instance.Artifact.Graph.Schedule.AutoExecute)
-					{
-						var sealedModule = SealedModule(instance.Artifact, entry);
-						if (visited.Add(sealedModule)) order.Add(sealedModule.CodeName);
-					}
-					return;
-				}
-				if (!visited.Add(module)) return;
-				foreach (var import in module.AllImports)
-					if (ImportSource(import)?.Script is { } dependency) Visit(dependency);
-				order.Add(module.CodeName);
+				if (places.TryGetValue(module, out var existing)) return existing;
+				// A closed artifact keeps its internal schedule when the host orders its own modules.
+				var members = module.Group.Sealed is { } instance
+					? instance.Artifact.Graph.Schedule.AutoExecute.Select(entry => SealedModule(instance.Artifact, entry)).ToArray()
+					: new[] { module };
+				var index = groups.Count;
+				groups.Add(members);
+				dependencies.Add([]);
+				foreach (var member in members) places[member] = index;
+				return index;
 			}
 			// An import's canonical graph keeps the host's whole schedule even when its new code references none of it.
-			if (IsImport) Visit(_hostEntry);
-			if (IsImport && _importedModule?.Group.Sealed != null) Visit(_importedModule);
-			// Every module uses the AHK module's names, so its body, which sets the defaults the others start from, is first.
-			if (_ahkModule != null) Visit(_ahkModule);
-			for (var index = modules.Count - 1; index >= 0; index--) Visit(modules[index]);
+			var host = IsImport ? Add(_hostEntry) : -1;
+			var byFile = modules.ToLookup(module => module.UnitGroup);
+			var files = new HashSet<ModuleGroup>(ReferenceEqualityComparer.Instance);
+			void Definitions(ModuleGroup file)
+			{
+				if (file == null || !files.Add(file)) return;
+				Add(file.Root);
+				var entries = new List<(long Order, ModuleInfo Module, ImportDirective Import)>();
+				foreach (var module in byFile[file])
+				{
+					if (module != file.Root) entries.Add((_moduleDefinitions.GetValueOrDefault(module, long.MaxValue), module, null));
+					foreach (var import in module.AllImports) entries.Add((Order(import), null, import));
+				}
+				// Binding discovers files in reverse module order; launch ties use the first import written in each file.
+				foreach (var entry in entries.OrderBy(entry => entry.Order))
+					if (entry.Module != null) Add(entry.Module);
+					else if (ImportSource(entry.Import)?.Script is { } target)
+					{
+						if (target.Group.Sealed != null) Add(target);
+						else Definitions(target.UnitGroup);
+					}
+			}
+			Definitions(_mainGroup);
+			foreach (var module in modules) Add(module);
+			if (_ahkModule != null) Add(_ahkModule);
+			if (IsImport && _importedModule?.Group.Sealed != null) Add(_importedModule);
+			for (var index = 0; index < groups.Count; index++)
+			{
+				foreach (var module in groups[index])
+					foreach (var import in module.AllImports)
+						if (ImportSource(import)?.Script is { } dependency && Add(dependency) is var target && target != index)
+							dependencies[index].Add(target);
+				if (host >= 0 && host != index) dependencies[index].Add(host);
+			}
+
+			// Collapse cycles before sorting, so a dependency of any member precedes the whole cycle.
+			var numbers = Enumerable.Repeat(-1, groups.Count).ToArray();
+			var low = new int[groups.Count];
+			var stacked = new bool[groups.Count];
+			var stack = new Stack<int>();
+			var components = new List<List<int>>();
+			var componentOf = new int[groups.Count];
+			var next = 0;
+			void Visit(int group)
+			{
+				numbers[group] = low[group] = next++;
+				stack.Push(group);
+				stacked[group] = true;
+				foreach (var dependency in dependencies[group])
+					if (numbers[dependency] < 0)
+					{
+						Visit(dependency);
+						low[group] = Math.Min(low[group], low[dependency]);
+					}
+					else if (stacked[dependency]) low[group] = Math.Min(low[group], numbers[dependency]);
+				if (low[group] != numbers[group]) return;
+				var component = new List<int>();
+				int member;
+				do
+				{
+					member = stack.Pop();
+					stacked[member] = false;
+					componentOf[member] = components.Count;
+					component.Add(member);
+				} while (member != group);
+				components.Add(component);
+			}
+			for (var index = 0; index < groups.Count; index++)
+				if (numbers[index] < 0) Visit(index);
+
+			(int Priority, int Definition) Priority(int group) => (group == host ? -1
+				: groups[group].Any(module => module.IsAhk) ? 0
+				: groups[group].Contains(MainRoot) ? 2 : 1, group);
+			var waiting = new int[components.Count];
+			var dependents = components.Select(_ => new List<int>()).ToArray();
+			var priorities = components.Select(component => component.Select(Priority).Min()).ToArray();
+			var requirements = components.Select((component, index) => component.SelectMany(group => dependencies[group]).Select(group => componentOf[group])
+				.Where(dependency => dependency != index).Distinct().ToArray()).ToArray();
+			// Run what unblocks AHK before independent modules, without changing member order within a cycle.
+			void Prioritize(int component)
+			{
+				foreach (var dependency in requirements[component])
+					if (priorities[dependency].Priority > 0)
+					{
+						priorities[dependency].Priority = 0;
+						Prioritize(dependency);
+					}
+			}
+			for (var component = 0; component < components.Count; component++)
+				if (priorities[component].Priority == 0) Prioritize(component);
+			var ready = new SortedSet<(int Priority, int Definition, int Component)>();
+			for (var component = 0; component < components.Count; component++)
+			{
+				waiting[component] = requirements[component].Length;
+				foreach (var dependency in requirements[component]) dependents[dependency].Add(component);
+				if (waiting[component] == 0) ready.Add((priorities[component].Priority, priorities[component].Definition, component));
+			}
+			var order = new List<string>();
+			while (ready.Count != 0)
+			{
+				var selected = ready.Min;
+				ready.Remove(selected);
+				foreach (var group in components[selected.Component].OrderBy(Priority))
+					order.AddRange(groups[group].Select(module => module.CodeName));
+				foreach (var dependent in dependents[selected.Component])
+					if (--waiting[dependent] == 0) ready.Add((priorities[dependent].Priority, priorities[dependent].Definition, dependent));
+			}
 			return order;
 		}
 	}

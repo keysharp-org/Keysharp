@@ -296,6 +296,7 @@ namespace Keysharp.Compilation.Syntax
 					&& type.Parent is ClassDeclarationSyntax { Identifier.ValueText: Keywords.MainClassName, Parent: NamespaceDeclarationSyntax }).ToArray();
 				tree = tree.ReplaceNodes(named, (original, rewritten) => rewritten.WithIdentifier(
 					SyntaxFactory.Identifier(names[original.Identifier.ValueText]).WithTriviaFrom(original.Identifier)));
+				tree = RelocateInlineSites(tree, names);
 				// A diagnostic names the generated C# after the file, and after the module where it is not the file's first.
 				var fileName = ModuleFileName(module);
 				var treePath = fileName + ".inline" + (module == module.Group.Root ? "" : "." + module.Name.Replace(':', '.')) + ".cs";

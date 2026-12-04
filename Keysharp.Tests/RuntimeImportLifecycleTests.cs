@@ -104,7 +104,19 @@ public class RuntimeImportLifecycleTests : TestRunner
 	[TestCase(false), TestCase(true), Category("Internal")]
 	public void AhkAliasesKeepSealedLibraryOwners(bool hasApplicationAhk)
 	{
-		var library = Write("Sealed.ahk", Directives + "#Import AHK as Api\nRead() => Api\n#Module AHK\nAdded() => 7\n");
+		var library = Write("Sealed.ahk", Directives + """
+			#Import AHK as Api
+			Read() => Api
+			#Module AHK
+			#Import AHK as Self
+			#Startup CheckPending()
+			CheckPending(true)
+			CheckPending(ExpectedStarted := false) {
+			    if Module.HasStarted(Self) != ExpectedStarted
+			        throw Error("The library's AHK has the wrong body-start status")
+			}
+			Added() => 7
+			""");
 		Write("New.ahk", Directives + "#Module AHK\n" + (hasApplicationAhk ? "Other() => 2\n" : "Added() => 42\n"));
 		var main = Write("main.ahk", Directives + """
 			#Import AHK as Api
@@ -115,6 +127,8 @@ public class RuntimeImportLifecycleTests : TestRunner
 			    throw Error("The library's AHK became the application's")
 			if !A_Modules.Has(Api) || !A_Modules.Has(LibraryApi)
 			    throw Error("A_Modules lost an AHK owner")
+			if !Module.HasStarted(Api) || !Module.HasStarted(LibraryApi)
+			    throw Error("An AHK owner did not finish its body")
 			Module.Import("New")
 			FreshApi := Module.Import("AHK")
 			FileAppend((Api == FreshApi) "|" (Api != LibraryApi) "|" ReadSaved(Api) "|" ReadSaved(LibraryApi), "*")
@@ -228,7 +242,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 		using var host = new Script(typeof(NestedHost)) { ErrorStdOut = true };
 		Assert.That(host.Units.ModuleReference(typeof(NestedHost.Second)), Is.Not.Null);
 		var imported = CallStack.RunModule(typeof(NestedHost.Second), () => host.Imports.Import("__Init"));
-		Assert.That(imported.GetType(), Is.SameAs(typeof(NestedHost.Second)));
+		Assert.That(((Keysharp.Runtime.Module)imported).ModuleType, Is.SameAs(typeof(NestedHost.Second)));
 	}
 
 	[TestCase("AHK"), TestCase("__Main")]
@@ -613,6 +627,159 @@ public class RuntimeImportLifecycleTests : TestRunner
 		Write("New.ahk", Directives + "#Module __Main\nHeld := {}\nclass ExitClass {\n"
 			+ " static __Delete() => FileAppend(IsSet(Held) ? \"fail retained global\" : \"pass\", \"*\")\n}\n");
 		var main = Write("main.ahk", Directives + "Module.Import(\"New\")\nmain := Module.Import(\"__Main\")\ncls := main.ExitClass\n");
+		var result = Launch(main);
+		Assert.That(result.ExitCode, Is.Zero, result.Error);
+		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);
+	}
+
+	[Test]
+	public void ReopenedConstructorCanReadPreparedAlias()
+	{
+		Write("Extension.ahk", Directives + """
+			#Module __Main:Lazy
+			#Startup Seed := true
+			#CSharp
+			public static object AliasSlot = 7L;
+			#EndCSharp
+			""");
+		var main = Write("main.ahk", Directives + """
+			#Import Lazy as Held
+			Module.Import("Extension")
+			FileAppend(Held.Marker == 7 ? "pass" : "fail", "*")
+			#Module Lazy
+			Value := 1
+			#CSharp
+			public static object Marker = ((Keysharp.Builtins.VarRef)((Keysharp.Runtime.Module)Keysharp.Builtins.Accessors.A_Module).__Ref("AliasSlot")).__Value;
+			#EndCSharp
+			""");
+		Assert.That(RunScript(main, "runtime_import_reopened_constructor_alias", true, false), Is.EqualTo("pass"));
+	}
+
+	[Test]
+	public void IdentityOnlyModuleFieldsAreReleasedAtExit()
+	{
+		var main = Write("main.ahk", Directives + """
+			#Import Holder
+			Identity := Holder.Held
+			if Module.HasStarted(Holder) || Module.HasStarted(Identity)
+			    throw Error("Reading a module identity started a body")
+			class Resource {
+			    __New() => FileAppend("created,", "*")
+			    __Delete() => FileAppend("pass", "*")
+			}
+			#Module Holder
+			#Import Target as Held
+			throw Error("Reading an imported identity started its holder")
+			#CSharp
+			public static object Owned = Keysharp.Runtime.Script.Invoke(Keysharp.Runtime.Script.TheScript.Vars.Statics[typeof(Resource)], null);
+			#EndCSharp
+			#Module Target
+			throw Error("Reading an imported identity started its target")
+			""");
+		var result = Launch(main);
+		Assert.That(result.ExitCode, Is.Zero, result.Error);
+		Assert.That(result.Output, Is.EqualTo("created,pass"), result.Error);
+		Assert.That(result.Error, Is.Empty);
+	}
+
+	[Test]
+	public void UnusedReopenedFieldsStayUnusedAtExit()
+	{
+		var marker = Path.Combine(directory, "constructor-started.txt");
+		Write("New.ahk", Directives + $$"""
+			#Startup FileAppend("pass", "*")
+			#Startup ExitApp()
+			#Module __Main
+			#CSharp
+			public static object Held = Touch();
+			private static object Touch() {
+			    System.IO.File.WriteAllText({{System.Text.Json.JsonSerializer.Serialize(marker)}}, "reached");
+			    return null;
+			}
+			#EndCSharp
+			""");
+		var main = Write("main.ahk", Directives + "Module.Import(\"New\")\nFileAppend(\"fail import returned\", \"*\")\n");
+		var result = Launch(main);
+		Assert.That(result.ExitCode, Is.Zero, result.Error);
+		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);
+		Assert.That(File.Exists(marker), Is.False, "cleanup initialized an unused reopening");
+	}
+
+	[Test]
+	public void FailedReopenedModuleConstructorDoesNotBreakExit()
+	{
+		var marker = Path.Combine(directory, "constructor-started.txt");
+		Write("New.ahk", Directives + $$"""
+			#Module AHK
+			#CSharp
+			public static object Held = Fail();
+			private static object Fail() {
+			    System.IO.File.WriteAllText({{System.Text.Json.JsonSerializer.Serialize(marker)}}, "reached");
+			    throw new System.InvalidOperationException("reopen-ctor-failed");
+			}
+			#EndCSharp
+			""");
+		var main = Write("main.ahk", Directives + """
+			Caught := false
+			try ImportNew()
+			catch as Failure {
+			    Caught := true
+			    if !FileExist(A_ScriptDir "/constructor-started.txt")
+			        FileAppend("fail import before constructor: " Failure.Message, "*")
+			}
+			FileAppend(Caught ? "pass" : "fail import succeeded", "*")
+			#CSharp
+			public static object ImportNew() => Keysharp.Runtime.Module.Import(null, "New");
+			#EndCSharp
+			#Module AHK
+			Existing := 1
+			""");
+		var result = Launch(main);
+		Assert.That(File.Exists(marker), Is.True, result.Output + result.Error);
+		Assert.That(result.ExitCode, Is.Zero, result.Output + result.Error);
+		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);
+		Assert.That(result.Error, Is.Empty);
+	}
+
+	[TestCase(false), TestCase(true)]
+	public void LaunchPendingModulesReleaseTheirVariables(bool assignedInStartup)
+	{
+		var main = Write("main.ahk", Directives + $$"""
+			#Import Library
+			{{(assignedInStartup ? "#Startup Held := {}" : "")}}
+			FileAppend("fail main body ran", "*")
+			Prepare() {
+			    global Held := {}
+			}
+			HasHeld() => IsSet(Held)
+			#Module Library
+			#Import __Main as Main
+			#Startup Ready := 0
+			{{(assignedInStartup ? "" : "Main.Prepare()")}}
+			Watcher := ExitClass
+			ExitApp()
+			class ExitClass {
+			    static __Delete() => FileAppend(Main.HasHeld() ? "fail retained global" : "pass", "*")
+			}
+			""");
+		var result = Launch(main);
+		Assert.That(result.ExitCode, Is.Zero, result.Error);
+		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);
+	}
+
+	[Test]
+	public void UnusedModuleNestedFieldsStayUnusedAtExit()
+	{
+		var main = Write("main.ahk", Directives + """
+			#Import Unused
+			FileAppend("pass", "*")
+			#Module Unused
+			FileAppend("fail: cleanup started an unused module", "*")
+			#CSharp
+			public class Storage { public static object Value = Touch(); }
+			public static object Touch() => new object();
+			#EndCSharp
+			""");
 		var result = Launch(main);
 		Assert.That(result.ExitCode, Is.Zero, result.Error);
 		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);

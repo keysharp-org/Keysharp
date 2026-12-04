@@ -19,12 +19,13 @@ internal sealed class ProjectCompilationCache
 
 	internal void Clear() => Volatile.Write(ref latest, null);
 	internal Session Begin(string key) => new(this, key);
+	internal static string WithoutReferences(string settings) => settings?.IndexOf(':') is int separator && separator >= 0 ? settings[..separator] : settings;
 
 	internal static string EligibilityReason(ScriptCompilationResult compilation)
 	{
 		if (compilation.ProjectSettings == null) return "root-settings";
 		if (compilation.Packages != null) return "packages";
-		if (!string.IsNullOrEmpty(compilation.Warnings)) return "warnings";
+		if (!string.IsNullOrEmpty(compilation.Warnings) || compilation.SourceMetadata?.Warnings.Any(warning => warning.GraphDependent) == true) return "warnings";
 		if (compilation.RuntimeGraph is not { Instances.Length: > 1 } graph) return "no-libraries";
 		if (compilation.UnitPlan.ProgramUnit >= 0) return "output";
 		if (compilation.UnitPlan.Sealed.Any(instance => !instance.Artifact.IsCachedSource)) return "compiled-imports";
@@ -164,7 +165,7 @@ internal sealed class ProjectCompilationCache
 			}
 			if (saved?.Projection is { } projection)
 			{
-				if (projection.Settings != settings) MissReason = "root-directives";
+				if (projection.Settings != settings && projection.Settings != WithoutReferences(settings)) MissReason = "root-directives";
 				else if (projection.Inputs.All(input => CompileInputs.Holds(input.Kind, input.Name, input.Value)))
 				{
 					try
@@ -175,10 +176,17 @@ internal sealed class ProjectCompilationCache
 					catch (Exception error) when (error is InvalidDataException or EndOfStreamException) { }
 				}
 			}
-			if (view == null && record != null && LaunchRecord.Find(record, script, settings) is { } recorded)
+			if (view == null && record != null)
 			{
-				view = FromRecord(settings, recorded, includeDirectory);
-				if (view != null) view = view with { IsRecorded = true };
+				var recordedSettings = settings;
+				var recorded = LaunchRecord.Find(record, script, recordedSettings);
+				if (recorded == null && WithoutReferences(settings) is { } independent && independent != settings)
+					recorded = LaunchRecord.Find(record, script, recordedSettings = independent);
+				if (recorded != null)
+				{
+					view = FromRecord(recordedSettings, recorded, includeDirectory);
+					if (view != null) view = view with { IsRecorded = true };
+				}
 			}
 			if (view == null) { MissReason ??= "inputs-or-record"; return null; }
 			MissReason = null;

@@ -70,11 +70,17 @@ namespace Keysharp.Runtime
 		{
 			MethodPropertyHolder member => member.CallFunc(null, null),
 			PropertyInfo property => MethodPropertyHolder.GetOrAdd(property).CallFunc(null, null),
-			MethodInfo method => Functions.MethodFunction(method),
+			MethodInfo method => ReadFunction(method),
 			Type type when Script.IsModule(type) => Script.TheScript.Vars.ModuleObject(type),
 			Type type when Script.TheScript.Vars.Statics.TryGetValue(type, out var cls) => cls,
 			_ => null
 		};
+
+		private static object ReadFunction(MethodInfo method)
+		{
+			Script.UseModule(MethodPropertyHolder.ResolveModuleType(method.DeclaringType));
+			return Functions.MethodFunction(method);
+		}
 
 		/// <summary>True when the variable takes a write; otherwise raises the read-only error.</summary>
 		internal bool RequireWritable(VarUsage usage, string name)
@@ -125,6 +131,7 @@ namespace Keysharp.Runtime
 		internal object MakeRef(string writtenName)
 		{
 			var member = holder?.memberInfo ?? (MemberInfo)builtin ?? function;
+			if (member != null && holder?.IsModuleIdentity != true) Script.UseModule(MethodPropertyHolder.ResolveModuleType(member.DeclaringType));
 			var key = member != null ? (member.DeclaringType, member.Name) : (classType, null);
 			var self = this;
 			return Script.TheScript.Vars.VariableRefs.GetOrAdd(key, _ => self.CreateReference(writtenName));

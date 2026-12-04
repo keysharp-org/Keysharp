@@ -141,6 +141,7 @@ namespace Keysharp.Compilation.Syntax
 			return source with
 			{
 				ModuleNames = names,
+				Warnings = [.. source.Warnings.Where(warning => !warning.GraphDependent)],
 				Files = [.. source.Files.Select((file, index) =>
 				{
 					var physical = index == entryFile || file.LineFile.Length == 0 ? artifact.Path : System.IO.Path.GetFullPath(System.IO.Path.Combine(directory, file.LineFile));

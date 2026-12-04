@@ -648,12 +648,8 @@ namespace Keysharp.Compilation
 						if (projectSession != null)
 						{
 							lowerer.ParseLibrary = projectSession.ParseLibrary;
-							lowerer.FindProjectLibraries = settings =>
-							{
-								compilation.ProjectSettings = settings;
-									return compilation.ProjectSnapshot = projectSession.Find(settings, projectCode,
-									isFile ? LaunchRecord.KeyOf(scriptPath, name, defines, codePage, includeFile, DebugInstrumentation) : null, scriptPath);
-							};
+							lowerer.FindProjectLibraries = settings => compilation.ProjectSnapshot = projectSession.Find(settings, projectCode,
+								isFile ? LaunchRecord.KeyOf(scriptPath, name, defines, codePage, includeFile, DebugInstrumentation) : null, scriptPath);
 						}
 						return lowerer.Build(prog, buildName, scriptPath, startupName, includeDir, source, output, defines, outputDirectory);
 					}, name);
@@ -709,7 +705,9 @@ namespace Keysharp.Compilation
 				ReusedUnits = () => FindKeptUnits(compilation, lowerer, lowerer.Manifest?.Name ?? applicationName ?? "*"),
 			};
 			compilation.ModuleClasses = build(lowerer);
+			compilation.ProjectSettings = lowerer.ProjectSettings;
 			compilation.SourceMetadata = lowerer.SourceMetadata;
+			compilation.SourceFileModules = lowerer.SourceFileModules;
 			compilation.ScopeSites = lowerer.ScopeSites;
 			compilation.ScopeAliases = lowerer.ScopeAliases;
 			compilation.LoweringInputs = lowerer.LoweringInputs;

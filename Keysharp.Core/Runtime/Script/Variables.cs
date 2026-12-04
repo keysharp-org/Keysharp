@@ -24,7 +24,7 @@ namespace Keysharp.Runtime
 		internal Dictionary<string, ScriptVar> GlobalVars => GetModuleVars(script.CurrentModuleType);
 		// All modules and their global-variable stores, in declaration order, for ListVars.
 		internal IEnumerable<KeyValuePair<Type, KeyValuePair<string, ScriptVar>[]>> AllModuleVars =>
-			ProgramModules.Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
+			ProgramModules.Where(script.Units.HasBeenUsed).Select(type => KeyValuePair.Create(type, GetModule(type).OriginalFields));
 		private readonly Type defaultModuleType;
 		private readonly ConcurrentDictionary<Type, Ahk> ahkObjects = new();
 		internal Type DefaultModuleType => defaultModuleType;
@@ -46,6 +46,10 @@ namespace Keysharp.Runtime
 
 			if (!typeof(Any).IsAssignableFrom(type))
 				return false;
+
+			// Using a class is using its module, which starts first.
+			if (MethodPropertyHolder.ResolveModuleType(type) is { } module)
+				Script.UseModule(module);
 
 			Script.InitClass(type);
 			return true;
@@ -267,13 +271,13 @@ namespace Keysharp.Runtime
 			return () => scope.Extend(names);
 		}
 
-		// The one object of a module. Creating it can start the module's initializer, which a circular import leads back
-		// here, so the object stored first is the module's.
+		// The one object of a module. A script's module starts when its type is first used, so its object only names the type.
 		internal Module ModuleObject(Type type)
 		{
 			var scope = GetModule(type);
 			if (IsCustomAhk(scope.Type)) return AhkObject(scope.Type);
-			return scope.Instance ?? Interlocked.CompareExchange(ref scope.Instance, (Module)FastCtor.Instantiate(scope.Type), null) ?? scope.Instance;
+			return scope.Instance ?? Interlocked.CompareExchange(ref scope.Instance, scope.Type.Assembly == typeof(Module).Assembly
+				? (Module)FastCtor.Instantiate(scope.Type) : new Module(scope.Type), null) ?? scope.Instance;
 		}
 
 		/// <summary>
@@ -364,9 +368,19 @@ namespace Keysharp.Runtime
 			throw new InvalidOperationException($"Module binding target {owner?.FullName}.{member} ({kind}) does not exist.");
 		}
 
-		internal VarRef MemberReference(Type owner, string member, ModuleBindingKind kind) =>
-			VariableRefs.GetOrAdd((owner, kind is ModuleBindingKind.Class or ModuleBindingKind.Module ? null : member),
+		// Generated code names an inline C# member on every read, write and call, which reflection is too slow to repeat.
+		private readonly ConcurrentDictionary<(Type, string, ModuleBindingKind), ScriptVar> members = new();
+
+		internal ScriptVar Member(Type owner, string member, ModuleBindingKind kind) =>
+			members.GetOrAdd((owner, member, kind), static key => ResolveMember(key.Item1, key.Item2, key.Item3));
+
+		internal VarRef MemberReference(Type owner, string member, ModuleBindingKind kind)
+		{
+			if (kind is not (ModuleBindingKind.Class or ModuleBindingKind.Module))
+				Script.UseModule(MethodPropertyHolder.ResolveModuleType(owner));
+			return VariableRefs.GetOrAdd((owner, kind is ModuleBindingKind.Class or ModuleBindingKind.Module ? null : member),
 				static (_, target) => ResolveMember(target.owner, target.member, target.kind).CreateReference(target.member ?? target.owner.Name), (owner, member, kind));
+		}
 
 		internal static string ExtractStaticLocalUserName(string staticFieldName, string funcName = null)
 		{
@@ -543,7 +557,7 @@ namespace Keysharp.Runtime
 		/// <summary>A module's own variables and their field values, as a debugger lists them.</summary>
 		internal IEnumerable<(string Name, object Value)> ModuleVariableValues(Type module)
 		{
-			if ((module ??= defaultModuleType) == null) yield break;
+			if ((module ??= defaultModuleType) == null || !script.Units.HasBeenUsed(module)) yield break;
 			foreach (var (name, variable) in GetModule(module).OriginalFields)
 				if (variable.TryReadField(out var value)) yield return (name, value);
 		}

@@ -23,7 +23,7 @@
 ^!+F21::return
 
 Recorder.BeginAuto("main")
-Recorder.Check(!A_DefaultHotstringCaseSensitive && A_DefaultHotstringDetectWhenInsideWord, "main defaults")
+Recorder.Check(Defaults(), "main defaults")
 Recorder.Check(A_DefaultHotstringDoBackspace && !A_DefaultHotstringOmitEndChar, "main isolation")
 Recorder.Check(A_DefaultHotstringNoMouse && A_DefaultHotstringEndChars == 'xy"', "global recognizer")
 Recorder.Check(First.Defaults() && Second.Defaults(), "calls use owning module")

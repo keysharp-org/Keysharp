@@ -374,6 +374,7 @@ public static partial class CompiledUnitFormat
 		}
 		if (used.Count != units.Count)
 			throw new InvalidDataException("The compiled graph contains a unit no instance uses.");
+		ValidateFileModules(graph, units);
 		ValidateReopenedModules(graph, units);
 		ValidateSchedule(graph, units);
 		var application = graph.Application ?? throw new InvalidDataException("The compiled graph has no application metadata.");
@@ -386,6 +387,19 @@ public static partial class CompiledUnitFormat
 			if (units[graph.Instances[index].CodeId].InMergedImage && !held.Contains(index))
 				throw new InvalidDataException($"Compiled-graph instance {index} has no image to load.");
 		return graph;
+	}
+
+	private static void ValidateFileModules(CompiledUnitGraph graph, Dictionary<string, CompiledUnit> units)
+	{
+		foreach (var instance in graph.Instances)
+			foreach (var file in instance.Source.Files)
+				if (file.FileModule is { } module)
+				{
+					var target = module.UnitSlot < 0 ? instance : graph.Instances[instance.Bindings[module.UnitSlot]];
+					if (!units[target.CodeId].Descriptor.Modules.Any(candidate => candidate.Name == null
+						&& candidate.Address.ModuleSlot == module.ModuleSlot && candidate.Address.TypeName == module.TypeName))
+						throw new InvalidDataException("A compiled-unit source file names an initial module that does not exist.");
+				}
 	}
 
 	private static void ValidateReopenedModules(CompiledUnitGraph graph, Dictionary<string, CompiledUnit> units)
@@ -555,7 +569,9 @@ public static partial class CompiledUnitFormat
 			if ((uint)site.FileIndex >= (uint)source.Files.Length || site.Line < 0 || site.Column < 0)
 				throw new InvalidDataException("Invalid compiled-unit source site.");
 		foreach (var file in source.Files)
-			if (file == null || file.Name == null || file.LineFile == null || file.LookupPath == null)
+			if (file == null || file.Name == null || file.LineFile == null || file.LookupPath == null
+				|| file.FileModule is { } module && (module.UnitSlot < -1 || module.UnitSlot >= descriptor.SlotCount
+					|| module.ModuleSlot < 0 || string.IsNullOrEmpty(module.TypeName)))
 				throw new InvalidDataException("Invalid compiled-unit source file.");
 		foreach (var file in source.GroupFiles)
 			if ((uint)file >= (uint)source.Files.Length)

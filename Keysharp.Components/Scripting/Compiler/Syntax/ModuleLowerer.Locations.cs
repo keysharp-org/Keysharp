@@ -21,11 +21,11 @@ namespace Keysharp.Compilation.Syntax
 
 		/// <summary>The location of <paramref name="node"/> as the code being lowered writes it: its scope's base plus the
 		/// site's number in that scope, or 0 when the node has none.</summary>
-		private ExpressionSyntax SiteLocation(Node node)
+		private ExpressionSyntax SiteLocation(Node node, ExpressionSyntax siteBase = null)
 		{
 			var site = SiteOf(node);
 			if (site.Ordinal == 0) return IntLit(0);
-			return SyntaxFactory.BinaryExpression(SyntaxKind.AddExpression, ScopeSiteBase, IntLit(_codeScope.SiteIndex(site)));
+			return SyntaxFactory.BinaryExpression(SyntaxKind.AddExpression, siteBase ?? ScopeSiteBase, IntLit(_codeScope.SiteIndex(site)));
 		}
 
 		// Every top-level module class declares this; simple-name lookup finds it from any class nested in it.

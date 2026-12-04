@@ -1333,6 +1333,19 @@ namespace Keysharp.Builtins
 		/// </summary>
 		public static string A_ThisFunc => CallStack.Current.FunctionName;
 
+		/// <summary>The module whose script code is currently executing.</summary>
+		public static object A_Module => Script.TheScript.Vars.ModuleObject(Script.TheScript.CurrentModuleType);
+
+		/// <summary>The initial module of the executing source file, including its textual includes.</summary>
+		public static object A_FileModule
+		{
+			get
+			{
+				var stack = CallStack.Current;
+				return Script.GetSourceModule(stack.ScriptFrame(stack.Depth - 1, inline: true)?.Location ?? 0);
+			}
+		}
+
 		/// <summary>
 		/// The key name of the most recently executed hotkey or hotstring.
 		/// </summary>

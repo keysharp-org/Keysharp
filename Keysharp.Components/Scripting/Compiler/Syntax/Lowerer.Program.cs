@@ -295,6 +295,7 @@ namespace Keysharp.Compilation.Syntax
 			CreateSourceUnitPlan();
 			if (LowerUnits(mods, ReusedUnits?.Invoke() ?? new Dictionary<int, LoweredUnit>()) is not { } moduleClasses) return null;
 			ScheduleUnits();
+			WarnUnusedModules(mods);
 			// Inline C#'s errors follow every module's, as a program can be planned with them.
 			LinkInlineSources();
 			// A module taken from a compiled unit has no class: the unit holds its code.

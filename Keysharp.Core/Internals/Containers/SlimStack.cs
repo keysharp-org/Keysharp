@@ -3,7 +3,7 @@ namespace Keysharp.Internals.Containers
 {
 	/// <summary>
 	/// This class is meant to be a highly optimized and stripped down version of the built in Stack collection type.<br/>
-	/// It does not resize and is meant to be used in a scenario where the stack is known to never exceed a given size.<br/>
+	/// It does not resize automatically; its owner can grow it when pushes and pops are serialized.<br/>
 	/// All elements start off as null and will be created as needed when <see cref="TryPush" /> is called.<br/>
 	/// Usage is thread-safe because it internally uses <see cref="Interlocked.Increment"/> and <see cref="Interlocked.Decrement"/> to keep track
 	/// of the stack index.
@@ -14,11 +14,7 @@ namespace Keysharp.Internals.Containers
 		/// <summary>
 		/// The internal list used to contain the stack elements.
 		/// </summary>
-		private readonly T[] list;
-		/// <summary>
-		/// The size of the list which is set once during construction and does not change.
-		/// </summary>
-		private readonly int size;
+		private T[] list;
 		/// <summary>
 		/// The current size/index of the stack which may be less than or equal to the size of the list.
 		/// </summary>
@@ -36,16 +32,23 @@ namespace Keysharp.Internals.Containers
 		/// All stack elements start off as null and will be created as needed
 		/// by calling create().
 		/// </summary>
-		/// <param name="capacity">The maximum size of the stack.</param>
+		/// <param name="capacity">The initial capacity of the stack.</param>
 		/// <param name="factory">The creation function used to create each element.</param>
 		public SlimStack(int capacity, Func<T> factory)
 		{
 			if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
 
 			index = 0;
-			size = capacity;
-			list = new T[size];//All will be null to begin with.
+			list = new T[capacity];//All will be null to begin with.
 			create = factory ?? throw new ArgumentNullException(nameof(factory));
+		}
+		/// <summary>Grows the pool; the caller must serialize pushes and pops while it grows.</summary>
+		internal void EnsureCapacity(int capacity)
+		{
+			var grown = Volatile.Read(ref list);
+			if (capacity <= grown.Length) return;
+			System.Array.Resize(ref grown, Math.Max(capacity, grown.Length * 2));
+			Volatile.Write(ref list, grown);
 		}
 		/// <summary>
 		/// Attempts to push a new object onto the stack.
@@ -63,7 +66,7 @@ namespace Keysharp.Internals.Containers
 				// 1) grab the current count
 				int oldCount = Volatile.Read(ref index);
 
-				if (oldCount >= size)
+				if (oldCount >= Volatile.Read(ref list).Length)
 				{
 					// stack is full
 					obj = null;

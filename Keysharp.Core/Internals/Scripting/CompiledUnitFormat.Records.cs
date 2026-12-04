@@ -475,6 +475,7 @@ public static partial class CompiledUnitFormat
 		WriteText(writer, file.Name);
 		WriteText(writer, file.LineFile);
 		WriteText(writer, file.LookupPath);
+		WriteAddress(writer, file.FileModule);
 		writer.Write(file.HasText);
 	}
 
@@ -484,6 +485,7 @@ public static partial class CompiledUnitFormat
 		Name = ReadText(reader),
 		LineFile = ReadText(reader),
 		LookupPath = ReadText(reader),
+		FileModule = ReadAddress(reader),
 		Text = reader.ReadBoolean() ? "" : null,
 	};
 
@@ -493,6 +495,7 @@ public static partial class CompiledUnitFormat
 		WriteText(writer, warning.Mode);
 		WriteText(writer, warning.Message);
 		writer.Write(warning.Site);
+		writer.Write(warning.GraphDependent);
 	}
 
 	private static SourceWarning ReadWarning(BinaryReader reader) => !reader.ReadBoolean() ? null : new()
@@ -500,6 +503,7 @@ public static partial class CompiledUnitFormat
 		Mode = ReadText(reader),
 		Message = ReadText(reader),
 		Site = reader.ReadInt32(),
+		GraphDependent = reader.ReadBoolean(),
 	};
 
 	private static void WriteWarningSettings(BinaryWriter writer, SourceWarningSettings settings)

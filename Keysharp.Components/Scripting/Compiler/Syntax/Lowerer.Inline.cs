@@ -47,8 +47,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private protected override InlineMemberFacts InlineFacts(SyntaxNode member)
 		{
-			if (member is MemberDeclarationSyntax { AttributeLists.Count: 0 } and not TypeDeclarationSyntax
-				|| member is ParameterSyntax { AttributeLists.Count: 0 })
+			if (_inlineModules == null || !IsInlineDeclaration(member))
 				return default;
 			if (_inlineFacts == null) BindInlineDeclarationFacts();
 			return _inlineFacts.GetValueOrDefault(member);
@@ -141,6 +140,12 @@ namespace Keysharp.Compilation.Syntax
 			var hiddenAttribute = compilation.GetTypeByMetadataName(typeof(PublicHiddenFromUser).FullName);
 			var anyType = compilation.GetTypeByMetadataName(typeof(Keysharp.Builtins.Any).FullName);
 			var structType = compilation.GetTypeByMetadataName(typeof(Keysharp.Builtins.Struct).FullName);
+			var nativeImportAttribute = compilation.GetTypeByMetadataName(typeof(System.Runtime.InteropServices.DllImportAttribute).FullName);
+			var iteratorCancellationAttribute = compilation.GetTypeByMetadataName(typeof(EnumeratorCancellationAttribute).FullName);
+			var nativeAttributes = new[] { "System.Runtime.InteropServices.DllImportAttribute", "System.Runtime.InteropServices.PreserveSigAttribute",
+				"System.Runtime.InteropServices.SuppressGCTransitionAttribute", "System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute",
+				"System.Runtime.InteropServices.LCIDConversionAttribute", "System.Runtime.InteropServices.UnmanagedCallConvAttribute",
+				"System.Security.SuppressUnmanagedCodeSecurityAttribute" }.Select(compilation.GetTypeByMetadataName).Where(type => type != null).ToArray();
 			foreach (var tree in trees)
 			{
 				var model = compilation.GetSemanticModel(tree);
@@ -159,7 +164,21 @@ namespace Keysharp.Compilation.Syntax
 						if (SymbolEqualityComparer.Default.Equals(type, structType)) structClass = true;
 						if (SymbolEqualityComparer.Default.Equals(type, anyType)) { scriptClass = true; break; }
 					}
-					_inlineFacts[original] = new(visible, Has(exportAttribute), Has(hiddenAttribute), scriptClass, structClass);
+					var voidExpression = node is MethodDeclarationSyntax { ExpressionBody: { } expression }
+						&& (symbol is IMethodSymbol { ReturnsVoid: true }
+							|| symbol is IMethodSymbol { IsAsync: true, ReturnType: INamedTypeSymbol { Arity: 0 } }
+							|| model.GetTypeInfo(expression.Expression).Type?.SpecialType == SpecialType.System_Void);
+					var lists = node switch { MethodDeclarationSyntax method => method.AttributeLists, ParameterSyntax parameter => parameter.AttributeLists, _ => default };
+					var indexedAttributes = lists.SelectMany(list => list.Attributes).Select((attribute, index) =>
+						(Type: (model.GetSymbolInfo(attribute).Symbol as IMethodSymbol)?.ContainingType, Ordinal: index + 1)).ToArray();
+					var targetAttribute = node is MethodDeclarationSyntax ? nativeImportAttribute : iteratorCancellationAttribute;
+					var attributeOrdinal = targetAttribute == null ? 0 : indexedAttributes.FirstOrDefault(item =>
+						SymbolEqualityComparer.Default.Equals(item.Type, targetAttribute)).Ordinal;
+					var nativeImport = node is MethodDeclarationSyntax ? attributeOrdinal : 0;
+					ImmutableArray<int> nativeOrdinals = nativeImport == 0 ? [] : [.. indexedAttributes.Where(item =>
+						nativeAttributes.Any(type => SymbolEqualityComparer.Default.Equals(type, item.Type))).Select(item => item.Ordinal)];
+					_inlineFacts[original] = new(visible, Has(exportAttribute), Has(hiddenAttribute), scriptClass, structClass, voidExpression, nativeImport,
+						node is ParameterSyntax ? attributeOrdinal : 0, nativeOrdinals);
 					if (original is TypeDeclarationSyntax declared && symbol is INamedTypeSymbol named)
 					{
 						_inlineRoots[declared] = InlineRoot(named);

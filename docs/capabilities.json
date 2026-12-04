@@ -359,8 +359,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "The #MaxThreads directive sets the maximum number of simultaneous threads.",
-                     "tested-by":  "directive-misc.ahk"
+                     "notes":  "The #MaxThreads directive sets the maximum number of simultaneous threads. Module initialization bypasses this limit while preserving the module body's settings scope.",
+                     "tested-by":  "directive-misc.ahk; ModuleTests.InitializationThreadLimit"
                  },
                  {
                      "category":  "Environment/System",
@@ -392,8 +392,30 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; names use Unicode ordinal case-insensitive comparison. A:B declares a nested module, a Keysharp extension. Each module and file has independent declaration settings; reopening in the same file resumes them. A source library can supply the application's AHK module.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners"
+                     "notes":  "Starts or reopens a file-local module; A:B declares a nested module, a Keysharp extension. Bodies start at first use unless the module participates in launch; launch order follows dependencies and textual definition order.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; module-order.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners; module-first-use-fields.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.InitializationWorker; ModuleTests.LaunchDefinitionOrder; ModuleTests.LaunchDependencyOrder; ModuleTests.LaunchCycleOrder; ModuleTests.LaunchFileDefinitionOrder; ModuleTests.InitializationInlineAccess; ModuleTests.LaunchAhkDependencyOrder; ModuleTests.LaunchSchedule"
+                 },
+                 {
+                     "category":  "Environment/System",
+                     "feature":  "Module.HasStarted()",
+                     "syntax":  "Module.HasStarted(Mod)",
+                     "windows":  "full",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "Returns true once a module's body has begun, including while it runs and after Exit or failure; built-in modules without script bodies return true. Querying the state does not start the module.",
+                     "tested-by":  "module-initialization-status.ahk; ModuleTests.ImportSourceLifecycle; ModuleTests.ImportPartialInitialization"
+                 },
+                 {
+                     "category":  "Environment/System",
+                     "feature":  "Module.Start()",
+                     "syntax":  "Module.Start(Mod)",
+                     "windows":  "full",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "Starts a loaded module's pending body, deferring it while that module's bootstrap is still running. A runtime-import #Startup can start an already-loaded lazy module; a body which has begun is never rerun.",
+                     "tested-by":  "module-start.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.LaunchSchedule"
                  },
                  {
                      "category":  "Environment/System",
@@ -403,7 +425,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Loads source modules or compiled Keysharp .cks/.dll artifacts at runtime and returns their shared module object. Uses the same names and file search order as #Import; already loaded files preserve class identity and state even if edited or deleted. Compiled artifacts require a matching creator version and compiled-program format, and each artifact path keeps its own closed dependency graph. New source modules may reopen __Main and AHK; existing application AHK aliases see the added names. Initial --define symbols are retained in compiled artifacts and combined with symbols supplied at launch; caller-local #define directives do not propagate. Package dependencies are checked before loading new script assemblies. A load failure retries compilation once with cached images bypassed. Requires the compiler to load a new source or compiled module.",
+                     "notes":  "Loads source modules or compatible .cks/.dll artifacts at runtime and returns their shared module object. Already loaded files keep their identity and state; loading a new module requires the compiler component.",
                      "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests; RuntimeImportLifecycleTests"
                  },
                  {
@@ -510,8 +532,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only module-level expression evaluated once after runtime and package setup, before capability checks, hotkey setup and auto-execute. Imported modules run in dependency order, then source order within each module, including included files. Results are ignored; an uncaught error prevents auto-execute. Normal expression continuations and calls to multiline functions are supported; auto-execute assignments have not run. Changes to the executing module\u0027s declaration defaults seed every file\u0027s declarations in that module; later runtime changes do not.",
-                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
+                     "notes":  "Keysharp-only module-level expression evaluated once before its modules' capability checks, declaration registration and auto-execute. Initial-launch Module.Start requests are deferred; runtime-import startup can start an already-loaded lazy module.",
+                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; module-start.ahk"
                  },
                  {
                      "category":  "Environment/System",
@@ -576,8 +598,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Enables warnings (VarUnset, Unreachable, LocalSameAsGlobal, NamedArg, Experimental) per module. New modules copy the open module; reopened modules retain their settings; imported files start from defaults. A lone #Warn Mode sets the program-wide default output mode. For unattended scripts use #Warn StdOut and #Warn All, StdOut. Experimental is off by default. Dynamic object access is not checked.",
-                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; ModuleTests.WarnModuleDefaults"
+                     "notes":  "Controls warnings per module and their output mode, including a program-wide default. Unreachable also reports imported source modules whose unused bodies will not run.",
+                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; ModuleTests.WarnModuleDefaults; ModuleTests.UnusedBodyWarning; ModuleTests.UsedModuleBodiesDoNotWarn; ModuleTests.UnusedBodyWarningSuppression; ModuleTests.UnusedBodyWarningCache; ModuleTests.UnusedClassInitializationWarning; ModuleTests.UnusedBodyWarningMemberPathCache"
                  },
                  {
                      "category":  "Environment/System",
@@ -3002,6 +3024,28 @@
                      "macos":  "full",
                      "notes":  "Snapshot Array of enabled Timer objects on the calling real thread, in registration order.",
                      "tested-by":  "TimerSchedulerTests.TimerHandles"
+                 },
+                 {
+                     "category":  "Environment/System",
+                     "feature":  "A_Module",
+                     "syntax":  "A_Module",
+                     "windows":  "full",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "Read-only canonical module object of the active script execution context, including #Module; reading it does not start a body. Script bodies and functions use their own context; CLR static setup inherits the caller's.",
+                     "tested-by":  "module-context.ahk"
+                 },
+                 {
+                     "category":  "Environment/System",
+                     "feature":  "A_FileModule",
+                     "syntax":  "A_FileModule",
+                     "windows":  "full",
+                     "linux_x11":  "unknown",
+                     "linux_wayland":  "unknown",
+                     "macos":  "unknown",
+                     "notes":  "Read-only initial module of the active source import group; reading it does not start a body. #Includes share that root; script bodies and functions use their own group, but CLR static setup inherits the caller's context.",
+                     "tested-by":  "module-context.ahk"
                  },
                  {
                      "category":  "Keysharp Module (Ks)",

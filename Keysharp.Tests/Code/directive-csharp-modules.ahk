@@ -15,6 +15,9 @@
 #import WildcardBuiltin
 #import CycleTarget
 #import CycleReader
+#import Prepared
+#import PreparedBrief
+#import CacheCaller
 #Include <assert>
 
 nestedOwn() {
@@ -283,6 +286,11 @@ public static long lowerlocal() => 12;
 public static object NamedRaw([UserDeclaredName("Text")] object raw) => raw;
 #EndCSharp
 
+; A module's own type initializer has finished when the module's body starts at the first use.
+AssertEq(Prepared.Seen, "built", A_LineNumber)
+AssertEq(PreparedBrief.Seen, "built", A_LineNumber)
+AssertEq(CacheCaller.Read(), "nestedflatprivate", A_LineNumber)
+
 FileAppend "pass", "*"
 
 #Module Fast
@@ -404,4 +412,42 @@ public static object ReadNamed() => FN_Namedfunction();
 public static object ReadMember() => FN_Memberfunction();
 public static object ReadGlobal() => FN_Globalfunction();
 public static object ReadScoped() => FN_Scopedfunction();
+#EndCSharp
+
+#Module Prepared
+Seen := Lookup()
+#CSharp
+static string table;
+static Prepared()
+{
+    table = "built";
+}
+public static object Lookup() => table;
+#EndCSharp
+
+#Module Cache:A
+#CSharp
+public static object Read() => "nested";
+#EndCSharp
+
+#Module Cache_A
+#CSharp
+public static object Read() => "flat";
+#EndCSharp
+
+#Module CacheCaller
+#Import Cache:A { Read as First }
+#Import Cache_A { Read as Second }
+Read() => First() Second() PrivateName()
+#CSharp
+private static string KS_temp1 = "private";
+public static object PrivateName() => KS_temp1;
+#EndCSharp
+
+#Module PreparedBrief
+Seen := Lookup()
+#CSharp
+static string table;
+static PreparedBrief() => table = "built";
+public static object Lookup() => table;
 #EndCSharp

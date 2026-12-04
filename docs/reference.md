@@ -884,6 +884,33 @@ Controlling another application needs **Automation** permission, granted per tar
 * Modified/extended accessors:
 	+ `A_EventInfo` is not limited to positive values when reporting the mouse wheel scroll amount.
 		+ When scrolling up, the value will be positive, and negative when scrolling down.
+* Module context and initialization:
+	+ These contracts use portable runtime code; their execution tests have been run on Windows.
+	+ `A_Module` is a read-only global variable returning the canonical module object of the active script execution context, including its `#Module` section.
+		+ A script body or function uses its own module context.
+		+ Reading it does not start the module.
+	+ `A_FileModule` is a read-only global variable returning the initial module of the active source import group.
+		+ Textual `#Include` files share the including group's root.
+		+ Script bodies and functions in an imported source file which reopens `__Main` or `AHK` retain that source group's root.
+		+ Reading it does not start the module.
+	+ CLR static field initializers and static constructors inherit the caller's active module and source-group context.
+		+ A lazy library first used by `__Main` can capture `__Main` through `A_Module` and `A_FileModule`; if its `#Startup` prepares it, those values can instead identify the library.
+		+ Put initialization which depends on the declaring module's context in its script body.
+	+ `Module.HasStarted(Mod)` returns true once the module's body begins, before its first statement.
+		+ It stays true while the body runs and after success, an intentional `Exit`, failure or a runtime import reopening the module.
+		+ It is false before any body begins, including during `#Startup`, declarations or a failure which prevents body entry.
+		+ Built-in modules without script bodies return true.
+		+ A non-module argument raises `TypeError`.
+		+ Querying the state does not start the module.
+	+ `Module.Start(Mod)` starts a loaded module's pending body without accessing an exported name.
+		+ Lazy dependencies remain deferred until used.
+		+ After bootstrap this call can run a launch-started module's body before its scheduled turn.
+		+ During initial launch, requests made by `#Startup` remain deferred until auto-execute.
+		+ A runtime import's `#Startup` can start an already-loaded lazy module immediately; its new modules wait for their own bootstrap to finish.
+		+ Repeated calls do not rerun a body which has begun, including after `Exit` or failure.
+		+ Built-in modules without script bodies do nothing.
+		+ A non-module argument raises a `TypeError` which `Try` can handle.
+		+ The return value is an empty string in v2.0 mode and unset in v2.1 mode.
 * New accessors:
 	+ All of these live in the `KS` module, so a script must import the ones it uses: `#import KS { A_DirSeparator }`.
 	+ `A_PeekFrequency` gets or sets the current thread's message-check interval in milliseconds.
@@ -1369,11 +1396,49 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ Module names and imported aliases use ordinal case-insensitive comparison, including Unicode case pairs. `#Module Tools` and `#Module tOOLS` add code and definitions to the same module.
 			+ `Module` is the class of every module object, as in AutoHotkey: `Mod is Module`, and `Module.Prototype` holds `__Ref`.
 			+ A module object is enumerable: `for Name, Value in Mod` gives the names the module declares, in name order, without what it imports. A module's own `__Enum` takes precedence, as in AutoHotkey, where a module is otherwise not enumerable.
-			+ Every module's body runs at startup, a module's imports before it. The `AHK` module's body runs first.
-			+ The body of a module other than `AHK` and `__Main` runs as a thread of its own: `Exit` ends only that body, and a setting it makes, such as `SendMode` or `SetTitleMatchMode`, ends with it. Only the bodies of `AHK` and `__Main` set the defaults new threads start with. In AutoHotkey every module's body runs in the auto-execute thread and sets those defaults.
+			+ A module not scheduled for launch runs its body once, at the first use of one of its variables, functions or classes, or at an explicit `Module.Start(Mod)` call.
+				+ If nothing uses it, its body never runs.
+				+ Importing a module, holding its module object or querying `Module.HasStarted` does not start its body.
+				+ In AutoHotkey every module's body runs at startup.
+			+ `AHK`, `__Main` and modules participating in startup run their bodies at launch.
+				+ A module participates in startup through a hotkey, hotstring, remap, load-time directive or `#Startup` section, or when a `#Startup` section uses it.
+				+ An implicit early use of a launch-started module preserves its scheduled body turn and can see pre-body values, including unset variables.
+				+ A library can call a helper in `__Main` without starting its body.
+			+ Launch order follows dependencies.
+				+ `AHK` and its dependencies take priority over independent launch modules.
+				+ Other ties follow textual definition order, with `__Main` last.
+				+ Textual order expands each imported file at its first import, interleaving its modules with local `#Module` declarations.
+				+ Within a dependency cycle `AHK` comes first, ordinary modules follow definition order, and `__Main` is last.
+				+ Closed artifacts keep their recorded internal order.
+				+ Runtime imports retain the existing host schedule.
+				+ `Module.Import` starts the module it loads.
+			+ A body which reaches its own module again, directly or through a circular import, sees the module as far as the body has run.
+				+ Reentrant and concurrent users do not wait for completion and may observe partial state.
+				+ Code which needs completed initialization must synchronize explicitly.
+			+ An error in a body started by a use or `Module.Start` is reported through `OnError`, even if the triggering call is inside `Try`.
+				+ That body ends, the triggering code continues, and the body is not started again.
+			+ CLR static setup must succeed before the body begins.
+				+ A static-constructor failure prevents body entry and follows normal CLR/runtime error routing.
+				+ The body runs outside the CLR initialization lock.
+			+ The body of a module other than `AHK` and `__Main` runs as a thread of its own.
+				+ `Exit` ends only that body, and settings such as `SendMode` or `SetTitleMatchMode` end with it.
+				+ Module initialization bypasses `#MaxThreads` while retaining the body's settings scope.
+				+ Only `AHK` and `__Main` bodies set the defaults new threads start with.
+				+ In AutoHotkey every module body runs in the auto-execute thread and sets those defaults.
 			+ `#HotIf`, `#Hotstring`, `#InputLevel`, `#UseHook`, `#MaxThreadsPerHotkey`, `#MaxThreadsBuffer` and `#SuspendExempt` have settings for each module within each file, including its `#Include` files. Reopening a module in the same file resumes its settings; an imported file starts with no condition and default settings even when reopening the main script's module. `#Hotstring EndChars` and `NoMouse` remain global. Static declarations register in module load order before any module body runs.
 			+ Runtime `Hotkey`, `Hotstring`, `A_MaxThreadsPerHotkey`, `A_MaxThreadsBuffer` and `A_DefaultHotstring*` use the calling module's defaults from its owning file. The main script owns `__Main`, its nested modules and `AHK`. Changes made by a module's `#Startup` seed each file's declarations in that module; later runtime changes affect subsequent calls only. The X/T/R options are compile-time choices for reading hotstring bodies.
-			+ `#Warn` settings belong to a module. A new module copies the open module's settings; reopening retains them; an imported file starts from defaults. A lone `#Warn Mode` sets the program-wide default output mode. Unattended scripts need `#Warn StdOut` as well as `#Warn All, StdOut`.
+			+ `#Warn` controls `VarUnset`, `Unreachable`, `LocalSameAsGlobal`, `NamedArg` and `Experimental` warnings per module.
+				+ A new module copies the open module's settings.
+				+ Reopening a module retains its settings.
+				+ An imported file starts from defaults.
+				+ A lone `#Warn Mode` sets the program-wide default output mode.
+				+ Unattended scripts need `#Warn StdOut` as well as `#Warn All, StdOut`.
+				+ `Experimental` is off by default and checks statically resolved imports, not dynamic object access.
+			+ `Unreachable` also warns at an import whose source module has an executable body but is never referenced and does not participate in launch: its body will not run.
+				+ The importing module's `Unreachable` mode controls this warning.
+				+ Functions, plain classes and labels alone are not a body; executable class static initialization is.
+				+ Dynamic module lookup or dereferencing, inline C# or runtime imports suppress the warning.
+				+ Compiled module bodies are not inferred.
 			+ A resolved file is imported once: equivalent specifiers such as `"Lib"` and `"./Lib.ahk"` share one module object and variable store. Each imported file has its own group of module names, so separate files may define the same module name. File paths compare without case on Windows and macOS, and with case on Linux; identifier names use the rule above.
 			+ Imports also accept compiled Keysharp artifacts produced by `--compile`: `.cks` files and explicitly named `.dll` files. After ordinary source lookup fails in all search directories, the same search is repeated with `.cks` appended; there is no implicit `.dll` fallback. The artifact must match the runtime's Keysharp version and compiled-program format; rebuild it when either changes. An arbitrary .NET assembly is not a module artifact, and a selected invalid or incompatible artifact is an error rather than a request to rebuild neighboring source.
 			+ A compiled artifact keeps its dependencies as a closed graph: their classes and state are separate from copies imported as source or carried by another artifact. Repeated imports of the same artifact path share its modules and run their startup and bodies once; different artifact paths have separate instances even if their bytes match. These rules also apply to `Module.Import`. A script which imports a compiled artifact cannot be transpiled to an editable C# project; import its source for that output.
@@ -1386,7 +1451,7 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ In v2.1 mode, `#Include <LibName>` searches the source file's directory first, checks exact filenames before .ks and .ahk suffixes and has no underscore fallback. In v2.0 mode, it searches the library directories with suffixes, then repeats after removing the last underscore and its suffix. These are load-time rules. The lookup mode is set by `#Requires`: one written inside braces lasts to the matching closing brace in the same file, whatever the braces belong to, and one outside all braces to the end of its file, or until `#Module` creates a module, which starts in the `__Init` module's mode. An included file starts in the mode of its `#Include` line. This scoping is for the lookup alone: the mode code runs in is that of its module or callable. Only imports load directory `__Init.ks` or `__Init.ahk` files.
 			+ A dynamic reference (`%"Name"%`) resolves local declarations and imported names, including names supplied only by a wildcard import.
 			+ A wildcard import of the `Ks` module supplies no name the module assigns, as with any wildcard, so `A_PeekFrequency := 35` after `#import KS { * }` creates the module's own variable, and assigning the built-in takes `#import KS { A_PeekFrequency }`. `#Import Ks:DotNet { * }` supplies none of its functions, as no wildcard of a built-in module supplies a name a global built-in has; name them instead.
-			+ An `#Import` in a function binds its names within that function and its nested functions. A wildcard there supplies no name the scope assigns or declares, and assigning a variable imported by name writes through to it. Function imports do not become module exports. The `Export` modifier and explicit imports conflicting with declarations in the same function, including local variables and parameters, raise load-time errors. Names imported by an enclosing scope can still be shadowed. Keysharp also allows imports in class bodies and ordinary statement blocks; module initialization remains eager.
+			+ An `#Import` in a function binds its names within that function and its nested functions. A wildcard there supplies no name the scope assigns or declares, and assigning a variable imported by name writes through to it. Function imports do not become module exports. The `Export` modifier and explicit imports conflicting with declarations in the same function, including local variables and parameters, raise load-time errors. Names imported by an enclosing scope can still be shadowed. Keysharp also allows imports in class bodies and ordinary statement blocks; where an import is written does not change when the module's body runs.
 			+ A named import of an undeclared variable creates unset storage in the source script module or AHK. Normal AHK-module variables are available through implicit global lookup unless the current module declares or assigns the same name; this does not make them members of other module objects.
 			+ An explicit import alias can use a built-in variable name. Reads use the alias; assignments and explicit references use it at module scope, in an assume-global function, or through a function-scoped explicit import. Other function assignments and references use the built-in, even with a named `global` declaration.
 			+ A wildcard `Export` enables export lookup through all the module's wildcard imports. Ordinary named bindings remain hidden, including indirect source names resolved by another module's named import. Repeating the same named import uses the final directive's `Export` flag.
@@ -1402,7 +1467,13 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ Values use the same conversions as `Ks.Clr`. Unsupported public signatures are rejected, and CLR exceptions are mapped to catchable Keysharp errors where possible, whose `What` names the member and whose `Line` is the line which called it.
 			+ Usings are shared within a module but isolated between modules. Script preprocessor symbols and C# `unsafe` are supported. Calls use normal script dispatch, so group substantial work across the boundary.
 		+ `#Package [*i] id [version]` resolves a NuGet package for `Ks.Clr` and inline C# at compile time. It follows `NuGet.Config` and supports managed, resource and native assets, but not package build hooks. `*i` makes a missing package optional.
-		+ [`#Startup Expression`](https://keysharp-org.github.io/KeysharpDocs/lib/_Startup.htm) evaluates a module-level expression once after runtime and package setup, before capability checks, hotkey setup and auto-execute. Imported modules run in dependency order, then source order within each module, including included files. Use normal expression continuations or call an ordinary multiline function; results are ignored. Auto-execute assignments have not run, and an uncaught error stops startup.
+		+ [`#Startup Expression`](https://keysharp-org.github.io/KeysharpDocs/lib/_Startup.htm) evaluates a module-level expression once after runtime and package setup, before capability checks, hotkey setup and auto-execute.
+			+ Expressions follow the module launch schedule, then source order within each module, including included files.
+			+ During initial launch, a `Module.Start` request remains deferred until auto-execute.
+			+ A runtime import's `#Startup` can start an already-loaded lazy module immediately; its new modules wait for their own bootstrap to finish.
+			+ Use normal expression continuations or call an ordinary multiline function; results are ignored.
+			+ Auto-execute assignments have not run during initial launch, or in the new modules of a runtime import; already-loaded modules can have assigned values.
+			+ An uncaught error stops startup.
 		+ `Clr.LoadPackage(id, version?, optional?)` loads a NuGet package at runtime. Prefer `#Package` for known dependencies.
 		+ `#App { key: value, ... }` declares final application facts: identity and metadata, packaged assets, generated host shape, presentation defaults, and fixed integration identifiers. Its blocks merge into one key/value map; no key acts as a source command or observes intermediate state.
 			```

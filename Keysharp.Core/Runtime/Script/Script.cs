@@ -975,8 +975,16 @@ namespace Keysharp.Runtime
 
 		public ModuleData ModuleData => CallStack.Current.ModuleOrDefault(this);
 		private ModuleImports imports;
+		private readonly ConcurrentDictionary<Type, byte> startedModules = new();
 		internal ModuleImports Imports => LazyInitializer.EnsureInitialized(ref imports, () => new(Units));
 		internal Type CanonicalModule(Type type) => Units.CanonicalModule(type);
+		internal bool HasModuleStarted(Type module) => module == null || module.Assembly == typeof(Module).Assembly
+			|| startedModules.ContainsKey(CanonicalModule(module));
+		internal void MarkModuleStarted(Type module)
+		{
+			_ = startedModules.TryAdd(CanonicalModule(module), 0);
+			Units.ModuleBodyEntered(module);
+		}
 		internal bool IsProgramType(Type type) => type == ProgramType || Units.IsProgramType(type);
 		internal bool IsScriptAssembly(Type type) => type?.Assembly == ProgramType?.Assembly || Units.Owns(type);
 

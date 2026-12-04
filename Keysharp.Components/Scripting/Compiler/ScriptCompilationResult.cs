@@ -49,6 +49,8 @@ namespace Keysharp.Compilation
 		internal Func<IReadOnlyList<string>, Func<string, CompiledModuleAddress>, ImmutableArray<CompiledModuleInterface>> DescribeModules { get; set; }
 		/// <summary>The program-wide source metadata each unit's instance takes its part of.</summary>
 		public SourceMetadata SourceMetadata { get; internal set; }
+		/// <summary>The root source file of each program-wide site, including sites from textual includes.</summary>
+		internal IReadOnlyList<int> SourceFileModules { get; set; }
 		/// <summary>The lowered top-level module classes by code name, or null when lowering failed.</summary>
 		internal IReadOnlyDictionary<string, ClassDeclarationSyntax> ModuleClasses { get; set; }
 		/// <summary>The program-wide sites each top-level module class addresses, in its own order.</summary>

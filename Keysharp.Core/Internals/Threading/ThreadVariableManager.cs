@@ -26,7 +26,7 @@ namespace Keysharp.Internals.Threading
 		}
 
 		internal ThreadVariables TryGetPseudoThread(int index)
-			// #MaxThreads is capped at 255, so every valid index fits in the encoded 16-bit field.
+			// A pseudo-thread ID reserves 16 bits for its stack position.
 			=> (uint)index <= ushort.MaxValue ? threadVars.TryGet(index + 1) : null;
 
 		/// <summary>
@@ -84,6 +84,8 @@ namespace Keysharp.Internals.Threading
 		internal ThreadVariables PushThreadVariables(long priority, bool skipUninterruptible,
 				bool isCritical = false, ThreadKind kind = ThreadKind.None)
 		{
+			if (kind == ThreadKind.Auto)
+				threadVars.EnsureCapacity(threadVars.Index + 1);
 			var pushed = threadVars.TryPush(out var tv);
 
 			if (pushed)

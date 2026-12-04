@@ -193,7 +193,10 @@ namespace Keysharp.Internals.Threading
 
 			if (inc)
 			{
-				if (!TryReserveThreadCount(allowEmergencyOverflow))
+				// Module auto-execute is synchronous work and keeps its isolated context beyond the event-thread limit.
+				if (kind == ThreadKind.Auto)
+					Interlocked.Increment(ref script.totalExistingThreads);
+				else if (!TryReserveThreadCount(allowEmergencyOverflow))
 					return false;
 			}
 

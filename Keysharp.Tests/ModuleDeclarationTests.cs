@@ -66,8 +66,8 @@ public partial class ModuleTests
 				var instance = units.LoadedInstances[section.InstanceIndex];
 				var index = System.Array.FindIndex(instance.Descriptor.Modules.ToArray(), module => module.Address.ModuleSlot == section.ModuleSlot);
 				var module = instance.ModuleTypes[index];
-				var register = module.GetMethod("RegisterDeclarations");
-				CallStack.RunModuleDeclarations(module, () => register.Invoke(null, null));
+				if (module.GetMethod("RegisterDeclarations") is { } register)
+					CallStack.RunModuleDeclarations(module, () => register.Invoke(null, null));
 			}
 		});
 		var hotkeys = s.HotkeyData.shk.ToDictionary(hotkey => hotkey.Name);

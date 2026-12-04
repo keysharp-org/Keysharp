@@ -14,12 +14,37 @@ namespace Keysharp.Compilation.Syntax
 		private static ExpressionSyntax BindingOwner(SurfaceTarget target) => SyntaxFactory.TypeOfExpression(Ty(target.Owner));
 
 		private ExpressionSyntax MemberRead(SurfaceTarget target) => target.Storage == ModuleBindingKind.Class ? TypeSingleton(target.Owner) : target.IsInline
-			? MemberGet(target)
+			? target.Storage == ModuleBindingKind.Function ? InlineFunctionField(target) : MemberGet(target)
 			: IsBuiltinConstant(target) ? BuiltinFieldRef(target.Builtin)
-			: target.Builtin != null ? BindMember(target.Builtin) : Access(target.Owner + "." + target.Member);
+			: target.Builtin != null ? BindMember(target.Builtin)
+			: target.Storage == ModuleBindingKind.Field && target.Kind is ExportKind.Variable or ExportKind.Function
+				? ModuleStorage(target.Module, Access(target.Owner + "." + target.Member), target.Kind == ExportKind.Function)
+				: Access(target.Owner + "." + target.Member);
+
+		// Pass the storage itself so initialization finishes before its value is read or written.
+		private ExpressionSyntax ModuleStorage(int module, ExpressionSyntax storage, bool readOnly = false) => module < 0 || module == _number ? storage
+			: SyntaxFactory.InvocationExpression(Access("Keysharp.Runtime.Script." + (readOnly ? "ModuleValue" : "ModuleField")),
+				SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(new[]
+				{
+					Arg(SyntaxFactory.TypeOfExpression(Ty(ModuleOwner(module)))),
+					Arg(storage).WithRefKindKeyword(SyntaxFactory.Token(readOnly ? SyntaxKind.InKeyword : SyntaxKind.RefKeyword))
+				})));
 
 		private static ExpressionSyntax MemberGet(SurfaceTarget target) =>
 			Inv(Access("Keysharp.Builtins.Misc.MemberGet"), BindingOwner(target), target.Member == null ? Null : MemberLit(target.Member), BindingKind(target.Storage));
+
+		// A #CSharp function never changes, so its first read keeps what a lookup by name would find again on every call.
+		private ExpressionSyntax InlineFunctionField(SurfaceTarget target)
+		{
+			var key = "#" + target.Owner + "." + target.Member;
+			if (!_fields.TryGetValue(key, out var id))
+			{
+				_fields[key] = id = Keywords.InternalPrefix + "Module_" + NewTemp(false);
+				_fieldDecls.Add(ObjField(id, Null).WithModifiers(SyntaxFactory.TokenList(PrivateTok, StaticTok)));
+			}
+			return SyntaxFactory.ParenthesizedExpression(SyntaxFactory.AssignmentExpression(SyntaxKind.CoalesceAssignmentExpression,
+				ModuleField(id), MemberGet(target)));
+		}
 
 		private static bool IsBuiltinConstant(SurfaceTarget target) =>
 			target is { Builtin: not null, Storage: ModuleBindingKind.Function or ModuleBindingKind.Module };
@@ -73,7 +98,8 @@ namespace Keysharp.Compilation.Syntax
 				if (direct is { Member: null })
 				{
 					// A built-in module's comes first, as BuiltinField's does.
-					_fieldDecls.Insert(BuiltinModuleType(direct.Source) != null ? 0 : _fieldDecls.Count, Declared(ConstantField(id, ModuleObjectExpr(direct.Source)), name));
+					_fieldDecls.Insert(BuiltinModuleType(direct.Source) != null ? 0 : _fieldDecls.Count,
+						Declared(ConstantField(id, ModuleObjectExpr(direct.Source)), name).AddAttributeLists(Attr("Keysharp.Runtime.ModuleIdentity")));
 					continue;
 				}
 				if (_inlineBlocks.Count != 0)

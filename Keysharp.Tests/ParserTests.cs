@@ -88,9 +88,10 @@ public class ParserTests : TestRunner
 	[Test, Category("Parser")]
 	public void StatementAcrossAnIncludeAndAModule()
 	{
-		var output = RunParserFiles(("main.ahk", SafeHeader + "#Include outer.ahk\n"),
+		// Calling its function starts M, whose body the statement is in.
+		var output = RunParserFiles(("main.ahk", SafeHeader + "#Include outer.ahk\n#Import M\nM.Use()\n"),
 			("outer.ahk", "#Include inner.ahk\ncatch {\nDee() {\n}\nFileAppend(\"span\", \"*\")\n}\n"),
-			("inner.ahk", "#Module M\ntry {\nthrow Error(\"x\")\n}\n"));
+			("inner.ahk", "#Module M\nUse() => 1\ntry {\nthrow Error(\"x\")\n}\n"));
 		Assert.That(output, Is.EqualTo("span"));
 	}
 

@@ -305,10 +305,16 @@ public class CSharpProjectExportTests : TestRunner
 			var plugin = Path.Combine(source, "Plugin.ahk");
 			File.WriteAllText(plugin, Directives + (ownPackage ? OwnedPackageFeed.Directive + OwnedPackageFeed.InlineValue : "")
 				+ "#Import __Main { Parent }\nclass Child extends Parent {\n Value() => super.Value() + 1\n}\nValue() => Child().Value()"
-				+ (ownPackage ? " \"|\" PackageValue()" : "") + "\n");
+				+ (ownPackage ? " \"|\" PackageValue()" : "") + "\n#CSharp\n"
+				+ "public static object Identity() => global::Keysharp.CompiledMain.Program.Module_Holder.held;\n#EndCSharp\n");
+			File.WriteAllText(Path.Combine(source, "Holder.ahk"), "#Warn StdOut\n#Warn All, StdOut\n#Import HeldTarget as Held\n"
+				+ "throw Error(\"Reading an import identity started its holder\")\n#Module HeldTarget\n"
+				+ "throw Error(\"Reading an import identity started its target\")\n");
 			var main = Path.Combine(source, "main.ahk");
 			File.WriteAllText(main, Directives + "#NoTrayIcon\n#SingleInstance Off\n#App { ConsoleApp: true }\nclass Parent {\n Value() => 41\n}\n"
-				+ "plugin := Module.Import(\"" + plugin.Replace('\\', '/') + "\")\nFileAppend(plugin.Value(), \"*\")\n");
+				+ "#Import \"Holder.ahk\" as Holder\nplugin := Module.Import(\"" + plugin.Replace('\\', '/') + "\")\n"
+				+ "if plugin.Identity() != Holder.Held || Module.HasStarted(Holder) || Module.HasStarted(Holder.Held)\n"
+				+ "    throw Error(\"Reading an imported module identity started a module\")\nFileAppend(plugin.Value(), \"*\")\n");
 			var project = Path.Combine(root, "project");
 			Assert.That(Export(main, project), Is.Null);
 			Assert.That(BuildAndRun(project, RuntimeOnly(project, Path.Combine(root, "runtime"))),

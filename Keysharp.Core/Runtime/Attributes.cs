@@ -222,6 +222,11 @@ namespace Keysharp.Runtime
 	[AttributeUsage(AttributeTargets.Method | AttributeTargets.Property | AttributeTargets.Field, Inherited = false)]
 	public sealed class InlineCSharpAttribute : Attribute { }
 
+	/// <summary>Marks generated module-object storage whose retrieval does not start either module.</summary>
+	[PublicHiddenFromUser]
+	[AttributeUsage(AttributeTargets.Field, Inherited = false)]
+	public sealed class ModuleIdentityAttribute : Attribute { }
+
 	/// <summary>
 	/// The name scripts know a class, member or parameter by, when it differs from the C# name (KeysharpObject is
 	/// <c>Object</c>, StructInt32 is <c>Int32</c>; on a parameter it is the spelling a named argument binds by,

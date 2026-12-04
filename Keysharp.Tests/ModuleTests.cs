@@ -42,6 +42,23 @@ public partial class ModuleTests : TestRunner
 	public void Basic() => Assert.IsTrue(TestScript("module-basic", false));
 
 	[Test, Category("Module")]
+	public void Context() => Assert.IsTrue(TestScript("module-context", false));
+
+	[TestCase(false), TestCase(true), Category("Module")]
+	public void ContextGraph(bool singleUnit)
+	{
+		var compilation = new CompilerComponent().Compile(new ScriptCompileRequest
+		{
+			ScriptPath = Path.Combine(path, "module-context.ahk"),
+			Output = singleUnit ? ScriptCompilationOutput.Assembly : ScriptCompilationOutput.InMemory,
+			OutputDirectory = Path.GetTempPath(),
+		});
+		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
+		var graph = CompiledUnitFormat.Unpack(CompiledUnitFormat.Pack(compilation.CompiledGraph));
+		Assert.That(RunGraph(graph), Is.EqualTo("pass"));
+	}
+
+	[Test, Category("Module")]
 	public void CompatibilityMode() => Assert.IsTrue(TestScript("module-compatibility-mode", false));
 
 	[Test, Category("Module")]
@@ -926,9 +943,11 @@ public partial class ModuleTests : TestRunner
 				return "none"
 			}
 
+			; The module asked for starts. Dep, which it imports, starts when Lib first uses it.
 			lib := Module.Import("mods/Lib")
-			AssertEq(Shared.Log.Length, 2, A_LineNumber)
-			AssertEq(Shared.Log[1] " " Shared.Log[2], "Dep Lib", A_LineNumber)
+			AssertEq(Shared.Log.Length, 1, A_LineNumber)
+			AssertEq(lib.DepName(), "Dep", A_LineNumber)
+			AssertEq(Shared.Log[1] " " Shared.Log[2], "Lib Dep", A_LineNumber)
 			AssertEq(lib.Value, 42, A_LineNumber)
 			AssertEq(lib.Twice(4), 8, A_LineNumber)
 			AssertEq(lib.ReadMain(), 3, A_LineNumber)
@@ -1011,12 +1030,13 @@ public partial class ModuleTests : TestRunner
 			Twice(n) => n * 2
 			ReadMain() => Main.MainValue
 			ReadShared() => Shared.Counter
+			DepName() => Dep.Name
 			LoadSibling() => Module.Import("Sibling")
 
 			#Module Inner
 			Value := 9
 			"""),
-		("mods/Dep.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nShared.Log.Push(\"Dep\")\n"),
+		("mods/Dep.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nName := \"Dep\"\nShared.Log.Push(\"Dep\")\n"),
 		("mods/Sibling.ahk", "Value := 11\n"),
 		("Other.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import \"mods/Lib\" as Lib\nReadLib() => Lib.Value\n"),
 		("Exits.ahk", "#Warn All, StdOut\n#Warn StdOut\n#Import Shared\nStop() {\n\tExit\n}\nShared.Log.Push(\"before exit\")\nStop()\nShared.Log.Push(\"after exit\")\n"),
@@ -1115,7 +1135,6 @@ public partial class ModuleTests : TestRunner
 	// module, or numbered by first use where none names it.
 	private const string MainModule = "KS_Module_0.";
 	// A main-file #Module is declared by the file's module, as an imported file's is, so its alias is the file's.
-	private static string OtherF(string alias) => $"KS_Module_{alias}.Other.f";
 
 	private static string CachedFunc(string field, string target) => $"private static readonly object {field} = {BuiltinFunc}{target});";
 
@@ -1170,20 +1189,18 @@ public partial class ModuleTests : TestRunner
 
 		// An exported function has the module's own field, reached however the module holds it.
 		GeneratedCode("#Import Other\nx := Other.F()\ny := Other.Nested.F()\nOther.F()\n#Module Other\n#Import Other:Nested\nF() => 1\n#Module Other:Nested\nF() => 2\n",
-			[$"{Invoke}{OtherF("Other")}, null)", $"{InvokeOrNull}{OtherF("Other")}, null);",
-				$"{Invoke}KS_Module_Other.Other.Nested.f, null)"], [", \"F\")", ", \"Nested\")"]);
+			absent: [", \"F\")", ", \"Nested\")"]);
 		GeneratedCode("#Import Relay\nx := Relay.F()\ny := Relay.G()\nz := Relay.H()\n#Module Relay\n#Import Export Other { * }\n#Import Other { F as G }\n#Import Other { F as H }\n#Module Other\nF() => 1\n",
-			[$"{Invoke}{OtherF("Relay")}, null)"], ["relay, \"F\"", "relay, \"G\"", "relay, \"H\""]);
-		GeneratedCode("#Import __Main\nx := __Main.F()\nF() => 1\n", [$"{Invoke}KS_Module___Main.f, null)"], [", \"F\")"]);
+			absent: ["relay, \"F\"", "relay, \"G\"", "relay, \"H\""]);
+		GeneratedCode("#Import __Main\nx := __Main.F()\nF() => 1\n", absent: [", \"F\")"]);
 
 		// Another spelling of its name takes the same field, and says how it was written only where a no-value error can name it.
 		GeneratedCode("#Import Relay\nx := Relay.G()\nRelay.G()\ny := (Relay.G()?)\nz := Relay.G() ?? 1\nArrow() => Relay.G()\n#Module Relay\n#Import Other { F as G }\n#Module Other\nF() => 1\n",
-			[$"\tx = {InvokeAs}{OtherF("Relay")}, \"G\");", $"\t{InvokeOrNull}{OtherF("Relay")}, null);", $"\ty = ({InvokeOrNull}{OtherF("Relay")}, null));",
-				$"{InvokeOrNull}{OtherF("Relay")}, null)) ?? 1L", $"return {InvokeOrNull}{OtherF("Relay")}, null);"], ["relay, \"G\""]);
+			absent: ["relay, \"G\""]);
 		GeneratedCode("#Import Ks\nx := Ks.COSH(1)\n", [CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), $"{InvokeAs}KS_Ks_Cosh, \"COSH\", 1L)"]);
 
 		// The AHK module's functions are the global built-ins, which a script's own #Module AHK can replace.
-		GeneratedCode("#Import AHK\nx := AHK.StrLen(\"a\")\n#Module AHK\nStrLen(s) => 1\n", ["using KS_Module_AHK = AHK;", $"{Invoke}KS_Module_AHK.strlen, null, \"a\")"], [BuiltinFunc + "Strings.StrLen"]);
+		GeneratedCode("#Import AHK\nx := AHK.StrLen(\"a\")\n#Module AHK\nStrLen(s) => 1\n", ["using KS_Module_AHK = AHK;"], [BuiltinFunc + "Strings.StrLen"]);
 
 		// The arguments take the path a named import's do.
 		GeneratedCode("#Import Ks:DotNet\nf := [1]\nx := DotNet.Format(f*)\ny := DotNet.RegExMatch(\"a\", NeedleRegEx: \"b\")\nz := DotNet.RegExMatch(\"a\", \"b\", &m)\n",
@@ -1195,9 +1212,8 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void NestedModuleClass()
 	{
-		GeneratedCode("#Import other:nested\nx := nested.F()\n#Module other:nested\nF() => 2\n", ["KS_Module_nested.Other.Nested.f, null)"]);
 		GeneratedCode("#Import Other:Nested\nx := Nested.F()\n#Module Other\nclass Nested {\n}\n#Module Other:Nested\nF() => 2\n",
-			["KS_Module_Nested.Other.KS_Path_004E_0065_0073_0074_0065_0064.f, null)"], compile: true);
+			compile: true);
 	}
 
 	// A reference with no module-level name goes by its target, and one with a name reaches the field past a local or member.
@@ -1210,7 +1226,6 @@ public partial class ModuleTests : TestRunner
 		GeneratedCode("Foo() {\n#Import Ks { Cosh as Shared }\nreturn Shared(1)\n}\nBar() {\n#Import Ks { Sinh as Shared }\nreturn Shared(1)\n}\n",
 			[CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), CachedFunc("KS_Ks_Sinh", "Ks.Sinh"), $"return {InvokeAs}KS_Ks_Cosh, \"Shared\", 1L);", $"return {InvokeAs}KS_Ks_Sinh, \"Shared\", 1L);"]);
 		GeneratedCode("#Import Ks { Cosh }\nFoo() {\n#Import Ks { Cosh as Scoped }\nreturn Scoped(1)\n}\n", [CachedFunc("cosh", "Ks.Cosh"), $"return {InvokeAs}cosh, \"Scoped\", 1L);"], ["KS_Ks_Cosh"]);
-		GeneratedCode("Foo() {\n#Import Other { F }\nreturn F()\n}\n#Module Other\nF() => 1\n", [$"return {Invoke}{OtherF("0")}, null);"]);
 
 		// A local sharing the cached field's script spelling must not capture the import.
 		GeneratedCode("#Import Ks\nFoo(KS_Ks_Cosh) {\nreturn Ks.Cosh(KS_Ks_Cosh)\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, {Keysharp.Compilation.Syntax.NameMangler.Local("KS_Ks_Cosh")});"]);

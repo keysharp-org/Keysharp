@@ -33,12 +33,17 @@ namespace Keysharp.Internals.Invoke
 		internal readonly ParameterInfo[] parameters;
 		internal readonly PropertyInfo pi;
 		internal readonly FieldInfo fi;
+		internal readonly bool IsModuleIdentity;
 		internal readonly Type moduleType;
 		internal readonly int? compatibilityLevel;
 		private Action<object, object> setProp;
 		internal Action<object, object> SetProp
 		{
-			get => Volatile.Read(ref setProp) ?? (HasSetter ? CreateFieldSetter() : null);
+			get
+			{
+				if (fi?.IsStatic == true) Script.UseModule(moduleType);
+				return Volatile.Read(ref setProp) ?? (HasSetter ? CreateFieldSetter() : null);
+			}
 			private set => Volatile.Write(ref setProp, value);
 		}
 		// Checking writability must not compile accessors while discovering module variables.
@@ -408,7 +413,7 @@ namespace Keysharp.Internals.Invoke
 			// Ks and Ahk derive from Module so #import has something to bind against, but their members are builtins.
 			InScriptModule = moduleType != null && moduleType.Assembly != typeof(Keysharp.Runtime.Module).Assembly;
 			var inlineMarked = MethodPropertyHolder.IsInlineBoundary(mi);
-			// A script's inline C# records no locations, so on the call stack it is a builtin.
+			// Inline C# has a block entry location, but no script function scope.
 			IsScript = InScriptModule && !inlineMarked;
 
             IsStatic = mi.IsStatic;
@@ -476,8 +481,8 @@ namespace Keysharp.Internals.Invoke
 			// boundary additionally unwraps managed proxies for object and value-type targets.
 			var kind = ArgCoercer.KindOf(pi.PropertyType);
 			var normalize = ArgCoercer.IsNarrow(kind);
-			var inlineMarked = Script.TheScript.IsScriptAssembly(pi.DeclaringType)
-				&& pi.IsDefined(typeof(InlineCSharpAttribute), false);
+			var scriptProperty = Script.TheScript.IsScriptAssembly(pi.DeclaringType);
+			var inlineMarked = scriptProperty && pi.IsDefined(typeof(InlineCSharpAttribute), false);
 			var coerce = ArgCoercer.NeedsCoercion(pi.PropertyType, inlineMarked);
 			var canRead = HasScriptGetter(pi);
 			var canWrite = HasScriptSetter(pi);
@@ -487,18 +492,21 @@ namespace Keysharp.Internals.Invoke
 
 			if (canRead)
 			{
+				var getter = scriptProperty ? GetOrAdd(pi.GetMethod) : null;
 				_callFunc = (inst, args) =>
 				{
-					var ret = pi.GetValueUnwrapped(isStatic ? null : inst ?? (args is { Length: > 0 } ? args[0] : null));
+					var target = isStatic ? null : inst ?? (args is { Length: > 0 } ? args[0] : null);
+					var ret = getter != null ? getter.CallFunc(target, null) : pi.GetValueUnwrapped(target);
 					return normalize ? ArgCoercer.NormalizeScalar(ret) : ret;
 				};
-				if (RequiresUIThread(pi.GetMethod, pi))
+				if (!scriptProperty && RequiresUIThread(pi.GetMethod, pi))
 					_callFunc = OnUIThread(_callFunc);
 			}
 
 			if (canWrite)
 			{
-				var uiSet = RequiresUIThread(pi.SetMethod, pi)
+				var setter = scriptProperty ? GetOrAdd(pi.SetMethod) : null;
+				var uiSet = !scriptProperty && RequiresUIThread(pi.SetMethod, pi)
 					? (Func<object, object[], object>)((inst, args) => { pi.SetValueUnwrapped(inst, args[0]); return null; })
 					: null;
 				// Convert on the caller so conversion hooks and continuable errors stay on that thread.
@@ -508,7 +516,9 @@ namespace Keysharp.Internals.Invoke
 						return;
 
 					var target = isStatic ? null : inst;
-					if (uiSet != null && !TheScript.IsOnMainThread)
+					if (setter != null)
+						_ = setter.CallFunc(target, [value]);
+					else if (uiSet != null && !TheScript.IsOnMainThread)
 						_ = CallStack.InvokeOnUIThread(uiSet, target, [value]);
 					else
 						pi.SetValueUnwrapped(target, value);
@@ -547,6 +557,8 @@ namespace Keysharp.Internals.Invoke
 		public MethodPropertyHolder(FieldInfo f)
 		{
 			fi = f;
+			IsModuleIdentity = f.IsDefined(typeof(ModuleIdentityAttribute), false);
+			moduleType = ResolveModuleType(f.DeclaringType);
 			IsStatic = fi.IsStatic;
 			parameters = System.Array.Empty<ParameterInfo>();
 			ParamLength = 0;
@@ -557,6 +569,7 @@ namespace Keysharp.Internals.Invoke
 		{
 			var field = fi;
 			var isStatic = field.IsStatic;
+			var startsModule = isStatic && !IsModuleIdentity;
 			var convertOut = field.IsDefined(typeof(InlineCSharpAttribute), false) && ArgCoercer.CanLeakClrValue(field.FieldType);
 			var widen = ArgCoercer.IsNarrow(ArgCoercer.KindOf(field.FieldType));
 			var callsUntilCompilation = DelegateFactory.CompilationThreshold;
@@ -580,6 +593,7 @@ namespace Keysharp.Internals.Invoke
 
 			return (inst, args) =>
 			{
+				if (startsModule) Script.UseModule(moduleType);
 				var target = isStatic ? null : inst ?? (args is { Length: > 0 } ? args[0] : null);
 				return Volatile.Read(ref getter)(target);
 			};
@@ -656,7 +670,7 @@ namespace Keysharp.Internals.Invoke
 			variadicParamIndex = 1;
 		}
 
-		private static Type ResolveModuleType(Type type)
+		internal static Type ResolveModuleType(Type type)
 		{
 			for (var t = type; t != null; t = t.DeclaringType)
 			{

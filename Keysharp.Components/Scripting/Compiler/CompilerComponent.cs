@@ -122,6 +122,7 @@ public sealed class CompilerComponent : IScriptCompiler
 				compilation.ProjectSnapshot = null;
 				compilation.DescribeModules = null;
 				compilation.SourceMetadata = null;
+				compilation.SourceFileModules = null;
 				compilation.ScopeSites = null;
 				compilation.ScopeAliases = null;
 				compilation.WarningScopes = null;

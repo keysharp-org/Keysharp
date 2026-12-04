@@ -9,9 +9,18 @@ namespace Keysharp.Runtime
 	/// </summary>
 	public class Module : Any, IMetaObject
 	{
-		private protected virtual bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetMember(GetType(), name, out m);
+		// A script module's type, which its object is not an instance of: creating one would start the module.
+		private readonly Type declared;
 
-		private protected virtual string[] DeclaredNames() => TheScript.Vars.DeclaredNames(GetType());
+		public Module() { }
+
+		internal Module(Type declared) => this.declared = declared;
+
+		internal virtual Type ModuleType => declared ?? GetType();
+
+		private protected virtual bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetMember(ModuleType, name, out m);
+
+		private protected virtual string[] DeclaredNames() => TheScript.Vars.DeclaredNames(ModuleType);
 
 		/// <summary>
 		/// Imports a module while the script runs and returns its module object. <paramref name="ModuleName"/> is resolved
@@ -29,6 +38,24 @@ namespace Keysharp.Runtime
 				return DefaultObject;
 
 			return TheScript.Imports.Import(name);
+		}
+
+		/// <summary>Whether an auto-execute body of <paramref name="Mod"/> has begun running.</summary>
+		[Static]
+		public static object HasStarted(object @this, object Mod) => Mod is Module module
+			? TheScript.HasModuleStarted(module.ModuleType)
+			: Errors.TypeErrorOccurred(Mod, typeof(Module), DefaultObject);
+
+		/// <summary>Starts the pending auto-execute body of <paramref name="Mod"/> through its normal first-use boundary.</summary>
+		[Static]
+		public static object Start(object @this, object Mod)
+		{
+			if (Mod is not Module module)
+				return Errors.TypeErrorOccurred(Mod, typeof(Module), DefaultObject);
+
+			TheScript.Units.UseModule(module.ModuleType, force: true);
+
+			return DefaultObject;
 		}
 
 		/// <summary>Returns the module variable's reference, or unset when the module has no such member.</summary>
@@ -137,7 +164,7 @@ namespace Keysharp.Runtime
 
 		// A module has no ToString a script can call, as in AutoHotkey.
 		[PublicHiddenFromUser]
-		public override string ToString() => QualifiedName(GetType());
+		public override string ToString() => QualifiedName(declared ?? GetType());
 
 		// A nested module, a script's or a built-in, takes its path from the modules declaring it. The application's file
 		// declares its modules as an imported file does, but they are named without it, as AutoHotkey names them.
@@ -168,6 +195,8 @@ namespace Keysharp.Runtime
 		internal Ahk(Type custom) => (this.custom, capturesOwner) = (custom, true);
 
 		private Type Custom => capturesOwner ? custom : TheScript.Units.ApplicationAhkType;
+
+		internal override Type ModuleType => Custom;
 
 		private protected override bool TryGetMember(string name, out ScriptVar m) => TheScript.Vars.TryGetAhkMember(Custom, name, out m);
 

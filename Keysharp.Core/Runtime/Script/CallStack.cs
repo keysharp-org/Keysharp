@@ -300,17 +300,20 @@ namespace Keysharp.Runtime
 		/// #Startup section a run-time import runs. What the section sets for its thread ends with it, Exit ends only the
 		/// section, and its settings are a copy of the script's defaults, which only AHK's section and __Main's set.
 		/// </summary>
-		/// <param name="launching">Whether the script is starting, which always has a thread to spare. An import made later
-		/// without one raises an error rather than run the section in the importing thread.</param>
+		/// <param name="launching">Whether the script is starting, rather than importing a module into a running thread.</param>
 		/// <param name="startup">Whether the section is a #Startup section.</param>
 		public static object RunModuleThread(Type module, Func<object> section, bool launching = true, bool startup = false)
+			=> RunModuleThread(module, section, launching, startup, body: false, out _);
+
+		internal static object RunModuleThread(Type module, Func<object> section, bool launching, bool startup, bool body, out bool entered)
 		{
+			entered = false;
 			var script = Script.TheScript;
 			var threads = script.Threads;
 			var importerInsideTry = threads.CurrentThread.insideTry;
 
 			if (!threads.TryPushThreadVariables(0, false, false, true, true, out var tv, ThreadKind.Auto))
-				return launching ? RunModule(module, section, startup) : Errors.ErrorOccurred("Too many threads to start an imported module.");
+				throw new InvalidOperationException("The module execution context could not be created.");
 
 			// An error a section raises reaches the code importing it, which a try there handles as for any call.
 			if (!launching)
@@ -318,7 +321,7 @@ namespace Keysharp.Runtime
 
 			try
 			{
-				return RunModule(module, section, startup);
+				return RunModule(module, section, startup, body, out entered);
 			}
 			catch (Exception ex) when (tv.requestedExitCode != null && !script.hasExited
 				&& Keysharp.Internals.Flow.TryGetException<Keysharp.Builtins.Flow.UserRequestedExitException>(ex, out _))
@@ -353,7 +356,11 @@ namespace Keysharp.Runtime
 		/// <summary>Runs a module section in its own call stack frame and module context.</summary>
 		/// <param name="startup">Whether the section is a #Startup section, whose changes to declaration defaults seed every file's.</param>
 		public static object RunModule(Type module, Func<object> section, bool startup = false)
+			=> RunModule(module, section, startup, body: false, out _);
+
+		internal static object RunModule(Type module, Func<object> section, bool startup, bool body, out bool entered)
 		{
+			entered = false;
 			var thread = TheScript.Threads.CurrentThread;
 			var previousStartup = thread.runsStartup;
 			var stack = Current;
@@ -366,6 +373,9 @@ namespace Keysharp.Runtime
 
 			try
 			{
+				TheScript.Units.PrepareModule(module);
+				if (body) TheScript.MarkModuleStarted(module);
+				entered = true;
 				return section();
 			}
 			catch (Exception ex) when (RememberAndPass(ex))

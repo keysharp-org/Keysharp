@@ -13,6 +13,7 @@ namespace Keysharp.CompiledMain
 		{
 			static Module_main()
 			{
+				global::Keysharp.Runtime.Script.ModuleReady(typeof(KS_Module_Extra));
 			}
 
 			private static readonly object @type = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)global::Keysharp.Builtins.Types.Type);
@@ -22,8 +23,10 @@ namespace Keysharp.CompiledMain
 			private static readonly object strreplace = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)global::Keysharp.Builtins.Strings.StrReplace);
 			private static readonly object fileappend = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)global::Keysharp.Builtins.Files.FileAppend);
 			[global::Keysharp.Runtime.UserDeclaredName("Lib")]
+			[global::Keysharp.Runtime.ModuleIdentity]
 			public static readonly object lib = global::Keysharp.Builtins.Misc.ModuleObject(typeof(KS_Module_Lib));
 			[global::Keysharp.Runtime.UserDeclaredName("Extra")]
+			[global::Keysharp.Runtime.ModuleIdentity]
 			public static readonly object extra = global::Keysharp.Builtins.Misc.ModuleObject(typeof(KS_Module_Extra.Extra));
 			[global::Keysharp.Runtime.UserDeclaredName("Out")]
 			public static object @out = null;
@@ -195,11 +198,11 @@ namespace Keysharp.CompiledMain
 				KS_frame.Location = KS_Sites.Base + 3;
 				nums = global::Keysharp.Builtins.Array.Literal(3L);
 				KS_frame.Location = KS_Sites.Base + 4;
-				global::Keysharp.Runtime.Script.InvokeOrNull(@out, "Push", global::Keysharp.Runtime.Script.InvokeAs(KS_Module_Lib.@add, "Add", 1L, 2L), global::Keysharp.Runtime.Script.InvokeAs(KS_Module_Lib.@add, "Add", global::Keysharp.Runtime.Script.FlattenValues(nums)));
+				global::Keysharp.Runtime.Script.InvokeOrNull(@out, "Push", global::Keysharp.Runtime.Script.InvokeAs(global::Keysharp.Runtime.Script.ModuleValue(typeof(KS_Module_Lib), in KS_Module_Lib.@add), "Add", 1L, 2L), global::Keysharp.Runtime.Script.InvokeAs(global::Keysharp.Runtime.Script.ModuleValue(typeof(KS_Module_Lib), in KS_Module_Lib.@add), "Add", global::Keysharp.Runtime.Script.FlattenValues(nums)));
 				KS_frame.Location = KS_Sites.Base + 5;
 				global::Keysharp.Runtime.Script.MultiStatement(first = "a", second = "b");
 				KS_frame.Location = KS_Sites.Base + 6;
-				global::Keysharp.Runtime.Script.InvokeOrNull(KS_Module_Lib.swap, null, global::Keysharp.Builtins.Misc.MemberRef(typeof(KS_Module_Extra), "first", global::Keysharp.Runtime.ModuleBindingKind.Field), global::Keysharp.Builtins.Misc.MemberRef(typeof(KS_Module_Extra), "second", global::Keysharp.Runtime.ModuleBindingKind.Field));
+				global::Keysharp.Runtime.Script.InvokeOrNull(global::Keysharp.Runtime.Script.ModuleValue(typeof(KS_Module_Lib), in KS_Module_Lib.swap), null, global::Keysharp.Builtins.Misc.MemberRef(typeof(KS_Module_Extra), "first", global::Keysharp.Runtime.ModuleBindingKind.Field), global::Keysharp.Builtins.Misc.MemberRef(typeof(KS_Module_Extra), "second", global::Keysharp.Runtime.ModuleBindingKind.Field));
 				KS_frame.Location = KS_Sites.Base + 7;
 				global::Keysharp.Runtime.Script.InvokeOrNull(@out, "Push", global::Keysharp.Runtime.Script.Concat(first, second), global::Keysharp.Runtime.Script.Invoke(global::Keysharp.Runtime.Script.Invoke(KS_Module_Lib.rect, null, 2L, 3L), "Describe"), global::Keysharp.Runtime.Script.Invoke(global::Keysharp.Runtime.Script.Invoke(KS_Module_Extra.lib, "Shape"), "Describe"), global::Keysharp.Runtime.Script.GetPropertyValue(global::Keysharp.Runtime.Script.GetPropertyValue(KS_Module_Extra.lib, "Shape"), "Count"));
 				KS_frame.Location = KS_Sites.Base + 11;
@@ -262,7 +265,7 @@ namespace Keysharp.CompiledMain
 						using (global::Keysharp.Runtime.Flow.EnterTry())
 						{
 							KS_frame.Location = KS_Sites.Base + 32;
-							global::Keysharp.Runtime.Script.InvokeOrNull(KS_Module_Lib.fail, null);
+							global::Keysharp.Runtime.Script.InvokeOrNull(global::Keysharp.Runtime.Script.ModuleValue(typeof(KS_Module_Lib), in KS_Module_Lib.fail), null);
 						}
 					}
 					catch (global::Keysharp.Builtins.KeysharpException KS_ex2)when (global::Keysharp.Runtime.Flow.MatchesCatch(KS_ex2.ThrownValue, typeof(global::Keysharp.Builtins.ValueError)))
@@ -331,7 +334,7 @@ namespace Keysharp.CompiledMain
 				KS_frame.Location = KS_Sites.Base + 45;
 				global::Keysharp.Runtime.Script.MultiStatement(bag);
 				KS_frame.Location = KS_Sites.Base + 46;
-				global::Keysharp.Runtime.Script.InvokeOrNull(@out, "Push", global::Keysharp.Runtime.Script.GetPropertyValue(global::Keysharp.Runtime.Script.Invoke(bag, null), "Anything"), global::Keysharp.Runtime.Script.Invoke(global::Keysharp.Runtime.Script.Invoke(bag, null), "Do", 1L, 2L), global::Keysharp.Runtime.Script.Invoke(KS_Module_Extra.Extra.twice, null, 21L), global::Keysharp.Runtime.Script.Invoke(format, null, "{:.2f}", 3.14159), global::Keysharp.Runtime.Script.Invoke(@type, null, 1.5), (global::Keysharp.Runtime.Script.IfTest(global::Keysharp.Builtins.Accessors.A_IsCompiled) ? "compiled" : "source"));
+				global::Keysharp.Runtime.Script.InvokeOrNull(@out, "Push", global::Keysharp.Runtime.Script.GetPropertyValue(global::Keysharp.Runtime.Script.Invoke(bag, null), "Anything"), global::Keysharp.Runtime.Script.Invoke(global::Keysharp.Runtime.Script.Invoke(bag, null), "Do", 1L, 2L), global::Keysharp.Runtime.Script.Invoke(global::Keysharp.Runtime.Script.ModuleValue(typeof(KS_Module_Extra.Extra), in KS_Module_Extra.Extra.twice), null, 21L), global::Keysharp.Runtime.Script.Invoke(format, null, "{:.2f}", 3.14159), global::Keysharp.Runtime.Script.Invoke(@type, null, 1.5), (global::Keysharp.Runtime.Script.IfTest(global::Keysharp.Builtins.Accessors.A_IsCompiled) ? "compiled" : "source"));
 				KS_frame.Location = KS_Sites.Base + 47;
 				text = "";
 				KS_frame.Location = KS_Sites.Base + 49;
@@ -368,6 +371,7 @@ namespace Keysharp.CompiledMain
 			{
 				static Extra()
 				{
+					global::Keysharp.Runtime.Script.ModuleReady(typeof(KS_Module_Extra.Extra));
 				}
 
 				[global::Keysharp.Runtime.UserDeclaredName("Twice")]
@@ -385,12 +389,6 @@ namespace Keysharp.CompiledMain
 					{
 						global::System.GC.KeepAlive(Number);
 					}
-				}
-
-				public static object RegisterDeclarations()
-				{
-					global::Keysharp.Runtime.CallStack.Frame KS_frame = global::Keysharp.Runtime.CallStack.Top;
-					return "";
 				}
 
 				public static object AutoExecSection()

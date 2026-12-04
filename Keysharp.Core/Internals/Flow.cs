@@ -327,8 +327,9 @@ namespace Keysharp.Internals
 				var t = order[i].Type;
 
 				// [PublicHiddenFromUser] fields are not part of the script's variable space, and a read-only one holds a
-				// function, which no variable does.
-				if (order[i].Fields)
+				// function, which no variable does. A module that never started has no value to release, and reading one
+				// would start it.
+				if (order[i].Fields && script.Units.HasBeenUsed(t))
 					foreach (var f in t.GetFields(BindingFlags.Static | BindingFlags.Public))
 						if (!f.IsInitOnly && !f.IsLiteral && !f.IsDefined(typeof(PublicHiddenFromUser), false) && f.GetValue(null) is Any)
 							f.SetValue(null, null);

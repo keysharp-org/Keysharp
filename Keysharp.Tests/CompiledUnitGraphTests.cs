@@ -393,6 +393,14 @@ public class CompiledUnitGraphTests : TestRunner
 		}, "source groups");
 		RejectsSourceGroups(root.Source.GroupFiles[..^1]);
 		RejectsSourceGroups([.. root.Source.GroupFiles, root.Source.GroupFiles[0]]);
+		var rootUnit = graph.GetUnit(root.CodeId);
+		void RejectsFileModule(CompiledModuleAddress module, string expected) => Rejects(graph with
+		{
+			Instances = [.. graph.Instances.Select(instance => instance == root ? root with { Source = root.Source with
+				{ Files = [root.Source.Files[0] with { FileModule = module }, .. root.Source.Files[1..]] } } : instance)],
+		}, expected);
+		RejectsFileModule(root.Source.Files[0].FileModule with { UnitSlot = rootUnit.Descriptor.SlotCount }, "source file");
+		RejectsFileModule(rootUnit.Descriptor.Modules.First(module => module.Name != null).Address, "initial module");
 		var unit = graph.GetUnit(library.CodeId);
 		var creator = Version.Parse(unit.Descriptor.CreatorVersion);
 		Rejects(graph with { Units = [.. graph.Units.Select(candidate => candidate == unit
@@ -532,7 +540,7 @@ public class CompiledUnitGraphTests : TestRunner
 		Assert.That(imported.CompiledGraph.GetUnit(libraryUnit).CodeImage.AsSpan().IndexOf(libraryPayload), Is.EqualTo(-1),
 			"a unit carries its executable code, without recursively embedding its original graph");
 		Assert.That(File.Exists(Path.Combine(root, "initialized.txt")), Is.False);
-		const string expected = "startup-u,startup-c,startup-b,auto-u,auto-c,auto-b,hi x?|8|shape|1|1|1|7|";
+		const string expected = "startup-c,startup-u,startup-b,auto-c,auto-u,auto-b,hi x?|8|shape|1|1|1|7|";
 		Assert.That(RunGraph(imported.CompiledGraph), Is.EqualTo(expected));
 		Assert.That(File.ReadAllText(Path.Combine(root, "initialized.txt")), Is.EqualTo("initialized"));
 		var deployed = Directory.CreateDirectory(Path.Combine(root, "deployed")).FullName;

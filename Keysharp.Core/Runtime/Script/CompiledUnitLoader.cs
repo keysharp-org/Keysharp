@@ -546,6 +546,8 @@ public sealed class ScriptUnits
 		internal Section[] Startup, Declarations, AutoExecute;
 		internal string[] Capabilities;
 		internal bool IsPersistent;
+		// Whether the code was written by hand, whose modules have no generated type initializer to start them at first use.
+		internal bool HandWritten;
 		internal Type Entry;
 		internal string WarningMode;
 	}
@@ -569,6 +571,25 @@ public sealed class ScriptUnits
 	}
 
 	private RegistryState state = new();
+	// The auto-execute sections waiting for their module's first use, guarded by their dictionary.
+	private readonly Dictionary<Type, List<Section>> bodies = [];
+	// CLR completion belongs to the physical type; reopened sections share the pending body state.
+	private sealed class ModuleGate(Type type, ModuleGate owner)
+	{
+		internal readonly Type Type = type;
+		internal readonly ModuleGate Owner = owner;
+		internal volatile bool DeclaredReady, ConstructorReady;
+		internal volatile bool Pending = true, Scheduled, Early;
+	}
+	private readonly ConcurrentDictionary<Type, ModuleGate> gates = new();
+	private ModuleGate Gate(Type module) => gates.TryGetValue(module, out var gate) ? gate
+		: gates.GetOrAdd(module, static (type, units) =>
+			new(type, units.CanonicalModule(type) is var owner && owner != type ? units.Gate(owner) : null), this);
+	private sealed class PendingStart(int threadId)
+	{
+		internal readonly int ThreadId = threadId;
+	}
+	private readonly Dictionary<Type, PendingStart> pendingStarts = [];
 	private RegistryState Current => Volatile.Read(ref state);
 	private Instance[] instances => Current.Instances;
 	private Dictionary<Type, string> moduleNames => Current.ModuleNames;
@@ -678,8 +699,10 @@ public sealed class ScriptUnits
 		Section SectionOf(GraphModuleReference module, string name, bool inScriptThread = false)
 		{
 			var type = ModuleType(module);
-			return new(type, type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, Type.EmptyTypes)
-				is { ReturnType: var returns } method && returns == typeof(object) ? method
+			var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, Type.EmptyTypes);
+			// A module that registers nothing has no declarations method, so loading it does not use it.
+			if (method == null && name == Keywords.DeclarationsSectionName) return default;
+			return new(type, method is { ReturnType: var returns } && returns == typeof(object) ? method
 				: throw new InvalidDataException($"Compiled module {type.FullName} has no {name} method."), inScriptThread);
 		}
 
@@ -687,16 +710,11 @@ public sealed class ScriptUnits
 		var schedule = graph.Schedule;
 		Section[] Sections(GraphModuleReference[] modules, string name, HashSet<GraphModuleReference> scriptThreads = null)
 		{
-			var count = 0;
+			var sections = new List<Section>();
 			foreach (var module in modules)
-				if (module.InstanceIndex >= first)
-					count++;
-			var sections = new Section[count];
-			var index = 0;
-			foreach (var module in modules)
-				if (module.InstanceIndex >= first)
-					sections[index++] = SectionOf(module, name, scriptThreads?.Contains(module) ?? false);
-			return sections;
+				if (module.InstanceIndex >= first && SectionOf(module, name, scriptThreads?.Contains(module) ?? false) is { Method: not null } section)
+					sections.Add(section);
+			return [.. sections];
 		}
 		var scriptThread = new HashSet<GraphModuleReference>(schedule.ScriptThread);
 		// The units' own effects compose in dependency order.
@@ -724,6 +742,7 @@ public sealed class ScriptUnits
 			AutoExecute = Sections(schedule.AutoExecute, Keywords.AutoExecSectionName, scriptThread),
 			Capabilities = [.. capabilities],
 			IsPersistent = isPersistent,
+			HandWritten = host != null,
 			Entry = schedule.Entry is { } entered ? ModuleType(entered) : null,
 			WarningMode = graph.Application.WarningMode,
 		};
@@ -860,6 +879,15 @@ public sealed class ScriptUnits
 		var aliases = Current.CanonicalModules;
 		while (type != null && aliases.TryGetValue(type, out var owner)) type = owner;
 		return type;
+	}
+	/// <summary>Whether the module's storage is available for inspection and cleanup.</summary>
+	internal bool HasBeenUsed(Type module)
+	{
+		module = MethodPropertyHolder.ResolveModuleType(module) ?? module;
+		if (gates.TryGetValue(module, out var physical)) return physical.ConstructorReady || physical.DeclaredReady;
+		if (!launch.HandWritten && Current.ModuleNames.ContainsKey(module)) return false;
+		lock (bodies)
+			return !bodies.ContainsKey(CanonicalModule(module));
 	}
 	internal bool Owns(Type type) => type != null && Current.Instances.Any(instance => instance.Assembly == type.Assembly);
 	/// <summary>The loaded instances in graph order, which an import's graph has to start with.</summary>
@@ -1100,7 +1128,7 @@ public sealed class ScriptUnits
 	/// <summary>
 	/// The application's auto-execute thread, which runs each startup phase across the whole graph before the next:
 	/// operators and warnings, every #Startup section, the capability check, global recognizer settings and generated
-	/// declarations, hook setup, and then every module's auto-execute section in dependency order.
+	/// declarations, hook setup, and then the auto-execute sections that do not wait for their module's first use.
 	/// </summary>
 	internal object AutoExecSection()
 	{
@@ -1111,7 +1139,9 @@ public sealed class ScriptUnits
 	/// <summary>
 	/// Runs the startup phases of <paramref name="added"/>, each across all its modules before the next. A run-time
 	/// import runs them in the importing thread, each #Startup and auto-execute section as a thread of its own, and a
-	/// denied capability raises an error there rather than exiting.
+	/// denied capability raises an error there rather than exiting. The auto-execute sections that run are those of AHK,
+	/// of the entered module, of a module the earlier phases used, such as one with a hotkey, and of a module that has
+	/// started. Any other waits for <see cref="StartModule"/>.
 	/// </summary>
 	internal void Start(Added added, bool launching = false)
 	{
@@ -1122,8 +1152,11 @@ public sealed class ScriptUnits
 		// Bootstrap runs in module context before native input or capability checks can need its providers.
 		if (launching && added.Startup.Length != 0 && application.ErrorStdOut) script.ErrorStdOut = true;
 		foreach (var section in added.Startup)
+		{
+			Gate(CanonicalModule(section.Module)).Early = true;
 			_ = launching ? CallStack.RunModule(section.Module, section.Bind(), startup: true)
 				: CallStack.RunModuleThread(section.Module, section.Bind(), launching, startup: true);
+		}
 		// A denied capability and a failing #DllLoad are load-time errors, which the --errorstdout switch also covers, while
 		// the errors the script raises once it runs are the program's own to route.
 		var errorStdOutSwitch = launching && !script.ErrorStdOut && Env.FindCommandLineArg("errorstdout") != null;
@@ -1135,17 +1168,166 @@ public sealed class ScriptUnits
 				return;
 		}
 		foreach (var section in added.Declarations)
+		{
+			Gate(CanonicalModule(section.Module)).Early = true;
 			_ = CallStack.RunModuleDeclarations(section.Module, section.Bind());
+		}
 		if (errorStdOutSwitch) script.ErrorStdOut = application.ErrorStdOut;
 		if (launching) _ = Keysharp.Builtins.Keyboard.HotIf("");
 		if (added.IsPersistent) _ = Keysharp.Builtins.Flow.Persistent();
 		// Only a hotkey, a hotstring or #Persistent makes an import persistent, so no other import redoes the hooks.
 		if (launching || added.IsPersistent) Keysharp.Runtime.Keyboard.HotkeyDefinition.ManifestAllHotkeysHotstringsHooks();
-		// AHK's and the entry module's sections run in the auto-execute thread, where a setting is a script default; any
-		// other is a thread of its own.
+		// A section waits for its module's first use, unless the module is AHK, the entered one or hand-written, the phases
+		// above used it, or the section reopens a module that has started.
+		var own = new HashSet<Type>();
+		var starting = new HashSet<Type> { added.Entry };
 		foreach (var section in added.AutoExecute)
-			_ = section.InScriptThread ? CallStack.RunModule(section.Module, section.Bind())
-				: CallStack.RunModuleThread(section.Module, section.Bind(), launching);
+		{
+			_ = own.Add(section.Module);
+			if (section.InScriptThread || added.HandWritten) _ = starting.Add(section.Module);
+		}
+		var now = new List<Type>();
+		lock (bodies)
+			foreach (var section in added.AutoExecute)
+			{
+				var module = CanonicalModule(section.Module);
+				var gate = Gate(module);
+				gate.Pending = true;
+				if ((!gate.Scheduled || launching)
+					&& (starting.Contains(module) || gate.Early || !bodies.ContainsKey(module) && !own.Contains(module)))
+				{
+					now.Add(module);
+					if (launching) gate.Scheduled = true;
+				}
+				if (!bodies.TryGetValue(module, out var waiting)) bodies[module] = waiting = [];
+				waiting.Add(section);
+			}
+		foreach (var module in now)
+			StartModule(Gate(module), launching, reportErrors: false, force: true);
+	}
+
+	internal void ModuleReady(Type module)
+	{
+		Gate(module).DeclaredReady = true;
+	}
+
+	internal void PrepareModule(Type module)
+	{
+		var physical = Gate(module);
+		RuntimeHelpers.RunClassConstructor(module.TypeHandle);
+		physical.ConstructorReady = true;
+	}
+
+	internal void ModuleBodyEntered(Type module)
+	{
+		var gate = Gate(module);
+		gate = gate.Owner ?? gate;
+		lock (bodies)
+		{
+			if (pendingStarts.Remove(gate.Type)) System.Threading.Monitor.PulseAll(bodies);
+			gate.Pending = bodies.ContainsKey(gate.Type);
+		}
+	}
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	internal void UseModule(Type module, bool force = false)
+	{
+		if (module == null) return;
+		if (gates.TryGetValue(module, out var physical))
+		{
+			var owner = physical.Owner ?? physical;
+			if (physical.ConstructorReady && (!owner.Pending || !force && owner.Scheduled)) return;
+		}
+		if (module.Assembly == typeof(Module).Assembly) return;
+		physical ??= Gate(module);
+		UseModule(physical, physical.Owner ?? physical, force);
+	}
+
+	private void UseModule(ModuleGate physical, ModuleGate owner, bool force)
+	{
+		RuntimeHelpers.RunClassConstructor(physical.Type.TypeHandle);
+		// A same-thread constructor use can return before its CLR setup has completed.
+		if (!physical.DeclaredReady)
+		{
+			owner.Early = true;
+			return;
+		}
+		physical.ConstructorReady = true;
+		StartModule(owner, launching: false, reportErrors: true, force);
+	}
+
+	// Claim before running user code. Reentrant and concurrent users see the state the body has reached.
+	private void StartModule(ModuleGate gate, bool launching, bool reportErrors, bool force)
+	{
+		var module = gate.Type;
+		List<Section> sections = null;
+		PendingStart pending;
+		while (true)
+		{
+			lock (bodies)
+			{
+				if (gate.Scheduled && !force) return;
+				gate.Scheduled = false;
+				if (pendingStarts.TryGetValue(module, out pending))
+				{
+					if (Script.TheScript.HasModuleStarted(module) || pending.ThreadId == Environment.CurrentManagedThreadId) return;
+					System.Threading.Monitor.Wait(bodies);
+					continue;
+				}
+				else
+				{
+					if (!bodies.Remove(module, out sections))
+					{
+						gate.Early = true;
+						gate.Pending = false;
+						return;
+					}
+					pendingStarts[module] = pending = new(Environment.CurrentManagedThreadId);
+					break;
+				}
+			}
+		}
+		try
+		{
+			for (var index = 0; index < sections.Count; index++)
+			{
+				var entered = false;
+				try
+				{
+					var section = sections[index];
+					_ = section.InScriptThread ? CallStack.RunModule(section.Module, section.Bind(), startup: false, body: true, out entered)
+						: CallStack.RunModuleThread(section.Module, section.Bind(), launching, startup: false, body: true, out entered);
+				}
+				catch (Exception ex) when (CallStack.RememberAndCatch(ex))
+				{
+					if (!entered) RestorePending(module, sections, index);
+					if (!entered || !reportErrors || Script.TheScript.hasExited
+						|| Keysharp.Internals.Flow.TryGetException<Keysharp.Builtins.Flow.UserRequestedExitException>(ex, out _)) throw;
+					using var unguarded = Keysharp.Runtime.Flow.EnterUnguarded();
+					_ = Errors.ReportUncaught(ex);
+					return;
+				}
+			}
+		}
+		finally
+		{
+			lock (bodies)
+			{
+				if (pendingStarts.GetValueOrDefault(module) == pending) _ = pendingStarts.Remove(module);
+				gate.Pending = bodies.ContainsKey(module) || pendingStarts.ContainsKey(module) && !Script.TheScript.HasModuleStarted(module);
+				System.Threading.Monitor.PulseAll(bodies);
+			}
+		}
+	}
+
+	private void RestorePending(Type module, List<Section> sections, int index)
+	{
+		lock (bodies)
+		{
+			Gate(module).Pending = true;
+			if (!bodies.TryGetValue(module, out var waiting)) bodies[module] = waiting = [];
+			waiting.InsertRange(0, sections.GetRange(index, sections.Count - index));
+		}
 	}
 
 	private static void RegisterOperators(Instance[] added)
@@ -1215,6 +1397,17 @@ public sealed class ScriptUnits
 	internal int GetSourceLine(int location) => Resolve(location).Line;
 
 	internal string GetSourceFile(int location) => Find(location) is var (instance, site) && instance != null ? ResolveLineFile(instance, site) : "";
+	internal Type GetSourceModule(int location)
+	{
+		var (instance, site) = Find(location);
+		if (instance != null && instance.Source.Files[instance.Source.Sites[site].FileIndex].FileModule is { } module)
+			return (module.UnitSlot < 0 ? instance : Current.Instances[instance.Bindings[module.UnitSlot]]).ModuleType(module.ModuleSlot);
+		var type = Script.TheScript.CurrentModuleType;
+		while (type?.DeclaringType is { } parent && Script.IsModule(parent)) type = parent;
+		var owner = InstanceOf(Current, type);
+		return owner?.FileRoots.FirstOrDefault(root => root.Module == type).Module
+			?? owner?.FileRoots.FirstOrDefault().Module ?? EntryModuleType;
+	}
 	internal string GetSourcePath(int location) => Find(location) is var (instance, site) && instance != null
 		? ResolveLookupPath(instance.Source.Files[instance.Source.Sites[site].FileIndex]) : "";
 
@@ -1341,7 +1534,22 @@ public partial class Script
 	// Generated code passes the location a frame stamp would record, its scope's base plus a site.
 	public static object GetSourceLine(int location) => (long)TheScript.Units.GetSourceLine(location);
 	public static object GetSourceFile(int location) => TheScript.Units.GetSourceFile(location);
+	public static object GetSourceModule(int location) => TheScript.Vars.ModuleObject(TheScript.Units.GetSourceModule(location));
 	public static void LoadUnitDll(int location) => TheScript.Units.LoadDll(TheScript, location);
+	/// <summary>Records successful CLR setup without executing a module body under the CLR lock.</summary>
+	public static void ModuleReady(Type module) => TheScript.Units.ModuleReady(module);
+	/// <summary>Starts a module at a shared first-use boundary.</summary>
+	public static void UseModule(Type module) => TheScript.Units.UseModule(module);
+	public static ref T ModuleField<T>(Type module, ref T value)
+	{
+		UseModule(module);
+		return ref value;
+	}
+	public static ref readonly T ModuleValue<T>(Type module, in T value)
+	{
+		UseModule(module);
+		return ref value;
+	}
 
 	/// <summary>
 	/// The script a generated program class uses. Its graph is registered and its script exists before any of its code

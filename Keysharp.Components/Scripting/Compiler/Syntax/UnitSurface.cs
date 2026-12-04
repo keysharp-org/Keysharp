@@ -62,7 +62,8 @@ namespace Keysharp.Compilation.Syntax
 
 	/// <summary>What the compilation that binds inline C# finds of one declaration.</summary>
 	internal readonly record struct InlineMemberFacts(string Name = null, bool Exported = false, bool Hidden = false, bool ScriptClass = false,
-		bool StructClass = false);
+		bool StructClass = false, bool VoidExpression = false, int NativeImportAttribute = 0, int IteratorCancellationAttribute = 0,
+		ImmutableArray<int> NativeMethodAttributes = default);
 
 	/// <summary>One module of the unit: what its lowering needs that its statements don't hold.</summary>
 	internal sealed record SurfaceOwnModule
@@ -341,6 +342,10 @@ namespace Keysharp.Compilation.Syntax
 					writer.Write(facts.Hidden);
 					writer.Write(facts.ScriptClass);
 					writer.Write(facts.StructClass);
+					writer.Write(facts.VoidExpression);
+					writer.Write(facts.NativeImportAttribute);
+					writer.Write(facts.IteratorCancellationAttribute);
+					List(facts.NativeMethodAttributes, attribute => writer.Write(attribute));
 				});
 				List(module.BlockSymbols, symbols => List(symbols, Text));
 				List(module.Symbols, Text);

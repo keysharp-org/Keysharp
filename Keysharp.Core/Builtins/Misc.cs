@@ -32,7 +32,7 @@ namespace Keysharp.Builtins
 		public static VarRef MemberRef(Type owner, string member, ModuleBindingKind kind) =>
 			Script.TheScript.Vars.MemberReference(owner, member, kind);
 
-		public static object MemberGet(Type owner, string member, ModuleBindingKind kind) => Variables.ResolveMember(owner, member, kind).Get();
+		public static object MemberGet(Type owner, string member, ModuleBindingKind kind) => Script.TheScript.Vars.Member(owner, member, kind).Get();
 
 		public static object ModuleObject(Type owner) => Script.TheScript.Vars.ModuleObject(owner);
 
@@ -41,7 +41,7 @@ namespace Keysharp.Builtins
 
 		public static object MemberSet(Type owner, string member, ModuleBindingKind kind, object value)
 		{
-			var target = Variables.ResolveMember(owner, member, kind);
+			var target = Script.TheScript.Vars.Member(owner, member, kind);
 			if (target.RequireWritable(VarUsage.Assign, member))
 				target.Set(value);
 			return value;

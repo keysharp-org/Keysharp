@@ -12,6 +12,7 @@ namespace Keysharp.CompiledMain
 		{
 			static Module_lib()
 			{
+				global::Keysharp.Runtime.Script.ModuleReady(typeof(KS_Module_0));
 			}
 
 			private static readonly object format = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)global::Keysharp.Builtins.Strings.Format);
