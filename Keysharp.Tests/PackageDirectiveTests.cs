@@ -71,6 +71,7 @@ public class PackageDirectiveTests : TestRunner
 	[Test, Category("Directives")]
 	public void PackageGraphsAreInTheCacheFolder()
 	{
+		ChildProcessEnvironment.RequireCache();
 		var cache = Keysharp.Internals.Os.CacheFolder.Root;
 		Assert.That(Keysharp.Internals.Os.PackageResolver.CacheRoot(), Is.EqualTo(Path.Combine(cache, "packages")));
 #if WINDOWS

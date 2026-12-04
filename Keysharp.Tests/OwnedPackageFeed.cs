@@ -21,6 +21,8 @@ internal static class OwnedPackageFeed
 	/// project built by the SDK needs.</summary>
 	internal static void WritePackage(string feed, string value, bool referenceAssemblies = false)
 	{
+		if (Keysharp.Internals.Os.PackageResolver.Elevated)
+			Assert.Ignore("Package restoration requires a process with a trusted user cache.");
 		_ = Directory.CreateDirectory(feed);
 		var package = Path.Combine(feed, "owned.fixture.1.0.0.nupkg");
 		File.Delete(package);

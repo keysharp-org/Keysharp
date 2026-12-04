@@ -613,7 +613,22 @@ public class UnitStoreTests : TestRunner
 #if WINDOWS
 		Assert.That(folder, Does.Contain(Path.Combine(NativeStore.NativeFolder, NativeStore.Level.ToString())), "each level keeps its own");
 #endif
-		_ = Directory.CreateDirectory(folder);
+		void CreateGroup(string path)
+		{
+#if WINDOWS
+			using var identity = WindowsIdentity.GetCurrent();
+			var security = $"O:{identity.User.Value}S:(ML;;NW;;;S-1-16-{NativeStore.Level})";
+			const uint access = StoreFiles.ListDirectory | StoreFiles.Traverse | StoreFiles.ReadAttributes | StoreFiles.Synchronize;
+			const uint share = StoreFiles.ShareRead | StoreFiles.ShareWrite | StoreFiles.ShareDelete;
+			using var natives = StoreFiles.OpenFolder(Path.GetDirectoryName(Path.GetDirectoryName(path)), create: true, identity.User.Value);
+			Assert.That(natives, Is.Not.Null);
+			using var level = StoreFiles.OpenIn(natives, Path.GetFileName(Path.GetDirectoryName(path)), access, share, StoreFiles.FileOpenIf, security, folder: true);
+			Assert.That(level, Is.Not.Null);
+			using var created = StoreFiles.OpenIn(level, Path.GetFileName(path), access, share, StoreFiles.FileOpenIf, security, folder: true);
+			Assert.That(created, Is.Not.Null);
+#endif
+		}
+		CreateGroup(folder);
 		var file = Path.Combine(folder, name);
 		File.WriteAllBytes(file, library[..^1]);
 
@@ -633,7 +648,7 @@ public class UnitStoreTests : TestRunner
 		var kept = Unique();
 		(string, byte[])[] keptGroup = [(kept, library)];
 		var keptFolder = FolderOf(keptGroup);
-		_ = Directory.CreateDirectory(keptFolder);
+		CreateGroup(keptFolder);
 		File.WriteAllBytes(Path.Combine(keptFolder, kept), library);
 		Directory.SetLastWriteTimeUtc(keptFolder, DateTime.UtcNow.AddDays(-3));
 		Assert.That(NativeStore.LoadNative(keptGroup, kept), Is.Not.EqualTo(nint.Zero));
@@ -641,7 +656,7 @@ public class UnitStoreTests : TestRunner
 
 		// Trimming counts groups toward the bound, least recently used first, and keeps a group whose files a process holds.
 		var unused = Path.Combine(Path.GetDirectoryName(folder), new string('A', 64));
-		_ = Directory.CreateDirectory(unused);
+		CreateGroup(unused);
 		File.WriteAllBytes(Path.Combine(unused, "old.dll"), new byte[1000]);
 		Directory.SetLastWriteTimeUtc(unused, DateTime.UtcNow.AddDays(-30));
 		NativeStore.Limit = 1;

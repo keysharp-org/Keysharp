@@ -972,6 +972,7 @@ public class ScriptingComponentTests : TestRunner
 	[Test, NonParallelizable]
 	public void LeanExecutable()
 	{
+		ChildProcessEnvironment.RequireCache();
 		// BuildLeanExecutable asserts the build carries no scripting components.
 		var (ExitCode, StdOut, StdErr) = RunProcess(leanExecutable.Value, []);
 		Assert.That(ExitCode, Is.Zero, StdErr);
@@ -985,6 +986,7 @@ public class ScriptingComponentTests : TestRunner
 	[Test, NonParallelizable]
 	public void LeanExecutableDependencies()
 	{
+		ChildProcessEnvironment.RequireCache();
 		var store = Directory.CreateTempSubdirectory("ks-component-store-").FullName;
 
 		try
@@ -1145,6 +1147,7 @@ public class ScriptingComponentTests : TestRunner
 	[Test, NonParallelizable]
 	public void ExecutableRunsFromItself()
 	{
+		ChildProcessEnvironment.RequireCache();
 		var root = Directory.CreateTempSubdirectory("ks-component-itself-").FullName;
 
 		using (new TestDirectory(root))
@@ -1202,6 +1205,7 @@ public class ScriptingComponentTests : TestRunner
 	[Test, NonParallelizable]
 	public void ConsoleHost()
 	{
+		ChildProcessEnvironment.RequireCache();
 		var root = Path.Combine(Path.GetTempPath(), "ks-component-console-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(root);
 

@@ -931,6 +931,7 @@ public class DaemonCompilationTests
 	[TestCase("png"), TestCase("ico"), Category("Misc")]
 	public void TrayIconLaunch(string extension)
 	{
+		ChildProcessEnvironment.RequireCache();
 		var launcher = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp");
 		if (!File.Exists(launcher)) Assert.Ignore("Keysharp launcher is not built.");
 		var directory = Directory.CreateTempSubdirectory("ks-tray-launch-").FullName;
@@ -970,6 +971,7 @@ public class DaemonCompilationTests
 	[Test, Category("Misc")]
 	public void UnchangedLaunchesTakeTheirLaunchRecord()
 	{
+		ChildProcessEnvironment.RequireCache();
 		var launcherName = OperatingSystem.IsWindows() ? "Keysharp.exe" : "Keysharp";
 		if (!File.Exists(Path.Combine(AppContext.BaseDirectory, launcherName)))
 			Assert.Ignore("Keysharp launcher is not built.");
@@ -1442,6 +1444,7 @@ public class DaemonCompilationTests
 
 	private static void DeleteStoreEntries(IEnumerable<string> keys)
 	{
+		if (ChildProcessEnvironment.CacheRoot == null) return;
 		var store = Path.Combine(ChildProcessEnvironment.CacheRoot, "compiled");
 		if (Directory.Exists(store))
 			foreach (var key in keys.Where(CompiledUnitFormat.IsCodeId))

@@ -22,6 +22,12 @@ public class ChildProcessEnvironment
 	/// store they share.</summary>
 	internal static string CacheRoot { get; private set; }
 
+	internal static void RequireCache()
+	{
+		if (CacheRoot == null)
+			Assert.Ignore("This process cannot trust its per-user cache at its integrity level.");
+	}
+
 	[OneTimeSetUp]
 	public void SetEnvironment()
 	{

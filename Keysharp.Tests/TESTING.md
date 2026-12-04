@@ -81,6 +81,8 @@ The full suite includes interactive and permission-sensitive fixtures. Run the c
 
 Windows compile-daemon integration cases exclude processes above medium integrity; integrity ownership fixtures require exactly medium. The hosted Windows [curated run on 2026-11-18](https://github.com/keysharp-org/Keysharp/actions/runs/44402103478/job/135147691113) skipped `ExistingDaemonAndLocalFallback` because it ran elevated. A successful elevated CI run therefore does not establish coverage of daemon ownership, handle inheritance or serving requests. Run those contracts separately from a normal, unelevated shell. The linked results cover only the tests present at that commit.
 
+Package restoration integrations also require an unelevated process. Launch-record and bundled native-library extraction tests require a trusted user cache; elevated hosted runners can have an administrator-owned local application data folder which Keysharp refuses. These cases skip when their prerequisites are unavailable and still require coverage from a normal Windows shell. Security refusal tests remain enabled.
+
 On macOS, `MacFinderTests` launches isolated copies of `Keysharp.app` through LaunchServices to check Finder reopening and reload. It requires a desktop session and runs the UI in those child processes. The normal macOS settings exclude its `Gui` category; run it explicitly with:
 
 ```sh

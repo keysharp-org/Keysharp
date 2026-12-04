@@ -31,6 +31,8 @@ public class ProviderDeploymentTests : TestRunner
 	[Test, Category("Directives")]
 	public void InlineNamesFromPackageConstants()
 	{
+		if (Keysharp.Internals.Os.PackageResolver.Elevated)
+			Assert.Ignore("Package resolution requires a process with a trusted user cache.");
 		var root = NewProviderRoot(out var providerRoot);
 		Keysharp.Internals.Os.NuGetPackageLoader.ResetForTests();
 		Keysharp.Internals.Os.PackageResolver.ResetCounters();

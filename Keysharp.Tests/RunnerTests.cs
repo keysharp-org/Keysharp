@@ -437,6 +437,8 @@ public class RunnerTests : TestRunner
 
 	private static void FailedSupportDeployment(bool copyFailure, bool existingAssembly)
 	{
+		if (!CompileDaemonClient.IsPermitted)
+			Assert.Ignore("A process above medium integrity cannot use the test's compile daemon.");
 		var root = Directory.CreateTempSubdirectory("keysharp-cks-deployment-").FullName;
 		var daemon = Environment.GetEnvironmentVariable("KEYSHARP_DAEMON");
 		var startingDaemon = CompileService.StartingDaemon;

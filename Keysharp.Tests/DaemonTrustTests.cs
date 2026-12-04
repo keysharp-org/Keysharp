@@ -29,7 +29,7 @@ public class DaemonTrustTests
 		var path = Path.Combine(Path.GetTempPath(), "ks-record-" + Guid.NewGuid().ToString("N"));
 		try
 		{
-			File.WriteAllText(path, "record");
+			CompileDaemonSecurity.ReplaceAtOwnLevel(path, "record");
 			using (var own = File.OpenHandle(path))
 			{
 				Assert.IsTrue(CompileDaemonSecurity.IsOwnFile(own));

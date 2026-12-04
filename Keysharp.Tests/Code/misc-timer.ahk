@@ -1,4 +1,5 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 
@@ -7,8 +8,8 @@
 
 x := 0
 
-fo1 := TimerHandler
-SetTimer(fo1, 20)
+timer1 := TimerHandler
+SetTimer(timer1, 20)
 
 TimerHandler(*)
 {
@@ -17,17 +18,22 @@ global
 
 	if (x == 5)
 	{
-		SetTimer(fo1, 0)
+		SetTimer(timer1, 0)
 	}
 }
 
-Sleep(300) ; 15 periods: long enough to see a timer that failed to stop at 5
+deadline := A_TickCount + 5000
+while x < 5 && A_TickCount < deadline
+	Sleep(10)
+Sleep(100) ; Leave time for an incorrectly enabled timer to fire again.
+; Stop before reusing x, so a failed assertion cannot leave the script persistent.
+SetTimer(timer1, 0)
 
 AssertEq(x, 5, A_LineNumber)
 
 x := 0
-fo1 := TimerHandler2
-SetTimer(fo1, 10)
+timer2 := TimerHandler2
+SetTimer(timer2, 10)
 
 TimerHandler2(*)
 {
@@ -37,7 +43,11 @@ global x
 
 }
 
+deadline := A_TickCount + 5000
+while x < 1 && A_TickCount < deadline
+	Sleep(10)
 Sleep(100)
+SetTimer(timer2, 0)
 
 AssertEq(x, 1, A_LineNumber)
 
@@ -52,7 +62,11 @@ TimerHandler3()
 	x++
 }
 
+deadline := A_TickCount + 5000
+while x < 1 && A_TickCount < deadline
+	Sleep(10)
 Sleep(50)
+SetTimer(TimerHandler3, 0)
 
 AssertEq(x, 1, A_LineNumber)
 
