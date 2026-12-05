@@ -158,7 +158,7 @@ public partial class ModuleTests
 	 TestCase("#Import AHK as Builtins\nResult := Builtins.A_ThisModule.Parent.Child.Value\n"),
 	 TestCase("Name := \"Child\"\nResult := Parent.%Name%.Value\n"),
 	 TestCase("Held := Parent\nResult := Held.Child.Value\n"),
-	 TestCase("Result := Parent.__Ref(\"Child\").__Value.Value\n"), Category("Module")]
+	 TestCase("Result := Parent.__Ref(\"Child\").__Value.Value\n", TestName = nameof(IndirectModuleReferencesDoNotWarn) + "(MemberReference)"), Category("Module")]
 	public void IndirectModuleReferencesDoNotWarn(string body)
 	{
 		AssertNoUnusedBodyWarning(ImportHeader + "#Import Parent\n#Import Parent:Child as ImportedChild\n"
