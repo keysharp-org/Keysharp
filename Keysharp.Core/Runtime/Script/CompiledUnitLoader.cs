@@ -580,6 +580,7 @@ public sealed class ScriptUnits
 		internal readonly ModuleGate Owner = owner;
 		internal volatile bool DeclaredReady, ConstructorReady;
 		internal volatile bool Pending = true, Scheduled, Early;
+		internal volatile int Bootstraps;
 	}
 	private readonly ConcurrentDictionary<Type, ModuleGate> gates = new();
 	private ModuleGate Gate(Type module) => gates.TryGetValue(module, out var gate) ? gate
@@ -590,6 +591,12 @@ public sealed class ScriptUnits
 		internal readonly int ThreadId = threadId;
 	}
 	private readonly Dictionary<Type, PendingStart> pendingStarts = [];
+	internal sealed class BootstrapContext
+	{
+		internal int Depth;
+		internal readonly List<(Added Added, bool Launching)> Starts = [];
+		internal readonly List<Type> Used = [];
+	}
 	private RegistryState Current => Volatile.Read(ref state);
 	private Instance[] instances => Current.Instances;
 	private Dictionary<Type, string> moduleNames => Current.ModuleNames;
@@ -1145,6 +1152,51 @@ public sealed class ScriptUnits
 	/// </summary>
 	internal void Start(Added added, bool launching = false)
 	{
+		var thread = Script.TheScript.Threads.CurrentThread;
+		var bootstrap = thread.bootstrap ??= new BootstrapContext();
+		lock (bodies)
+		{
+			bootstrap.Depth++;
+			bootstrap.Starts.Add((added, launching));
+			foreach (var section in added.AutoExecute) Gate(section.Module).Bootstraps++;
+		}
+		List<(Type Module, bool Launching)> starts = null;
+		var completed = false;
+		try
+		{
+			completed = Bootstrap(added, launching);
+		}
+		finally
+		{
+			lock (bodies)
+			{
+				if (!completed)
+				{
+					_ = bootstrap.Starts.Remove((added, launching));
+					foreach (var section in added.AutoExecute) Gate(section.Module).Bootstraps--;
+				}
+				if (--bootstrap.Depth == 0)
+				{
+					starts = [];
+					foreach (var start in bootstrap.Starts)
+					{
+						foreach (var section in start.Added.AutoExecute) Gate(section.Module).Bootstraps--;
+						QueueBodies(start.Added, completed && start.Launching, starts);
+					}
+					thread.bootstrap = null;
+				}
+			}
+		}
+		if (!completed || starts == null) return;
+		// Keep the enclosing graph's launch order ahead of imports made by its bootstrap code.
+		foreach (var start in starts)
+			StartModule(Gate(start.Module), start.Launching, reportErrors: false, force: true);
+		foreach (var module in bootstrap.Used)
+			if (Gate(module).Pending) StartModule(Gate(module), launching: false, reportErrors: true, force: true);
+	}
+
+	private bool Bootstrap(Added added, bool launching)
+	{
 		var script = Script.TheScript;
 		// A warning dialog lets a timer run, which may import a module whose classes extend these.
 		RegisterOperators(added.Instances);
@@ -1153,7 +1205,6 @@ public sealed class ScriptUnits
 		if (launching && added.Startup.Length != 0 && application.ErrorStdOut) script.ErrorStdOut = true;
 		foreach (var section in added.Startup)
 		{
-			Gate(CanonicalModule(section.Module)).Early = true;
 			_ = launching ? CallStack.RunModule(section.Module, section.Bind(), startup: true)
 				: CallStack.RunModuleThread(section.Module, section.Bind(), launching, startup: true);
 		}
@@ -1165,7 +1216,7 @@ public sealed class ScriptUnits
 		{
 			if (launching && application.CapabilityErrorStdOut) script.ErrorStdOut = true;
 			if (!Script.RequireCapabilities(launching ? ErrorMode.ExitApp : ErrorMode.Return, added.Capabilities))
-				return;
+				return false;
 		}
 		foreach (var section in added.Declarations)
 		{
@@ -1177,33 +1228,30 @@ public sealed class ScriptUnits
 		if (added.IsPersistent) _ = Keysharp.Builtins.Flow.Persistent();
 		// Only a hotkey, a hotstring or #Persistent makes an import persistent, so no other import redoes the hooks.
 		if (launching || added.IsPersistent) Keysharp.Runtime.Keyboard.HotkeyDefinition.ManifestAllHotkeysHotstringsHooks();
+		return true;
+	}
+
+	private void QueueBodies(Added added, bool launching, List<(Type Module, bool Launching)> starts)
+	{
 		// A section waits for its module's first use, unless the module is AHK, the entered one or hand-written, the phases
 		// above used it, or the section reopens a module that has started.
-		var own = new HashSet<Type>();
-		var starting = new HashSet<Type> { added.Entry };
+		var entry = CanonicalModule(added.Entry);
 		foreach (var section in added.AutoExecute)
 		{
-			_ = own.Add(section.Module);
-			if (section.InScriptThread || added.HandWritten) _ = starting.Add(section.Module);
-		}
-		var now = new List<Type>();
-		lock (bodies)
-			foreach (var section in added.AutoExecute)
+			var module = CanonicalModule(section.Module);
+			var gate = Gate(module);
+			gate.Pending = true;
+			if ((!gate.Scheduled || launching)
+				&& (module == entry || section.InScriptThread || added.HandWritten || Variables.IsCustomAhk(module)
+					|| gate.Early || Script.TheScript.HasModuleStarted(module)))
 			{
-				var module = CanonicalModule(section.Module);
-				var gate = Gate(module);
-				gate.Pending = true;
-				if ((!gate.Scheduled || launching)
-					&& (starting.Contains(module) || gate.Early || !bodies.ContainsKey(module) && !own.Contains(module)))
-				{
-					now.Add(module);
-					if (launching) gate.Scheduled = true;
-				}
-				if (!bodies.TryGetValue(module, out var waiting)) bodies[module] = waiting = [];
-				waiting.Add(section);
+				starts.Add((module, launching));
+				if (launching) gate.Scheduled = true;
 			}
-		foreach (var module in now)
-			StartModule(Gate(module), launching, reportErrors: false, force: true);
+			if (!bodies.TryGetValue(module, out var waiting)) bodies[module] = waiting = [];
+			if (section.Module == module) waiting.Insert(0, section);
+			else waiting.Add(section);
+		}
 	}
 
 	internal void ModuleReady(Type module)
@@ -1246,14 +1294,16 @@ public sealed class ScriptUnits
 	private void UseModule(ModuleGate physical, ModuleGate owner, bool force)
 	{
 		RuntimeHelpers.RunClassConstructor(physical.Type.TypeHandle);
+		var ownBootstrap = !force && (physical.Bootstraps != 0 || Script.TheScript.Threads.CurrentThread.bootstrap != null)
+			&& CallStack.Current.InvocationModule?.ModuleType == owner.Type;
 		// A same-thread constructor use can return before its CLR setup has completed.
 		if (!physical.DeclaredReady)
 		{
-			owner.Early = true;
+			if (!ownBootstrap) owner.Early = true;
 			return;
 		}
 		physical.ConstructorReady = true;
-		StartModule(owner, launching: false, reportErrors: true, force);
+		if (!ownBootstrap) StartModule(owner, launching: false, reportErrors: true, force);
 	}
 
 	// Claim before running user code. Reentrant and concurrent users see the state the body has reached.
@@ -1266,6 +1316,13 @@ public sealed class ScriptUnits
 		{
 			lock (bodies)
 			{
+				var bootstrap = Script.TheScript.Threads.CurrentThread.bootstrap;
+				if (bootstrap != null || gate.Bootstraps != 0)
+				{
+					gate.Early = true;
+					if (bootstrap != null && !bootstrap.Used.Contains(module)) bootstrap.Used.Add(module);
+					return;
+				}
 				if (gate.Scheduled && !force) return;
 				gate.Scheduled = false;
 				if (pendingStarts.TryGetValue(module, out pending))

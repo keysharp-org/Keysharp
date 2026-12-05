@@ -57,7 +57,7 @@ namespace Keysharp.CompiledMain
 			[global::Keysharp.Runtime.UserDeclaredName("Item")]
 			public static object item = null;
 			[global::Keysharp.Runtime.UserDeclaredName("Bag")]
-			public static object bag => KS_Program.MainScript.Vars.Statics[typeof(Bag)];
+			public static object bag => global::Keysharp.Runtime.Script.ReadClass(typeof(Bag));
 
 			[global::Keysharp.Runtime.UserDeclaredName("Counter")]
 			public static readonly object counter = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)FN_Counter);
@@ -67,7 +67,7 @@ namespace Keysharp.CompiledMain
 			public static readonly object grade = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)FN_Grade);
 			public static object SL_7_FN_Tick_ticks = null;
 			private static volatile bool SL_7_FN_Tick_KS_init1;
-			private static readonly object map = KS_Program.MainScript.Vars.Statics[typeof(global::Keysharp.Builtins.Map)];
+			private static readonly object map = global::Keysharp.Runtime.Script.ReadClass(typeof(global::Keysharp.Builtins.Map));
 			public static object StartupSection()
 			{
 				global::Keysharp.Runtime.CallStack.Frame KS_frame = global::Keysharp.Runtime.CallStack.Top;

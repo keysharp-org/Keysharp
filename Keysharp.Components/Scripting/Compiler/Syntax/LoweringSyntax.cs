@@ -1231,10 +1231,8 @@ namespace Keysharp.Compilation.Syntax
 				SyntaxFactory.VariableDeclarator(Tok(name)).WithInitializer(SyntaxFactory.EqualsValueClause(init))));
 		protected static StatementSyntax LocalDeclVar(string name, ExpressionSyntax init) => LocalDecl(SyntaxFactory.IdentifierName("var"), name, init);
 
-		// MainScript.Vars.Statics[typeof(T)]
 		protected static ExpressionSyntax TypeSingleton(string typeFullName) =>
-			SyntaxFactory.ElementAccessExpression(Access("MainScript.Vars.Statics"))
-				.WithArgumentList(SyntaxFactory.BracketedArgumentList(SyntaxFactory.SingletonSeparatedList(Arg(SyntaxFactory.TypeOfExpression(Ty(typeFullName))))));
+			Inv(Access("Keysharp.Runtime.Script.ReadClass"), SyntaxFactory.TypeOfExpression(Ty(typeFullName)));
 
 		// Keysharp.Builtins.Misc.MakeVarRef(() => getter, (KS_value) => setter, name)
 		protected static ExpressionSyntax MakeVarRefGS(ExpressionSyntax getter, ExpressionSyntax setter, string name) =>

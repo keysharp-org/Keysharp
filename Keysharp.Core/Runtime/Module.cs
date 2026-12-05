@@ -26,7 +26,8 @@ namespace Keysharp.Runtime
 		/// Imports a module while the script runs and returns its module object. <paramref name="ModuleName"/> is resolved
 		/// as an #Import of it written in the calling code's file would be, and a module the script has loaded, by #Import
 		/// or an earlier call, is returned as it is. Otherwise the module and what it imports are compiled and loaded, and
-		/// each new module's startup runs before this returns, its body as a thread of its own.
+		/// each new module's startup runs before this returns. Bodies run as threads of their own, deferred until the
+		/// enclosing startup phase finishes when importing during #Startup.
 		/// </summary>
 		/// <param name="ModuleName">A module name, path or specifier, as #Import takes it.</param>
 		/// <returns>The module object.</returns>
@@ -46,7 +47,7 @@ namespace Keysharp.Runtime
 			? TheScript.HasModuleStarted(module.ModuleType)
 			: Errors.TypeErrorOccurred(Mod, typeof(Module), DefaultObject);
 
-		/// <summary>Starts the pending auto-execute body of <paramref name="Mod"/> through its normal first-use boundary.</summary>
+		/// <summary>Starts the pending auto-execute body of <paramref name="Mod"/>, or requests it after bootstrap finishes.</summary>
 		[Static]
 		public static object Start(object @this, object Mod)
 		{

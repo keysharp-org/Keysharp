@@ -10,11 +10,23 @@ namespace Keysharp.Runtime
 		// Callers meeting at one class register it once, and a class which has its entries keeps them.
 		internal static readonly Lock classRegistration = new();
 
+		public static Class ReadClass(Type type)
+		{
+			var found = TheScript.Vars.Statics.TryGetValue(type, out var cls);
+			UseModule(found ? cls.InstancePrototype?.moduleType : MethodPropertyHolder.ResolveModuleType(type));
+			return cls;
+		}
+
 		public static void InitClass(Type t, Type alias = null)
 		{
 			var script = Script.TheScript;
 			var store = script.Vars;
 			Type actual = alias ?? t;
+
+			if (MethodPropertyHolder.ResolveModuleType(t.BaseType) is { } baseModule
+				&& baseModule.Assembly != typeof(Module).Assembly
+				&& script.CanonicalModule(baseModule) != CallStack.Current.InvocationModule?.ModuleType)
+				UseModule(baseModule);
 
 			using var registering = classRegistration.EnterScope();
 
@@ -260,9 +272,9 @@ namespace Keysharp.Runtime
 					// As in AutoHotkey, the getter takes exactly the outer class, and the Call takes it and any arguments.
 					staticInst.DefinePropInternal(GetUserDeclaredName(nestedType) ?? nestedType.Name,
 						new OwnPropsDesc(null,
-							new KeysharpFunc((Func<object, object>)(@this => script.Vars.Statics[nestedType])),
+							new KeysharpFunc((Func<object, object>)(@this => ReadClass(nestedType))),
 							null,
-							new KeysharpFunc((object @this, params object[] args) => Script.Invoke(script.Vars.Statics[nestedType], null, args))
+							new KeysharpFunc((object @this, params object[] args) => Script.Invoke(ReadClass(nestedType), null, args))
 						)
 					);
 				}

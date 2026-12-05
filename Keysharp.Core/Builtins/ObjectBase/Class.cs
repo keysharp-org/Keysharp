@@ -60,10 +60,20 @@ namespace Keysharp.Builtins
         [PublicHiddenFromUser]
         public object Call(params object[] args)
         {
+			if (InstancePrototype?.moduleType is { } module && module != CallStack.Current.InvocationModule?.ModuleType)
+				Script.UseModule(module);
+
 			var own = op != null && op.TryGetValue("Prototype", out var desc) ? desc.Value : null;
 
 			if ((own ?? Script.GetPropertyValueOrNull(this, "Prototype")) is not Any proto)
 				return Errors.TypeErrorOccurred("This class has no Prototype to create an instance from.");
+
+			if (!ReferenceEquals(proto, InstancePrototype))
+			{
+				var prototypeModule = proto is Prototype p ? p.moduleType : TheScript.CanonicalModule(MethodPropertyHolder.ResolveModuleType(proto.type));
+				if (prototypeModule != null && prototypeModule != CallStack.Current.InvocationModule?.ModuleType)
+					Script.UseModule(prototypeModule);
+			}
 
 			if (FactoryFor(proto) is not { } factory)
 				return Errors.ValueErrorOccurred("Invalid base.");
@@ -103,6 +113,7 @@ namespace Keysharp.Builtins
     public class Prototype : KeysharpObject
     {
         internal FastCtor.Factory factory;
+		internal readonly Type moduleType;
 		// The class the prototype belongs to.
 		internal Class owner;
 		// The native structure the prototype declares, created when first needed.
@@ -112,6 +123,8 @@ namespace Keysharp.Builtins
         {
             isPrototype = true;
             type = t;
+			var module = MethodPropertyHolder.ResolveModuleType(t);
+			moduleType = module != null && module.Assembly != typeof(Keysharp.Runtime.Module).Assembly ? TheScript.CanonicalModule(module) : null;
         }
 	}
 }

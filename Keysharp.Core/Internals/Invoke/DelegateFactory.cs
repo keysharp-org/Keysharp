@@ -105,28 +105,29 @@ namespace Keysharp.Internals.Invoke
 				var stack = CallStack.Current;
 				var depth = stack.Push(mph);
 				ModuleData previousModule = null;
+				ModuleData previousInvocation = null;
 				var previousCompatibility = 0;
 				var switched = false;
 				var switchedCompatibility = false;
 
-				if (scoped)
-				{
-					previousModule = stack.ModuleOrDefault(TheScript);
-					switched = module != null && !ReferenceEquals(previousModule, module);
-					switchedCompatibility = switched || mph.compatibilityLevel != null;
-
-					if (switched)
-						stack.Module = module;
-
-					if (switchedCompatibility)
-					{
-						previousCompatibility = Script.currentCompatibilityLevel;
-						Script.currentCompatibilityLevel = mph.compatibilityLevel ?? module.CompatibilityLevel;
-					}
-				}
-
 				try
 				{
+					if (scoped)
+					{
+						previousInvocation = stack.InvocationModule;
+						switched = module != null && !ReferenceEquals(previousInvocation, module);
+						switchedCompatibility = switched || mph.compatibilityLevel != null;
+						if (switched || module == null) previousModule = stack.ModuleOrDefault(TheScript);
+						if (switchedCompatibility) previousCompatibility = Script.currentCompatibilityLevel;
+						if (switched)
+						{
+							Script.UseModule(mph.moduleType);
+							stack.Module = module;
+							stack.InvocationModule = module;
+						}
+						if (switchedCompatibility)
+							Script.currentCompatibilityLevel = mph.compatibilityLevel ?? module.CompatibilityLevel;
+					}
 					return Volatile.Read(ref core)(target, args, start);
 				}
 				catch (Exception ex) when (CallStack.RememberAndPass(ex))
@@ -141,7 +142,10 @@ namespace Keysharp.Internals.Invoke
 					stack.Pop(depth);
 
 					if (switched)
+					{
 						stack.Module = previousModule;
+						stack.InvocationModule = previousInvocation;
+					}
 					if (switchedCompatibility)
 						Script.currentCompatibilityLevel = previousCompatibility;
 				}

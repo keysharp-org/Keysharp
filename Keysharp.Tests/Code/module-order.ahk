@@ -24,7 +24,7 @@ MainReady := 1
 #import NestedOrderTail
 #import ChildFirst:Child as ChildFirstChild
 
-; ---- A module with a #Startup section is in use from launch, so its body ran before this one.
+; ---- An explicit startup request ran the module body before this one.
 AssertEq(Trace.Log, "Boot,", A_LineNumber)
 
 ; ---- Importing a module, or holding its object, is no use of it.
@@ -86,7 +86,7 @@ Add(Name) {
 
 #Module Boot
 #import Trace
-#Startup Ready := 1
+#Startup Module.Start(A_ThisModule)
 Trace.Add("Boot")
 
 #Module W

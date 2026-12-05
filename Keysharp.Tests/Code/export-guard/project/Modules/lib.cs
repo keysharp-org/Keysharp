@@ -20,10 +20,10 @@ namespace Keysharp.CompiledMain
 			[global::Keysharp.Runtime.UserDeclaredName("Total")]
 			public static object total = null;
 			[global::Keysharp.Runtime.UserDeclaredName("Shape")]
-			public static object shape => KS_Program.MainScript.Vars.Statics[typeof(Shape)];
+			public static object shape => global::Keysharp.Runtime.Script.ReadClass(typeof(Shape));
 
 			[global::Keysharp.Runtime.UserDeclaredName("Rect")]
-			public static object rect => KS_Program.MainScript.Vars.Statics[typeof(Rect)];
+			public static object rect => global::Keysharp.Runtime.Script.ReadClass(typeof(Rect));
 
 			[global::Keysharp.Runtime.UserDeclaredName("Add")]
 			public static readonly object @add = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)FN_Add);
@@ -31,7 +31,7 @@ namespace Keysharp.CompiledMain
 			public static readonly object swap = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)FN_Swap);
 			[global::Keysharp.Runtime.UserDeclaredName("Fail")]
 			public static readonly object fail = global::Keysharp.Builtins.Functions.Func((global::System.Delegate)FN_Fail);
-			private static readonly object valueerror = KS_Program.MainScript.Vars.Statics[typeof(global::Keysharp.Builtins.ValueError)];
+			private static readonly object valueerror = global::Keysharp.Runtime.Script.ReadClass(typeof(global::Keysharp.Builtins.ValueError));
 			public static object StartupSection()
 			{
 				global::Keysharp.Runtime.CallStack.Frame KS_frame = global::Keysharp.Runtime.CallStack.Top;

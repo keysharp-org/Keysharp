@@ -151,8 +151,11 @@ namespace Keysharp.Internals.Threading
 
 			var autoExecute = tv.kind == ThreadKind.Auto;         // read before the pop recycles the slot
 			var stack = CallStack.Current;
+			var invocationModule = tv.callStackInvocationModule;
+			tv.callStackInvocationModule = null;
 			stack.Pop(Math.Min(stack.Depth, tv.callStackDepth));
 			PopThreadVariables(tv, checkThread);
+			stack.InvocationModule = invocationModule;
 			var remaining = Interlocked.Decrement(ref script.totalExistingThreads);
 
 			// An ExitApp inside the pseudo-thread disposes the script before this unwind runs; resolving a
@@ -214,7 +217,10 @@ namespace Keysharp.Internals.Threading
 			}
 
 			current = tv;
-			tv.callStackDepth = CallStack.Current.PushThread(kind);
+			var stack = CallStack.Current;
+			tv.callStackInvocationModule = stack.InvocationModule;
+			tv.callStackDepth = stack.PushThread(kind);
+			stack.InvocationModule = null;
 
 			//We successfully pushed—and if inc == true, we’ve already counted it
 			tv.task = true;

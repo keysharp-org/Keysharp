@@ -38,6 +38,8 @@ namespace Keysharp.Runtime
 		/// script's default module until something reads it.
 		/// </summary>
 		internal ModuleData Module;
+		// Unlike the ambient context, a new pseudo-thread has no script invocation until its callback enters one.
+		internal ModuleData InvocationModule;
 
 		private CallStack(Script owner, Frame[] frames)
 		{
@@ -69,7 +71,7 @@ namespace Keysharp.Runtime
 			for (var i = 0; i < Depth; i++)
 				copy[i] = frames[i].Clone();
 
-			return new CallStack(owner, Fill(copy, Depth)) { Depth = Depth, Module = Module };
+			return new CallStack(owner, Fill(copy, Depth)) { Depth = Depth, Module = Module, InvocationModule = InvocationModule };
 		}
 
 		/// <summary>
@@ -81,12 +83,16 @@ namespace Keysharp.Runtime
 			var script = TheScript;
 			var borrowed = Current.Copy();
 			var compatibility = Script.currentCompatibilityLevel;
+			var bootstrap = script.Threads.CurrentThread.bootstrap;
 			return script.InvokeOnUIThread(() =>
 			{
 				var previous = current;
 				var previousCompatibility = Script.currentCompatibilityLevel;
+				var thread = script.Threads.CurrentThread;
+				var previousBootstrap = thread.bootstrap;
 				current = borrowed;
 				Script.currentCompatibilityLevel = compatibility;
+				thread.bootstrap = bootstrap;
 
 				try
 				{
@@ -100,6 +106,7 @@ namespace Keysharp.Runtime
 				{
 					current = previous;
 					Script.currentCompatibilityLevel = previousCompatibility;
+					thread.bootstrap = previousBootstrap;
 				}
 			});
 		}
@@ -310,7 +317,8 @@ namespace Keysharp.Runtime
 			entered = false;
 			var script = Script.TheScript;
 			var threads = script.Threads;
-			var importerInsideTry = threads.CurrentThread.insideTry;
+			var importer = threads.CurrentThread;
+			var importerInsideTry = importer.insideTry;
 
 			if (!threads.TryPushThreadVariables(0, false, false, true, true, out var tv, ThreadKind.Auto))
 				throw new InvalidOperationException("The module execution context could not be created.");
@@ -318,6 +326,7 @@ namespace Keysharp.Runtime
 			// An error a section raises reaches the code importing it, which a try there handles as for any call.
 			if (!launching)
 				tv.insideTry = importerInsideTry;
+			if (startup) tv.bootstrap = importer.bootstrap;
 
 			try
 			{
@@ -366,8 +375,10 @@ namespace Keysharp.Runtime
 			var stack = Current;
 			var depth = stack.Push(MethodPropertyHolder.GetOrAdd(section.Method));
 			var previous = stack.Module;
+			var previousInvocation = stack.InvocationModule;
 			var previousCompatibility = Script.currentCompatibilityLevel;
 			stack.Module = ModuleData.GetOrCreate(module);
+			stack.InvocationModule = stack.Module;
 			Script.currentCompatibilityLevel = stack.Module.CompatibilityLevel;
 			thread.runsStartup = startup;
 
@@ -386,6 +397,7 @@ namespace Keysharp.Runtime
 			{
 				stack.Pop(depth);
 				stack.Module = previous;
+				stack.InvocationModule = previousInvocation;
 				Script.currentCompatibilityLevel = previousCompatibility;
 				thread.runsStartup = previousStartup;
 			}

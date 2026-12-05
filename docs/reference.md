@@ -906,9 +906,10 @@ Controlling another application needs **Automation** permission, granted per tar
 		+ Querying the state does not start the module.
 	+ `Module.Start(Mod)` starts a loaded module's pending body without accessing an exported name.
 		+ Lazy dependencies remain deferred until used.
-		+ After bootstrap this call can run a launch-started module's body before its scheduled turn.
-		+ During initial launch, requests made by `#Startup` remain deferred until auto-execute.
-		+ A runtime import's `#Startup` can start an already-loaded lazy module immediately; its new modules wait for their own bootstrap to finish.
+		+ An ordinary call runs a ready module's pending body synchronously and can run a launch-started body before its scheduled turn.
+		+ Requests made by a bootstrap chain wait for that chain's outermost setup to finish, including nested imports.
+		+ A callback entering a module whose own setup is incomplete also defers that body; unrelated callbacks and real threads can initialize other ready modules normally.
+		+ `__Main`'s launch body stays on the launching thread.
 		+ Repeated calls do not rerun a body which has begun, including after `Exit` or failure.
 		+ Built-in modules without script bodies do nothing.
 		+ A non-module argument raises a `TypeError` which `Try` can handle.
@@ -946,7 +947,14 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `A_WinActivateForce` returns whether the forceful method of activating a window is in effect because `#WinActivateForce` was specified.
 	+ `A_Timers` returns a snapshot `Array` of live `Timer` objects for enabled timers on the calling real thread, in registration order.
 	+ `A_Modules` returns a `Map` of every module object to its qualified name, such as `Parent:Child`: the script's own, nested ones included, and the built-in ones.
-	+ `Module.Import(ModuleName)` loads a source module or compiled Keysharp module artifact at runtime and returns its module object. Names and file lookup follow `#Import`; loaded files retain their classes and state when their files change or disappear. Source imports can reopen `__Main` and `AHK`, and only their new startup, declarations and bodies run. Existing references to the application's AHK module also see names added by runtime source imports. Loading a new source or compiled module requires the compiler component, which executable compilation includes when it sees a `Module.Import` call. Source hosts, compiled hosts and `RunScript` children retain their original program image for references without recompiling the host.
+	+ `Module.Import(ModuleName)` loads a source module or compiled Keysharp module artifact at runtime and returns its module object.
+		+ Names and file lookup follow `#Import`; loaded files retain their classes and state when their files change or disappear.
+		+ Source imports can reopen `__Main` and `AHK`; only newly loaded code performs startup and declaration setup.
+		+ When no bootstrap deferral applies, the requested module, other launch-selected modules and new sections reopening already-started modules run their bodies before the import returns; other new modules wait for first use.
+		+ An import made by a bootstrap chain completes loading and setup, but its body requests wait for that chain's outermost setup to finish.
+		+ Existing references to the application's AHK module also see names added by runtime source imports.
+		+ Loading a new source or compiled module requires the compiler component, which executable compilation includes when it sees a `Module.Import` call.
+		+ Source hosts, compiled hosts and `RunScript` children retain their original program image for references without recompiling the host.
 		+ A source library can supply the application's `#Module AHK`, even if the main file does not declare one. Existing references to the application's AHK object also follow its first declaration by a runtime import.
 		+ Source first loaded by a compiled module retains that module's dependency lookup for later imports, while sharing the application's AHK module. The source file is shared by path, so its first load determines which dependency instances it uses.
 		+ Package dependencies are checked before loading new script assemblies. If loading fails, the import retries compilation once with cached images bypassed before reporting the failure.
@@ -1398,12 +1406,13 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ Module names and imported aliases use ordinal case-insensitive comparison, including Unicode case pairs. `#Module Tools` and `#Module tOOLS` add code and definitions to the same module.
 			+ `Module` is the class of every module object, as in AutoHotkey: `Mod is Module`, and `Module.Prototype` holds `__Ref`.
 			+ A module object is enumerable: `for Name, Value in Mod` gives the names the module declares, in name order, without what it imports. A module's own `__Enum` takes precedence, as in AutoHotkey, where a module is otherwise not enumerable.
-			+ A module not scheduled for launch runs its body once, at the first use of one of its variables, functions or classes, or at an explicit `Module.Start(Mod)` call.
+			+ A module not scheduled for launch runs its body once, at the first ordinary use of one of its variables, functions or classes, or at an explicit `Module.Start(Mod)` call.
 				+ If nothing uses it, its body never runs.
-				+ Importing a module, holding its module object or querying `Module.HasStarted` does not start its body.
+				+ `#Import`, holding a module object or querying `Module.HasStarted` does not start its body.
+				+ A request made by a bootstrap chain waits for that chain's setup; own-module `#Startup` accesses do not make that request.
 				+ In AutoHotkey every module's body runs at startup.
 			+ `AHK`, `__Main` and modules participating in startup run their bodies at launch.
-				+ A module participates in startup through a hotkey, hotstring, remap, load-time directive or `#Startup` section, or when a `#Startup` section uses it.
+				+ A module participates in launch through a hotkey, hotstring, remap or load-time directive; `#Startup` alone does not select its ordinary body.
 				+ An implicit early use of a launch-started module preserves its scheduled body turn and can see pre-body values, including unset variables.
 				+ A library can call a helper in `__Main` without starting its body.
 			+ Launch order follows dependencies.
@@ -1413,7 +1422,8 @@ Controlling another application needs **Automation** permission, granted per tar
 				+ Within a dependency cycle `AHK` comes first, ordinary modules follow definition order, and `__Main` is last.
 				+ Closed artifacts keep their recorded internal order.
 				+ Runtime imports retain the existing host schedule.
-				+ `Module.Import` starts the module it loads.
+				+ An ordinary `Module.Import` starts a newly loaded entry module before returning.
+				+ When called by a bootstrap chain, it loads the new modules and runs their setup, but defers the entry body until that chain finishes setup.
 			+ A body which reaches its own module again, directly or through a circular import, sees the module as far as the body has run.
 				+ Reentrant and concurrent users do not wait for completion and may observe partial state.
 				+ Code which needs completed initialization must synchronize explicitly.
@@ -1471,11 +1481,16 @@ Controlling another application needs **Automation** permission, granted per tar
 		+ `#Package [*i] id [version]` resolves a NuGet package for `Ks.Clr` and inline C# at compile time. It follows `NuGet.Config` and supports managed, resource and native assets, but not package build hooks. `*i` makes a missing package optional.
 		+ [`#Startup Expression`](https://keysharp-org.github.io/KeysharpDocs/lib/_Startup.htm) evaluates a module-level expression once after runtime and package setup, before capability checks, hotkey setup and auto-execute.
 			+ Expressions follow the module launch schedule, then source order within each module, including included files.
-			+ During initial launch, a `Module.Start` request remains deferred until auto-execute.
-			+ A runtime import's `#Startup` can start an already-loaded lazy module immediately; its new modules wait for their own bootstrap to finish.
+			+ The directive runs only its bootstrap expression; calling its own functions, using its own classes or accessing its globals does not start the module's ordinary body. Classes still perform their own static initialization when used.
+			+ Direct own-module calls in the same execution context avoid a body request; callbacks on new pseudo-threads or calls relayed through another module can request the body to run after setup.
+			+ `Module.Start` and cross-module uses made by the bootstrap chain record deferred body requests.
+			+ `Module.Import` from that chain loads and registers new modules and runs their setup, but defers entry bodies through the chain's outermost setup.
+			+ A callback entering a module still being set up also defers its body; unrelated callbacks and real threads may initialize other ready modules normally.
+			+ To request the ordinary body after setup, use `#Startup Module.Start(A_ThisModule)`.
 			+ Use normal expression continuations or call an ordinary multiline function; results are ignored.
-			+ Auto-execute assignments have not run during initial launch, or in the new modules of a runtime import; already-loaded modules can have assigned values.
+			+ New modules' auto-execute assignments have not run; already-started modules retain their state and assigned values during later imports.
 			+ An uncaught error stops startup.
+			+ A caught nested startup failure does not undo earlier side effects or body requests; those requests can run if the outer chain completes, while an uncaught chain failure stops their automatic execution.
 		+ `Clr.LoadPackage(id, version?, optional?)` loads a NuGet package at runtime. Prefer `#Package` for known dependencies.
 		+ `#App { key: value, ... }` declares final application facts: identity and metadata, packaged assets, generated host shape, presentation defaults, and fixed integration identifiers. Its blocks merge into one key/value map; no key acts as a source command or observes intermediate state.
 			```

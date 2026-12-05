@@ -755,6 +755,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 			#Module Library
 			#Import __Main as Main
 			#Startup Ready := 0
+			#Startup Module.Start(A_ThisModule)
 			{{(assignedInStartup ? "" : "Main.Prepare()")}}
 			Watcher := ExitClass
 			ExitApp()

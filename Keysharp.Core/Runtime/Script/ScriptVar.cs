@@ -72,7 +72,7 @@ namespace Keysharp.Runtime
 			PropertyInfo property => MethodPropertyHolder.GetOrAdd(property).CallFunc(null, null),
 			MethodInfo method => ReadFunction(method),
 			Type type when Script.IsModule(type) => Script.TheScript.Vars.ModuleObject(type),
-			Type type when Script.TheScript.Vars.Statics.TryGetValue(type, out var cls) => cls,
+			Type type => Script.ReadClass(type),
 			_ => null
 		};
 

@@ -56,6 +56,7 @@ public partial class ModuleTests
 			#Module Library
 			#Import __Main as Main
 			#Startup Ready := 0
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("lib-start,", "*")
 			Module.Import("Extension")
 			if Main.Helper() != 7 || Main.Seed != 7 || Main.Box().Read() != 7 || Module.HasStarted(Main)

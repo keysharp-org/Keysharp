@@ -21,8 +21,8 @@ internal sealed class ModuleImports(ScriptUnits units)
 
 	/// <summary>
 	/// The module object of <paramref name="name"/>, resolved as an #Import of it in the calling code's file would be,
-	/// which is loaded and started first unless the script has it already. A module that is starting, or whose start
-	/// failed, is returned as it is.
+	/// which is loaded and started first unless the script has it already or bootstrap is still running. A module that
+	/// is starting, or whose start failed, is returned as it is.
 	/// </summary>
 	internal object Import(string name)
 	{

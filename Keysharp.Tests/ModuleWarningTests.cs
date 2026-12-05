@@ -2,10 +2,10 @@ namespace Keysharp.Tests;
 
 public partial class ModuleTests
 {
-	[Test, Category("Module")]
-	public void UnusedBodyWarning()
+	[TestCase("Module"), TestCase("Lifecycle"), Category("Module")]
+	public void UnusedBodyWarning(string lifecycle)
 	{
-		const string source = """
+		var source = $$"""
 			#ErrorStdOut
 			#Warn StdOut
 			#Warn All, StdOut
@@ -15,9 +15,14 @@ public partial class ModuleTests
 			#Import Declarations
 			#Import Ready
 			#Import Registered
+			#Import Started
+			#Import AHK { Module as Lifecycle }
+			Queried := {{lifecycle}}.HasStarted(Empty)
 			Checker := Module.HasStarted
 			#Module Dormant
 			Value := 1
+			SetTimer(Tick, -1)
+			Tick() => 1
 			#Module Empty
 			#Module Declarations
 			Read() => 1
@@ -28,20 +33,64 @@ public partial class ModuleTests
 			}
 			UnusedLabel:
 			#Module Ready
-			#Startup Ready := 1
+			#Startup Seed := 7
+			#Startup Prepared := Prepare(Seed)
+			#Startup StrLen("literal")
+			#Startup Base.Value := 5
 			Value := 1
+			SetTimer(Tick, -1)
+			Tick() => 1
+			Prepare(Value) => Value + Child().Read()
+			class Base {
+			    static Value := 5
+			    Read() => Base.Value
+			}
+			class Child extends Base {
+			}
 			#Module Registered
 			#MaxThreads 3
+			Value := 1
+			#Module Started
+			#Import AHK { Module as Lifecycle }
+			#Startup {{lifecycle}}.Start(A_ThisModule)
 			Value := 1
 			#Module Unimported
 			Value := 1
 			""";
 		var (bytes, errors, compilation) = new CompilerHelper().CompileCodeToByteArray(source, "unused-module-warning");
 		Assert.That(bytes, Is.Not.Null, errors);
-		var warning = compilation.SourceMetadata.Warnings.Single(warning => warning.Message.Contains("its body will not run"));
-		Assert.That(warning.Message, Is.EqualTo("Module 'Dormant' is imported but never referenced; its body will not run."));
+		var warnings = compilation.SourceMetadata.Warnings.Where(warning => warning.Message.Contains("its body will not run")).ToArray();
+		Assert.That(warnings.Select(warning => warning.Message), Is.EqualTo(new[]
+		{
+			"Module 'Dormant' is imported but never referenced; its body will not run.",
+			"Module 'Ready' is imported but never referenced; its body will not run.",
+		}));
+		var warning = warnings[0];
 		Assert.That(warning.Mode, Is.EqualTo("StdOut"));
 		Assert.That(compilation.SourceMetadata.Sites[warning.Site].Line, Is.EqualTo(4));
+	}
+
+	[TestCase("Main.Publish(Callback)"), TestCase("Main.Published := [Callback]"), Category("Module")]
+	public void PublishedStartupCallableDoesNotWarn(string publication)
+	{
+		var source = ImportHeader + $$"""
+			#Import Dormant
+			#Import Never
+			Publish(Value) {
+			    global Published := Value
+			}
+			#Module Dormant
+			#Import __Main as Main
+			#Startup {{publication}}
+			Body := 1
+			Callback() => 1
+			#Module Never
+			Body := 1
+			""";
+		var (bytes, errors, compilation) = new CompilerHelper().CompileCodeToByteArray(source, "published-startup-callable");
+		Assert.That(bytes, Is.Not.Null, errors);
+		Assert.That(compilation.SourceMetadata.Warnings.Where(warning => warning.Message.Contains("its body will not run")).Select(warning => warning.Message),
+			Is.EqualTo(new[] { "Module 'Never' is imported but never referenced; its body will not run." }));
 	}
 
 	[Test, Category("Module")]
@@ -323,13 +372,13 @@ public partial class ModuleTests
 			#NoTrayIcon
 			FileAppend("Main", "*")
 			#Module First
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("First,", "*")
 			#Module Second
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Second,", "*")
 			#Module Third
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
@@ -343,10 +392,10 @@ public partial class ModuleTests
 		Directory.CreateDirectory(directory);
 		using var cleanup = new TestDirectory(directory);
 		foreach (var name in new[] { "First", "Second" })
-			File.WriteAllText(Path.Combine(directory, name + ".ahk"), ImportHeader + "#Startup Ready := 1\nFileAppend(\"" + name + ",\", \"*\")\n");
+			File.WriteAllText(Path.Combine(directory, name + ".ahk"), ImportHeader + "#Startup Module.Start(A_ThisModule)\nFileAppend(\"" + name + ",\", \"*\")\n");
 		var main = Path.Combine(directory, "main.ahk");
 		File.WriteAllText(main, ImportHeader + "#Import \"First\"\nFileAppend(\"Main\", \"*\")\n"
-			+ "#Module Middle\n#Startup Ready := 1\nFileAppend(\"Middle,\", \"*\")\n#Module Last\n#Import \"Second\"\n");
+			+ "#Module Middle\n#Startup Module.Start(A_ThisModule)\nFileAppend(\"Middle,\", \"*\")\n#Module Last\n#Import \"Second\"\n");
 		Assert.That(RunScript(main, "launch-file-definition-order", true, false), Is.EqualTo("First,Middle,Second,Main"));
 	}
 
@@ -361,13 +410,13 @@ public partial class ModuleTests
 			FileAppend("Main", "*")
 			#Module First
 			#Import Third
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("First,", "*")
 			#Module Second
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Second,", "*")
 			#Module Third
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
@@ -384,16 +433,16 @@ public partial class ModuleTests
 			#NoTrayIcon
 			FileAppend("Main", "*")
 			#Module Keys
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			if A_TitleMatchMode != 3
 			    throw Error("A launch module did not receive AHK's defaults")
 			FileAppend("Keys,", "*")
 			#Module Config
 			#Import BaseConfig
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Config,", "*")
 			#Module BaseConfig
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Base,", "*")
 			#Module AHK
 			#Import Config
@@ -417,17 +466,17 @@ public partial class ModuleTests
 			#Module First
 			#Import Second
 			#Import Third
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("First,", "*")
 			#Module Second
 			#Import First
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Second,", "*")
 			#Module Other
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Other,", "*")
 			#Module Third
-			#Startup Ready := 1
+			#Startup Module.Start(A_ThisModule)
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")

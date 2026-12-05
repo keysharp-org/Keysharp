@@ -392,8 +392,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; A:B declares a nested module, a Keysharp extension. Bodies start at first use unless the module participates in launch; launch order follows dependencies and textual definition order.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; module-order.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners; module-first-use-fields.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.InitializationWorker; ModuleTests.LaunchDefinitionOrder; ModuleTests.LaunchDependencyOrder; ModuleTests.LaunchCycleOrder; ModuleTests.LaunchFileDefinitionOrder; ModuleTests.InitializationInlineAccess; ModuleTests.LaunchAhkDependencyOrder; ModuleTests.LaunchSchedule"
+                     "notes":  "Starts or reopens a file-local module; A:B declares a nested module, a Keysharp extension. Launch bodies follow dependency and definition order; other bodies start on use once their caller's bootstrap chain and the module's own setup allow it.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; module-order.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners; module-first-use-fields.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.InitializationWorker; ModuleTests.LaunchDefinitionOrder; ModuleTests.LaunchDependencyOrder; ModuleTests.LaunchCycleOrder; ModuleTests.LaunchFileDefinitionOrder; ModuleTests.InitializationInlineAccess; ModuleTests.LaunchAhkDependencyOrder; ModuleTests.LaunchSchedule; ModuleStartupBoundaryTests"
                  },
                  {
                      "category":  "Environment/System",
@@ -404,7 +404,7 @@
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
                      "notes":  "Returns true once a module's body has begun, including while it runs and after Exit or failure; built-in modules without script bodies return true. Querying the state does not start the module.",
-                     "tested-by":  "module-initialization-status.ahk; ModuleTests.ImportSourceLifecycle; ModuleTests.ImportPartialInitialization"
+                     "tested-by":  "module-initialization-status.ahk; ModuleTests.ImportSourceLifecycle; ModuleTests.ImportPartialInitialization; ModuleStartupBoundaryTests"
                  },
                  {
                      "category":  "Environment/System",
@@ -414,8 +414,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Starts a loaded module's pending body, deferring it while that module's bootstrap is still running. A runtime-import #Startup can start an already-loaded lazy module; a body which has begun is never rerun.",
-                     "tested-by":  "module-start.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.LaunchSchedule"
+                     "notes":  "Starts a loaded module's pending body synchronously unless requested from a bootstrap chain or while the target's setup is incomplete. Other ready modules can start normally; __Main's launch body stays on its launching thread.",
+                     "tested-by":  "module-start.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.LaunchSchedule; ModuleTests.StartupNestedImport; ModuleTests.StartupImportUsesLoadedModule"
                  },
                  {
                      "category":  "Environment/System",
@@ -425,8 +425,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Loads source modules or compatible .cks/.dll artifacts at runtime and returns their shared module object. Already loaded files keep their identity and state; loading a new module requires the compiler component.",
-                     "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests; RuntimeImportLifecycleTests"
+                     "notes":  "Loads source or compatible .cks/.dll modules and returns their shared object; calls from a bootstrap chain defer new entry bodies until that chain finishes setup. Other imports start their new entry bodies normally; already-loaded modules retain their state.",
+                     "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests; RuntimeImportLifecycleTests; ModuleTests.StartupNestedImport; ModuleTests.StartupImportUsesLoadedModule"
                  },
                  {
                      "category":  "Environment/System",
@@ -532,8 +532,8 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Keysharp-only module-level expression evaluated once before its modules' capability checks, declaration registration and auto-execute. Initial-launch Module.Start requests are deferred; runtime-import startup can start an already-loaded lazy module.",
-                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; module-start.ahk"
+                     "notes":  "Runs module-level bootstrap expressions and own-module code without selecting the ordinary body. Its body requests wait for the enclosing setup chain; callbacks entering that module also defer while its own setup is incomplete, without freezing unrelated ready modules.",
+                     "tested-by":  "directive-startup.ahk; DirectiveTests.StartupErrors; DirectiveTests.StartupFailure; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; module-start.ahk; ModuleTests.StartupNestedImport; ModuleTests.StartupImportUsesLoadedModule; ModuleStartupBoundaryTests"
                  },
                  {
                      "category":  "Environment/System",

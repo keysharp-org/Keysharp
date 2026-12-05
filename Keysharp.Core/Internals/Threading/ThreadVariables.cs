@@ -156,6 +156,7 @@ namespace Keysharp.Internals.Threading
 		internal object eventInfo;
 		// The call stack depth below this pseudo-thread's boundary frame, which its end restores.
 		internal int callStackDepth;
+		internal ModuleData callStackInvocationModule;
 		// A pseudo-thread owns its flow state, so an interrupt starts outside the interrupted thread's loops and catches.
 		internal readonly Stack<Keysharp.Runtime.LoopInfo> loopStack = new ();
 		// A try, or a built-in standing in for one, catches what this pseudo-thread raises (AHK's EXCPTMODE_CATCH).
@@ -169,6 +170,7 @@ namespace Keysharp.Internals.Threading
 		internal Keysharp.Internals.Input.Keyboard.DeclarationDefaults fileDefaults;
 		// Whether the thread is running a #Startup section, whose changes to declaration defaults seed every file's.
 		internal bool runsStartup;
+		internal ScriptUnits.BootstrapContext bootstrap;
 		internal long hwndLastUsed = 0;
 		internal long lastFoundForm;
 		private Random randomGenerator;
@@ -260,6 +262,7 @@ namespace Keysharp.Internals.Threading
 			hotCriterion = null;
 			fileDefaults = null;
 			runsStartup = false;
+			bootstrap = null;
 			hwndLastUsed = 0;
 			lastFoundForm = 0;
 			randomGenerator = null;
@@ -283,6 +286,7 @@ namespace Keysharp.Internals.Threading
 		// what it referenced reachable until then.
 		internal void Release()
 		{
+			bootstrap = null;
 			pseudoThreadId = 0L;
 			currentTimer = null;
 			dialogOwner = null;
