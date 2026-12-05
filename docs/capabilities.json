@@ -3027,8 +3027,8 @@
                  },
                  {
                      "category":  "Environment/System",
-                     "feature":  "A_Module",
-                     "syntax":  "A_Module",
+                     "feature":  "A_ThisModule",
+                     "syntax":  "A_ThisModule",
                      "windows":  "full",
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",

@@ -65,6 +65,6 @@ Value := 42
 #Import AHK { A_FileModule }
 ReadBuiltin() => A_FileModule
 ReadExecutionAlias() {
-    #Import AHK { A_Module as A_FileModule }
+    #Import AHK { A_ThisModule as A_FileModule }
     return A_FileModule
 }

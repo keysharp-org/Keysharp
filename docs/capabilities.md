@@ -219,7 +219,6 @@ Status legend:
 | A_MM | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The two digit month from 1 - 12. Same as A_Month. |
 | A_MMM | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The current month's abbreviated text name in the user's current culture language. |
 | A_MMMM | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The current month's full text name in the user's current culture language. |
-| A_Module | 🟢 Full | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | Read-only canonical module object of the active script execution context, including #Module; reading it does not start a body. Script bodies and functions use their own context; CLR static setup inherits the caller's. |
 | A_Modules | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Map of every module object to its qualified name: the script's, nested ones included, and the built-in ones. |
 | A_Mon | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable. |
 | A_MouseDelay | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Sets or returns the delay that will occur after each mouse movement or click. |
@@ -267,6 +266,7 @@ Status legend:
 | A_Temp | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable. On macOS the path is canonical (/private/var/...), matching what the OS reports for the same directory, rather than the /var symlink. |
 | A_ThisFunc | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The name of the function. If called outside of a function, empty string is returned. |
 | A_ThisHotkey | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Built-in variable. |
+| A_ThisModule | 🟢 Full | ⚪ Unknown | ⚪ Unknown | ⚪ Unknown | Read-only canonical module object of the active script execution context, including #Module; reading it does not start a body. Script bodies and functions use their own context; CLR static setup inherits the caller's. |
 | A_Thread | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The current pseudo-thread as a Thread object. Id keeps the former A_ThreadId layout: a 48-bit creation sequence and a 16-bit zero-based stack position. |
 | A_Thread.AllowTimers | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | Whether timers may run in this thread -- the object form of `Thread "NoTimers"`, which sets the inverse. Accepts On/Off as well as a Boolean. Default: true. |
 | A_TickCount | 🟢 Full | 🟢 Full | 🟢 Full | 🟢 Full | The number of milliseconds since the system started. Note this is not limited to 49.7 days like AHK because it uses a long integer. |

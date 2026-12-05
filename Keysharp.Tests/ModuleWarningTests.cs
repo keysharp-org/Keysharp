@@ -104,7 +104,7 @@ public partial class ModuleTests
 		Assert.That(compilation.SourceMetadata.Warnings.Count(warning => warning.Message.Contains("its body will not run")), Is.EqualTo(1));
 	}
 
-	[TestCase("Result := A_Module.Parent.Child.Value\n"),
+	[TestCase("Result := A_ThisModule.Parent.Child.Value\n"),
 	 TestCase("Result := A_FileModule.Parent.Child.Value\n"),
 	 TestCase("#Import AHK { A_FileModule as Identity }\nResult := Identity.Parent.Child.Value\n"),
 	 TestCase("#Import AHK as Builtins\nResult := Builtins.A_FileModule.Parent.Child.Value\n"),

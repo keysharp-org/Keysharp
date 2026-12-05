@@ -5,7 +5,7 @@
 #Warn All, StdOut
 #Import __Main as Main
 #Import AHK as Builtins
-#Import AHK { A_Module as CurrentModule, A_FileModule as SourceModule }
+#Import AHK { A_ThisModule as CurrentModule, A_FileModule as SourceModule }
 #Import Ks { Await }
 #Import "module-context/Library.ahk" as Library
 #Import ContextOwner
@@ -15,8 +15,8 @@
 
 #Startup CheckPendingContext()
 CheckPendingContext() {
-    for PendingIdentity in [[A_Module, A_FileModule], [CurrentModule, SourceModule],
-        [Builtins.A_Module, Builtins.A_FileModule], [%"A_Module"%, %"A_FileModule"%],
+    for PendingIdentity in [[A_ThisModule, A_FileModule], [CurrentModule, SourceModule],
+        [Builtins.A_ThisModule, Builtins.A_FileModule], [%"A_ThisModule"%, %"A_FileModule"%],
         Main.LibraryMainContext(), Builtins.LibraryAhkContext(),
         [Library.InlineModule, Library.InlineFileModule],
         [Main.LibraryMainInlineModule, Main.LibraryMainInlineProperty],
@@ -28,14 +28,14 @@ CheckPendingContext() {
         throw Error("A module context read ran the file module's body")
 }
 
-AssertEq(A_Module, Main, A_LineNumber)
+AssertEq(A_ThisModule, Main, A_LineNumber)
 AssertEq(A_FileModule, Main, A_LineNumber)
 AssertEq(Library.BodyRuns(), 1, A_LineNumber)
 AssertEq(CurrentModule, Main, A_LineNumber)
 AssertEq(SourceModule, Main, A_LineNumber)
-AssertEq(Builtins.A_Module, Main, A_LineNumber)
+AssertEq(Builtins.A_ThisModule, Main, A_LineNumber)
 AssertEq(Builtins.A_FileModule, Main, A_LineNumber)
-AssertEq(%"A_Module"%, Main, A_LineNumber)
+AssertEq(%"A_ThisModule"%, Main, A_LineNumber)
 AssertEq(%"A_FileModule"%, Main, A_LineNumber)
 AssertEq(IncludedContext()[1], Main, A_LineNumber)
 AssertEq(IncludedContext()[2], Main, A_LineNumber)
@@ -98,7 +98,7 @@ AssertEq(Pair[1], Builtins, A_LineNumber)
 AssertEq(Pair[2], Main, A_LineNumber)
 AssertEq(Pair[3], Library, A_LineNumber)
 AssertEq(Pair[4], Main, A_LineNumber)
-AssertEq(A_Module, Main, A_LineNumber)
+AssertEq(A_ThisModule, Main, A_LineNumber)
 AssertEq(A_FileModule, Main, A_LineNumber)
 FileAppend "pass", "*"
 
@@ -126,7 +126,7 @@ public static object DirectIteratorContext()
 #EndCSharp
 
 #Module ContextOwner
-Callback() => () => [A_Module, A_FileModule]
+Callback() => () => [A_ThisModule, A_FileModule]
 
 #Module ContextOwner:Nested
-Read() => [A_Module, A_FileModule]
+Read() => [A_ThisModule, A_FileModule]

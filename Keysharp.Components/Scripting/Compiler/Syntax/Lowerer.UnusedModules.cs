@@ -55,7 +55,7 @@ namespace Keysharp.Compilation.Syntax
 				{
 					Type type when type == typeof(Keysharp.Runtime.Module) => new(BuiltinType: type),
 					System.Reflection.PropertyInfo { DeclaringType: var owner, Name: var name } when owner == typeof(Keysharp.Builtins.Accessors)
-						=> name == nameof(Keysharp.Builtins.Accessors.A_Module) ? new(module)
+						=> name == nameof(Keysharp.Builtins.Accessors.A_ThisModule) ? new(module)
 							: name == nameof(Keysharp.Builtins.Accessors.A_FileModule) ? new(fileModules[_sourceFileModules[SiteOf(site)]]) : null,
 					_ => null,
 				};

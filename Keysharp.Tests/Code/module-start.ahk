@@ -38,7 +38,7 @@ AssertEq(Module.HasStarted(Held), true, A_LineNumber)
 AssertEq(A_TitleMatchMode, 1, A_LineNumber)
 AssertEq(Log, "side,", A_LineNumber)
 Module.Start(SideEffects)
-Module.Start(A_Module)
+Module.Start(A_ThisModule)
 AssertEq(Log, "side,", A_LineNumber)
 AssertEq(Module.HasStarted(UnusedDependency), false, A_LineNumber)
 
@@ -124,7 +124,7 @@ public static object ReadMarker() => marker;
 #Import __Main as Main
 #Import CycleB
 Main.Log .= "a1,"
-Module.Start(A_Module)
+Module.Start(A_ThisModule)
 Module.Start(CycleB)
 Main.Log .= "a2,"
 
@@ -151,6 +151,6 @@ Ran := 1
 #Module ReturnMode
 #Requires AutoHotkey v2.1-alpha
 StartReturnsUnset() {
-    Result := (Module.Start(A_Module)?)
+    Result := (Module.Start(A_ThisModule)?)
     return !IsSet(Result)
 }

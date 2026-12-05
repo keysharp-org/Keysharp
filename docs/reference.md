@@ -888,7 +888,7 @@ Controlling another application needs **Automation** permission, granted per tar
 		+ When scrolling up, the value will be positive, and negative when scrolling down.
 * Module context and initialization:
 	+ These contracts use portable runtime code; their execution tests have been run on Windows.
-	+ `A_Module` is a read-only global variable returning the canonical module object of the active script execution context, including its `#Module` section.
+	+ `A_ThisModule` is a read-only global variable returning the canonical module object of the active script execution context, including its `#Module` section.
 		+ A script body or function uses its own module context.
 		+ Reading it does not start the module.
 	+ `A_FileModule` is a read-only global variable returning the initial module of the active source import group.
@@ -896,7 +896,7 @@ Controlling another application needs **Automation** permission, granted per tar
 		+ Script bodies and functions in an imported source file which reopens `__Main` or `AHK` retain that source group's root.
 		+ Reading it does not start the module.
 	+ CLR static field initializers and static constructors inherit the caller's active module and source-group context.
-		+ A lazy library first used by `__Main` can capture `__Main` through `A_Module` and `A_FileModule`; if its `#Startup` prepares it, those values can instead identify the library.
+		+ A lazy library first used by `__Main` can capture `__Main` through `A_ThisModule` and `A_FileModule`; if its `#Startup` prepares it, those values can instead identify the library.
 		+ Put initialization which depends on the declaring module's context in its script body.
 	+ `Module.HasStarted(Mod)` returns true once the module's body begins, before its first statement.
 		+ It stays true while the body runs and after success, an intentional `Exit`, failure or a runtime import reopening the module.

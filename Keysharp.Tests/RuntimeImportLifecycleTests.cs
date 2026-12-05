@@ -649,7 +649,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 			#Module Lazy
 			Value := 1
 			#CSharp
-			public static object Marker = ((Keysharp.Builtins.VarRef)((Keysharp.Runtime.Module)Keysharp.Builtins.Accessors.A_Module).__Ref("AliasSlot")).__Value;
+			public static object Marker = ((Keysharp.Builtins.VarRef)((Keysharp.Runtime.Module)Keysharp.Builtins.Accessors.A_ThisModule).__Ref("AliasSlot")).__Value;
 			#EndCSharp
 			""");
 		Assert.That(RunScript(main, "runtime_import_reopened_constructor_alias", true, false), Is.EqualTo("pass"));
