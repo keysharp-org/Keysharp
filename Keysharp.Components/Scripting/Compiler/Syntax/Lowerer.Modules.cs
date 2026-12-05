@@ -130,9 +130,7 @@ namespace Keysharp.Compilation.Syntax
 
 			ModuleInfo Create(string segment, ModuleInfo parent)
 			{
-				// AHK is the main script's, whichever file declares it, and so its imports are searched for from there, while
-				// its code is in the declaring file's unit. An import's is its declarer's, as the importing program's files are
-				// closed.
+				// AHK belongs to the application's main file, while each contribution is emitted in the declaring file's unit.
 				var ahk = ModuleNames.IsAhk(segment) && !IsImport;
 				var owner = parent?.Group ?? (ahk ? _mainGroup : group);
 				// The class is named once every module's members are known. A file's initial module declares its file's
@@ -184,6 +182,7 @@ namespace Keysharp.Compilation.Syntax
 
 		private List<ModuleInfo> PartitionModules(ProgramNode program, ModuleGroup group)
 		{
+			_programPlacements[program] = _programPlacements[program] with { FileGroup = group };
 			var body = program.Body;
 			// The program-wide number of the file's own splice, which its tokens' numbers are added to.
 			var root = group.Root.MainInclusion;
@@ -325,19 +324,21 @@ namespace Keysharp.Compilation.Syntax
 				{
 					if (_importModules.ContainsKey(import)) continue;
 					ActivateErrorStdOutBefore(module.FirstErrorStdOutSourceOrder, Order(import));
+					// Reopening another module leaves the importing file's module context intact.
+					var fileGroup = Placement(import).FileGroup ?? module.Group;
 					var (path, segments) = SplitModuleSpecifier(import.Module);
 					// A nested path resolves only where a nested child exists, which an AutoHotkey script cannot declare, so what
 					// it writes reaches its file.
-					var source = segments.Aggregate(FindNamedModule(module.Group, path), NestedChild);
+					var source = segments.Aggregate(FindNamedModule(fileGroup, path), NestedChild);
 					if (source == null)
 					{
-						var group = module.Group;
+						var group = fileGroup;
 						if (path.Length > 0)
 						{
 							var localDir = (import.File == null ? module.Dir : System.IO.Path.GetDirectoryName(import.File)) ?? _includeDir;
 							string file = null;
 							foreach (var name in ModulePaths.ImportNames(path))
-								if ((file = ResolveModuleFile(name, localDir, module.Group)) != null) break;
+								if ((file = ResolveModuleFile(name, localDir, fileGroup)) != null) break;
 							if (file == null) { _importModules[import] = null; continue; }
 							file = System.IO.Path.GetFullPath(file);
 							if (_projectSnapshot != null)

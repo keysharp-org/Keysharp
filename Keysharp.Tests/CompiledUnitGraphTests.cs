@@ -393,14 +393,6 @@ public class CompiledUnitGraphTests : TestRunner
 		}, "source groups");
 		RejectsSourceGroups(root.Source.GroupFiles[..^1]);
 		RejectsSourceGroups([.. root.Source.GroupFiles, root.Source.GroupFiles[0]]);
-		var rootUnit = graph.GetUnit(root.CodeId);
-		void RejectsFileModule(CompiledModuleAddress module, string expected) => Rejects(graph with
-		{
-			Instances = [.. graph.Instances.Select(instance => instance == root ? root with { Source = root.Source with
-				{ Files = [root.Source.Files[0] with { FileModule = module }, .. root.Source.Files[1..]] } } : instance)],
-		}, expected);
-		RejectsFileModule(root.Source.Files[0].FileModule with { UnitSlot = rootUnit.Descriptor.SlotCount }, "source file");
-		RejectsFileModule(rootUnit.Descriptor.Modules.First(module => module.Name != null).Address, "initial module");
 		var unit = graph.GetUnit(library.CodeId);
 		var creator = Version.Parse(unit.Descriptor.CreatorVersion);
 		Rejects(graph with { Units = [.. graph.Units.Select(candidate => candidate == unit

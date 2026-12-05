@@ -23,9 +23,9 @@ namespace Keysharp.Runtime
 		private protected virtual string[] DeclaredNames() => TheScript.Vars.DeclaredNames(ModuleType);
 
 		/// <summary>
-		/// Imports a module while the script runs and returns its module object. <paramref name="ModuleName"/> is resolved
-		/// as an #Import of it written in the calling code's file would be, and a module the script has loaded, by #Import
-		/// or an earlier call, is returned as it is. Otherwise the module and what it imports are compiled and loaded, and
+		/// Imports a module while the script runs and returns its module object. Names use the calling module's context,
+		/// and relative file lookup begins in the calling source file's directory. A module already loaded by #Import
+		/// or an earlier call is returned as it is. Otherwise the module and what it imports are compiled and loaded, and
 		/// each new module's startup runs before this returns. Bodies run as threads of their own, deferred until the
 		/// enclosing startup phase finishes when importing during #Startup.
 		/// </summary>

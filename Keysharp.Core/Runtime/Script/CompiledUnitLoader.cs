@@ -1454,17 +1454,6 @@ public sealed class ScriptUnits
 	internal int GetSourceLine(int location) => Resolve(location).Line;
 
 	internal string GetSourceFile(int location) => Find(location) is var (instance, site) && instance != null ? ResolveLineFile(instance, site) : "";
-	internal Type GetSourceModule(int location)
-	{
-		var (instance, site) = Find(location);
-		if (instance != null && instance.Source.Files[instance.Source.Sites[site].FileIndex].FileModule is { } module)
-			return (module.UnitSlot < 0 ? instance : Current.Instances[instance.Bindings[module.UnitSlot]]).ModuleType(module.ModuleSlot);
-		var type = Script.TheScript.CurrentModuleType;
-		while (type?.DeclaringType is { } parent && Script.IsModule(parent)) type = parent;
-		var owner = InstanceOf(Current, type);
-		return owner?.FileRoots.FirstOrDefault(root => root.Module == type).Module
-			?? owner?.FileRoots.FirstOrDefault().Module ?? EntryModuleType;
-	}
 	internal string GetSourcePath(int location) => Find(location) is var (instance, site) && instance != null
 		? ResolveLookupPath(instance.Source.Files[instance.Source.Sites[site].FileIndex]) : "";
 
@@ -1591,7 +1580,6 @@ public partial class Script
 	// Generated code passes the location a frame stamp would record, its scope's base plus a site.
 	public static object GetSourceLine(int location) => (long)TheScript.Units.GetSourceLine(location);
 	public static object GetSourceFile(int location) => TheScript.Units.GetSourceFile(location);
-	public static object GetSourceModule(int location) => TheScript.Vars.ModuleObject(TheScript.Units.GetSourceModule(location));
 	public static void LoadUnitDll(int location) => TheScript.Units.LoadDll(TheScript, location);
 	/// <summary>Records successful CLR setup without executing a module body under the CLR lock.</summary>
 	public static void ModuleReady(Type module) => TheScript.Units.ModuleReady(module);

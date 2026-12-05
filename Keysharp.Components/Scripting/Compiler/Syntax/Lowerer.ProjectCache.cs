@@ -18,7 +18,7 @@ internal sealed partial class Lowerer
 		foreach (var symbol in program.Defines.Order(StringComparer.Ordinal)) key.Add(symbol);
 		key.Add(program.IncludedSources.Count.ToString(CultureInfo.InvariantCulture));
 		foreach (var path in program.IncludedSources.Keys.Order(StringComparer.Ordinal)) key.Add(path);
-		var importedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "A_ThisModule", "A_FileModule", "Module" };
+		var importedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "A_ThisModule", "Module" };
 		var wildcard = false;
 		foreach (var import in main.AllImports)
 		{

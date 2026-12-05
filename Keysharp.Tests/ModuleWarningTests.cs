@@ -154,9 +154,8 @@ public partial class ModuleTests
 	}
 
 	[TestCase("Result := A_ThisModule.Parent.Child.Value\n"),
-	 TestCase("Result := A_FileModule.Parent.Child.Value\n"),
-	 TestCase("#Import AHK { A_FileModule as Identity }\nResult := Identity.Parent.Child.Value\n"),
-	 TestCase("#Import AHK as Builtins\nResult := Builtins.A_FileModule.Parent.Child.Value\n"),
+	 TestCase("#Import AHK { A_ThisModule as Identity }\nResult := Identity.Parent.Child.Value\n"),
+	 TestCase("#Import AHK as Builtins\nResult := Builtins.A_ThisModule.Parent.Child.Value\n"),
 	 TestCase("Name := \"Child\"\nResult := Parent.%Name%.Value\n"),
 	 TestCase("Held := Parent\nResult := Held.Child.Value\n"),
 	 TestCase("Result := Parent.__Ref(\"Child\").__Value.Value\n"), Category("Module")]
@@ -318,7 +317,7 @@ public partial class ModuleTests
 		Assert.That(RunScript(main, "compiled-module-warning", true, false), Is.EqualTo("pass"));
 	}
 
-	[TestCase(""), TestCase("A_FileModule."), Category("Module"), Category("Internal")]
+	[TestCase(""), TestCase("A_ThisModule."), Category("Module"), Category("Internal")]
 	public void UnusedBodyWarningMemberPathCache(string prefix)
 	{
 		var directory = Path.Combine(Path.GetTempPath(), "ks-module-path-cache-" + Guid.NewGuid().ToString("N"));

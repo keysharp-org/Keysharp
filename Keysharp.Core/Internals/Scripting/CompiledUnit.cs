@@ -244,8 +244,6 @@ public sealed record SourceMetadata
 public sealed record SourceFile
 {
 	public string Name { get; init; } = "";
-	/// <summary>The initial module of this file's source group, which textual includes share.</summary>
-	public CompiledModuleAddress FileModule { get; init; }
 	/// <summary>Empty for the application's main script, at its runtime path; otherwise an absolute or artifact-relative path.</summary>
 	public string LineFile { get; init; } = "";
 	/// <summary>The source lookup path, independent of its diagnostic name and A_LineFile presentation.</summary>
@@ -264,8 +262,8 @@ public sealed record SourceFile
 	internal SourceFile WithDeferredText(Func<string> decode) => this with { text = null, deferredText = new(decode) };
 	// By the text, however it is held.
 	public bool Equals(SourceFile other) => other is not null && Name == other.Name && LineFile == other.LineFile
-		&& LookupPath == other.LookupPath && FileModule == other.FileModule && Text == other.Text;
-	public override int GetHashCode() => HashCode.Combine(Name, LineFile, LookupPath, FileModule, Text);
+		&& LookupPath == other.LookupPath && Text == other.Text;
+	public override int GetHashCode() => HashCode.Combine(Name, LineFile, LookupPath, Text);
 }
 
 public readonly record struct SourceSite(int FileIndex, int Line, int Column);

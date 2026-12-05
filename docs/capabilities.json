@@ -305,8 +305,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Imports modules or names with shared variable storage. Function imports are lexical and reject the Export modifier and conflicting declarations in the same scope, including locals and parameters; class and block imports are Keysharp extensions. Imported files load recursively, preserving load-time hotkey and hotstring directive order. Lookup searches the directive file directory, module directory and main script directory, then AhkLibPath or the default library directories. Relative AhkLibPath entries and A_LineFile use the module root file. A:B names a nested module, quoted or not, a Keysharp extension. Accepts compiled Keysharp .cks artifacts and explicitly named .dll artifacts, with matching creator version and compiled-program format; .cks fallback follows source lookup across all directories. Each artifact path keeps its own closed dependency graph. Binary imports cannot be transpiled to an editable C# project.",
-                     "tested-by":  "module-export.ahk; module-basic.ahk; module-import.ahk; module-scoped-import.ahk; module-object-members.ahk; module-extends.ahk; module-wildcard-own-vars.ahk; ModuleTests.FileIdentity; ModuleTests.SearchPaths; ModuleTests.ImportDiagnostics; ModuleTests.ImportDirectiveOrder; directive-csharp-modules.ahk; ParserTests.DistinctCaseModuleSearchDirectories; CompiledUnitGraphTests"
+                     "notes":  "Imports modules or names with shared variable storage. Function imports are lexical and reject the Export modifier and conflicting declarations in the same scope, including locals and parameters; class and block imports are Keysharp extensions. Imported files load recursively, preserving load-time hotkey and hotstring directive order. Empty specifiers, __Init and unqualified submodule names retain the current file module and its textual includes when __Main or AHK is reopened. Lookup searches the directive file directory, current file-module directory and main script directory, then AhkLibPath or the default library directories. Relative AhkLibPath entries and A_LineFile use the module root file. A:B names a nested module, quoted or not, a Keysharp extension. Accepts compiled Keysharp .cks artifacts and explicitly named .dll artifacts, with matching creator version and compiled-program format; .cks fallback follows source lookup across all directories. Each artifact path keeps its own closed dependency graph. Binary imports cannot be transpiled to an editable C# project.",
+                     "tested-by":  "module-export.ahk; module-basic.ahk; module-import.ahk; module-scoped-import.ahk; module-object-members.ahk; module-extends.ahk; module-wildcard-own-vars.ahk; ModuleTests.FileIdentity; ModuleTests.SearchPaths; ModuleTests.ImportDiagnostics; ModuleTests.ImportDirectiveOrder; directive-csharp-modules.ahk; ParserTests.DistinctCaseModuleSearchDirectories; CompiledUnitGraphTests; module-file-context.ahk; ModuleTests.FileModuleContext"
                  },
                  {
                      "category":  "Environment/System",
@@ -392,8 +392,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Starts or reopens a file-local module; A:B declares a nested module, a Keysharp extension. Launch bodies follow dependency and definition order; other bodies start on use once their caller's bootstrap chain and the module's own setup allow it.",
-                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; module-order.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners; module-first-use-fields.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.InitializationWorker; ModuleTests.LaunchDefinitionOrder; ModuleTests.LaunchDependencyOrder; ModuleTests.LaunchCycleOrder; ModuleTests.LaunchFileDefinitionOrder; ModuleTests.InitializationInlineAccess; ModuleTests.LaunchAhkDependencyOrder; ModuleTests.LaunchSchedule; ModuleStartupBoundaryTests"
+                     "notes":  "Starts or reopens a file-local module. Reopening __Main or AHK changes the declaration destination without changing the current file module; A:B declares a nested module, a Keysharp extension. Launch bodies follow dependency and definition order; other bodies start on use once their caller's bootstrap chain and the module's own setup allow it.",
+                     "tested-by":  "module-basic.ahk; module-import.ahk; module-object-members.ahk; module-body-thread.ahk; module-order.ahk; ModuleTests.FileIdentity; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults; RuntimeImportLifecycleTests.AhkAliasesKeepSealedLibraryOwners; module-first-use-fields.ahk; ModuleTests.InitializationThreadLimit; ModuleTests.InitializationConstructorFailure; ModuleTests.InitializationWorker; ModuleTests.LaunchDefinitionOrder; ModuleTests.LaunchDependencyOrder; ModuleTests.LaunchCycleOrder; ModuleTests.LaunchFileDefinitionOrder; ModuleTests.InitializationInlineAccess; ModuleTests.LaunchAhkDependencyOrder; ModuleTests.LaunchSchedule; ModuleStartupBoundaryTests; module-file-context.ahk; ModuleTests.FileModuleContext"
                  },
                  {
                      "category":  "Environment/System",
@@ -425,7 +425,7 @@
                      "linux_x11":  "unknown",
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
-                     "notes":  "Loads source or compatible .cks/.dll modules and returns their shared object; calls from a bootstrap chain defer new entry bodies until that chain finishes setup. Other imports start their new entry bodies normally; already-loaded modules retain their state.",
+                     "notes":  "Loads source or compatible .cks/.dll modules and returns their shared object; calls from a bootstrap chain defer new entry bodies until that chain finishes setup. Other imports start their new entry bodies normally; already-loaded modules retain their state. Runtime name lookup uses the logical caller root, then a root matching its physical source file, then __Main; static #Import instead retains its lexical file-module context.",
                      "tested-by":  "ModuleTests.ImportSourceLifecycle; ModuleTests.ImportLoadedAhkDefaults; ModuleTests.ImportSourceErrors; RuntimeImportHostTests; RuntimeImportLifecycleTests; ModuleTests.StartupNestedImport; ModuleTests.StartupImportUsesLoadedModule"
                  },
                  {
@@ -3034,17 +3034,6 @@
                      "linux_wayland":  "unknown",
                      "macos":  "unknown",
                      "notes":  "Read-only canonical module object of the active script execution context, including #Module; reading it does not start a body. Script bodies and functions use their own context; CLR static setup inherits the caller's.",
-                     "tested-by":  "module-context.ahk"
-                 },
-                 {
-                     "category":  "Environment/System",
-                     "feature":  "A_FileModule",
-                     "syntax":  "A_FileModule",
-                     "windows":  "full",
-                     "linux_x11":  "unknown",
-                     "linux_wayland":  "unknown",
-                     "macos":  "unknown",
-                     "notes":  "Read-only initial module of the active source import group; reading it does not start a body. #Includes share that root; script bodies and functions use their own group, but CLR static setup inherits the caller's context.",
                      "tested-by":  "module-context.ahk"
                  },
                  {

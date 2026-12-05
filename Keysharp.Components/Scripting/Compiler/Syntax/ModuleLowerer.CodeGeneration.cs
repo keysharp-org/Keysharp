@@ -813,9 +813,6 @@ namespace Keysharp.Compilation.Syntax
 
 		private bool IsScopeVariable(string lower) => _scope != null && _scope.Find(lower).Storage != VarStorage.None;
 
-		private bool IsFileModuleBuiltin(string name) => ResolvedReferenceTarget(name, Bind(name))?.Builtin is System.Reflection.PropertyInfo
-			{ DeclaringType: var owner, Name: nameof(Keysharp.Builtins.Accessors.A_FileModule) } && owner == typeof(Keysharp.Builtins.Accessors);
-
 		// What a module name resolves to: the first of a function, class or import the module binds, a variable it
 		// declares, a global built-in function or class, and a member a `{ * }` import of a built-in module supplies.
 		private readonly record struct ModuleName(string Function = null, ClassDecl Class = null, ImportRef? Import = null, string Variable = null,
@@ -1840,8 +1837,6 @@ namespace Keysharp.Compilation.Syntax
 					return Inv(Access("Keysharp.Runtime.Script.GetSourceLine"), SiteLocation(n));
 				case "a_linefile" when !IsScopeVariable("a_linefile"):
 					return Inv(Access("Keysharp.Runtime.Script.GetSourceFile"), SiteLocation(n));
-				case "a_filemodule" when IsFileModuleBuiltin(lower):
-					return Inv(Access("Keysharp.Runtime.Script.GetSourceModule"), SiteLocation(n));
 				// AutoHotkey evaluates a parameter default in the CALLER's frame, so A_ThisFunc there names
 				// the caller -- a name this lowering cannot know, since the default runs in the callee's
 				// prologue. Fold it to "", AutoHotkey's own answer for a top-level call, rather than leave

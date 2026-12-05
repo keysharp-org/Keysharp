@@ -475,7 +475,6 @@ public static partial class CompiledUnitFormat
 		WriteText(writer, file.Name);
 		WriteText(writer, file.LineFile);
 		WriteText(writer, file.LookupPath);
-		WriteAddress(writer, file.FileModule);
 		writer.Write(file.HasText);
 	}
 
@@ -485,7 +484,6 @@ public static partial class CompiledUnitFormat
 		Name = ReadText(reader),
 		LineFile = ReadText(reader),
 		LookupPath = ReadText(reader),
-		FileModule = ReadAddress(reader),
 		Text = reader.ReadBoolean() ? "" : null,
 	};
 

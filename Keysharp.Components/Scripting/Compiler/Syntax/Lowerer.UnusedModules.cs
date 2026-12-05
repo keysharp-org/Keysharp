@@ -26,8 +26,6 @@ namespace Keysharp.Compilation.Syntax
 				return;
 			}
 
-			var fileModules = modules.Select(module => module.UnitGroup).Distinct()
-				.ToDictionary(group => _sourceFiles.IndexOf(group.Path ?? _scriptPath), group => group.Root);
 			var referenced = new HashSet<ModuleInfo>(ReferenceEqualityComparer.Instance);
 			void Reference(ModuleInfo module)
 			{
@@ -51,12 +49,11 @@ namespace Keysharp.Compilation.Syntax
 					foreach (var (name, alias) in NamedImports(import.Named))
 						if (name != "*") Add(alias);
 				}
-				ModuleSource Identity(MemberBinding binding, Node site) => binding?.Builtin switch
+				ModuleSource Identity(MemberBinding binding) => binding?.Builtin switch
 				{
 					Type type when type == typeof(Keysharp.Runtime.Module) => new(BuiltinType: type),
-					System.Reflection.PropertyInfo { DeclaringType: var owner, Name: var name } when owner == typeof(Keysharp.Builtins.Accessors)
-						=> name == nameof(Keysharp.Builtins.Accessors.A_ThisModule) ? new(module)
-							: name == nameof(Keysharp.Builtins.Accessors.A_FileModule) ? new(fileModules[_sourceFileModules[SiteOf(site)]]) : null,
+					System.Reflection.PropertyInfo { DeclaringType: var owner, Name: nameof(Keysharp.Builtins.Accessors.A_ThisModule) }
+						when owner == typeof(Keysharp.Builtins.Accessors) => new(module),
 					_ => null,
 				};
 				IEnumerable<ModuleSource> Objects(Expr expression)
@@ -68,7 +65,7 @@ namespace Keysharp.Compilation.Syntax
 					else if (expression is NameExpr name)
 					{
 						var bound = module.Bindings.GetValueOrDefault(name.Name) ?? ResolveMemberBinding(AhkSource, name.Name);
-						if ((bound?.ImportedModule ?? Identity(bound, expression)) is { } source) yield return source;
+						if ((bound?.ImportedModule ?? Identity(bound)) is { } source) yield return source;
 						foreach (var import in module.AllImports)
 						{
 							if (ImportSource(import) is not { } importedSource) continue;
@@ -77,7 +74,7 @@ namespace Keysharp.Compilation.Syntax
 								if (StringComparer.OrdinalIgnoreCase.Equals(alias, name.Name))
 								{
 									var importedBinding = ResolveMemberBinding(importedSource, importedMember);
-									if ((importedBinding?.ImportedModule ?? Identity(importedBinding, expression)) is { } imported) yield return imported;
+									if ((importedBinding?.ImportedModule ?? Identity(importedBinding)) is { } imported) yield return imported;
 								}
 						}
 					}
@@ -85,7 +82,7 @@ namespace Keysharp.Compilation.Syntax
 						foreach (var owner in Objects(member.Target))
 						{
 							var binding = ResolveMemberBinding(owner, member.Name);
-							if ((NestedChild(owner, member.Name) ?? binding?.ImportedModule ?? Identity(binding, expression)) is { } nestedModule) yield return nestedModule;
+							if ((NestedChild(owner, member.Name) ?? binding?.ImportedModule ?? Identity(binding)) is { } nestedModule) yield return nestedModule;
 						}
 				}
 				bool OwnCall(Expr expression) => expression is GroupExpr group ? OwnCall(group.Inner)

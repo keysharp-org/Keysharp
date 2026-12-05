@@ -12,10 +12,8 @@ namespace Keysharp.Compilation.Syntax
 		// order the lowering meets them.
 		private readonly OrderedDictionary<string, string> _sourceFiles = new(SourcePathComparer);
 		private readonly List<SourceSite> _sourceSites = [default];
-		private readonly List<int> _sourceFileModules = [0];
-		internal IReadOnlyList<int> SourceFileModules => _sourceFileModules;
 		private readonly Dictionary<ProgramNode, ProgramPlacement> _programPlacements = new(ReferenceEqualityComparer.Instance);
-		private readonly record struct ProgramPlacement(int SiteOffset, long OrderOffset, int InclusionOffset);
+		private readonly record struct ProgramPlacement(int SiteOffset, long OrderOffset, int InclusionOffset, ModuleGroup FileGroup = null);
 		private readonly List<ModuleSourceName> _moduleSourceNames = [];
 		private readonly List<SourceDllLoad> _sourceDllLoads = [];
 		public SourceMetadata SourceMetadata => new()
@@ -32,7 +30,6 @@ namespace Keysharp.Compilation.Syntax
 			_lastSourceOrder += prog.LastSourceOrder;
 			// A group's root file is listed even when no site falls in it, so a unit can name its member files.
 			if (!_sourceFiles.ContainsKey(file)) _sourceFiles.Add(file, text);
-			var fileModule = _sourceFiles.IndexOf(file);
 
 			// Consecutive sites are mostly in one file, so a file is looked up only where it changes.
 			var sites = prog.SourceSites;
@@ -54,7 +51,6 @@ namespace Keysharp.Compilation.Syntax
 					}
 				}
 				_sourceSites.Add(new SourceSite(index, site.Line, site.Column));
-				_sourceFileModules.Add(fileModule);
 			}
 		}
 

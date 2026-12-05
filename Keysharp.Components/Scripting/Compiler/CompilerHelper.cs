@@ -707,7 +707,6 @@ namespace Keysharp.Compilation
 			compilation.ModuleClasses = build(lowerer);
 			compilation.ProjectSettings = lowerer.ProjectSettings;
 			compilation.SourceMetadata = lowerer.SourceMetadata;
-			compilation.SourceFileModules = lowerer.SourceFileModules;
 			compilation.ScopeSites = lowerer.ScopeSites;
 			compilation.ScopeAliases = lowerer.ScopeAliases;
 			compilation.LoweringInputs = lowerer.LoweringInputs;

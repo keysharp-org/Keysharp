@@ -891,12 +891,8 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `A_ThisModule` is a read-only global variable returning the canonical module object of the active script execution context, including its `#Module` section.
 		+ A script body or function uses its own module context.
 		+ Reading it does not start the module.
-	+ `A_FileModule` is a read-only global variable returning the initial module of the active source import group.
-		+ Textual `#Include` files share the including group's root.
-		+ Script bodies and functions in an imported source file which reopens `__Main` or `AHK` retain that source group's root.
-		+ Reading it does not start the module.
-	+ CLR static field initializers and static constructors inherit the caller's active module and source-group context.
-		+ A lazy library first used by `__Main` can capture `__Main` through `A_ThisModule` and `A_FileModule`; if its `#Startup` prepares it, those values can instead identify the library.
+	+ CLR static field initializers and static constructors inherit the caller's active module context.
+		+ A lazy library first used by `__Main` can capture `__Main` through `A_ThisModule`; if its `#Startup` prepares it, those values can instead identify the library.
 		+ Put initialization which depends on the declaring module's context in its script body.
 	+ `Module.HasStarted(Mod)` returns true once the module's body begins, before its first statement.
 		+ It stays true while the body runs and after success, an intentional `Exit`, failure or a runtime import reopening the module.
@@ -948,13 +944,14 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `A_Timers` returns a snapshot `Array` of live `Timer` objects for enabled timers on the calling real thread, in registration order.
 	+ `A_Modules` returns a `Map` of every module object to its qualified name, such as `Parent:Child`: the script's own, nested ones included, and the built-in ones.
 	+ `Module.Import(ModuleName)` loads a source module or compiled Keysharp module artifact at runtime and returns its module object.
-		+ Names and file lookup follow `#Import`; loaded files retain their classes and state when their files change or disappear.
+		+ Relative file lookup begins in the calling source file's directory; loaded files retain their classes and state when their files change or disappear.
 		+ Source imports can reopen `__Main` and `AHK`; only newly loaded code performs startup and declaration setup.
 		+ When no bootstrap deferral applies, the requested module, other launch-selected modules and new sections reopening already-started modules run their bodies before the import returns; other new modules wait for first use.
 		+ An import made by a bootstrap chain completes loading and setup, but its body requests wait for that chain's outermost setup to finish.
 		+ Existing references to the application's AHK module also see names added by runtime source imports.
 		+ Loading a new source or compiled module requires the compiler component, which executable compilation includes when it sees a `Module.Import` call.
 		+ Source hosts, compiled hosts and `RunScript` children retain their original program image for references without recompiling the host.
+		+ Runtime name lookup first uses the logical caller's root module, then a file module matching the physical source file, then `__Main`. It does not retain static `#Import`'s lexical file-module context when code reopens a module from another file.
 		+ A source library can supply the application's `#Module AHK`, even if the main file does not declare one. Existing references to the application's AHK object also follow its first declaration by a runtime import.
 		+ Source first loaded by a compiled module retains that module's dependency lookup for later imports, while sharing the application's AHK module. The source file is shared by path, so its first load determines which dependency instances it uses.
 		+ Package dependencies are checked before loading new script assemblies. If loading fails, the import retries compilation once with cached images bypassed before reporting the failure.
@@ -1454,7 +1451,9 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ A resolved file is imported once: equivalent specifiers such as `"Lib"` and `"./Lib.ahk"` share one module object and variable store. Each imported file has its own group of module names, so separate files may define the same module name. File paths compare without case on Windows and macOS, and with case on Linux; identifier names use the rule above.
 			+ Imports also accept compiled Keysharp artifacts produced by `--compile`: `.cks` files and explicitly named `.dll` files. After ordinary source lookup fails in all search directories, the same search is repeated with `.cks` appended; there is no implicit `.dll` fallback. The artifact must match the runtime's Keysharp version and compiled-program format; rebuild it when either changes. An arbitrary .NET assembly is not a module artifact, and a selected invalid or incompatible artifact is an error rather than a request to rebuild neighboring source.
 			+ A compiled artifact keeps its dependencies as a closed graph: their classes and state are separate from copies imported as source or carried by another artifact. Repeated imports of the same artifact path share its modules and run their startup and bodies once; different artifact paths have separate instances even if their bytes match. These rules also apply to `Module.Import`. A script which imports a compiled artifact cannot be transpiled to an editable C# project; import its source for that output.
-			+ `#Import "Path:ModuleName"` selects a module in another file's group, while `#Import ":ModuleName"` selects one in the current group. `__Init` names the group's initial module and `__Main` names the main script module. File lookup begins in the directory of the source file containing the import, including when that source was included with `#Include`.
+			+ `#Import "Path:ModuleName"` selects a module in another file's group, while `#Import ":ModuleName"` selects one in the current group. File lookup begins in the directory of the source file containing the import, including when that source was included with `#Include`.
+			+ The current file module consists of the root script being parsed and its textual `#Include` files. Reopening `__Main` or `AHK` changes the declaration destination without changing this context.
+			+ `#Import ""`, `#Import ":"` and `#Import __Init` select that file module's initial module. An unqualified import of `Name` selects the module that `#Module Name` would reopen. `__Main` names the main script module.
 			+ `#Module A:B` declares or reopens the module `B` nested in `A`, creating `A` if needed, and `#Import A:B` imports it by that path, binding the leaf `B` when unquoted. A nested module is a member of its parent only when the parent imports it.
 			+ `"a:b:c"` is the file `a`, its module `b` and that module's nested module `c`, where AutoHotkey reads the path `a:b` and the sub-module `c`. A path ending in `:name`, such as the drive-relative `C:Lib`, is written with its extension: `"C:Lib.ahk:Sub"`.
 			+ `AhkLibPath` supplies semicolon-separated additional directories shared by imports and library includes. Imports always search the source file's directory, module-root directory and main script directory first; library includes retain module-root/Lib and main-script/Lib. If `AhkLibPath` is empty, the remaining defaults are Documents/Keysharp/Lib, Documents/AutoHotkey/Lib and the executable's Lib directory. Relative entries and `%A_LineFile%` are based on the module's root file, including for named modules in that group.

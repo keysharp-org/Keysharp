@@ -55,6 +55,7 @@ public partial class ModuleTests : TestRunner
 		});
 		Assert.That(compilation.Success, Is.True, compilation.ErrorText);
 		var graph = CompiledUnitFormat.Unpack(CompiledUnitFormat.Pack(compilation.CompiledGraph));
+		ScriptExecutionState.SourcePath = Path.Combine(path, "module-context.ahk");
 		Assert.That(RunGraph(graph), Is.EqualTo("pass"));
 	}
 

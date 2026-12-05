@@ -328,7 +328,7 @@ namespace Keysharp.Compilation.Syntax
 			_includeDir = includeDir;
 			var callerModule = LoadHost(host, ahk, caller);
 
-			// The import resolves as a directive of the importing file would, so what is reached from there is reused.
+			// Runtime imports use the caller's module context, starting file lookup in the calling source file's directory.
 			var importerFile = string.IsNullOrEmpty(importer) || importer == "*" ? null : System.IO.Path.GetFullPath(importer);
 			var importerModule = callerModule ?? (importerFile != null && _hostFiles.TryGetValue(importerFile, out var loaded) ? loaded : null);
 			var directive = new ImportDirective("\"" + moduleName + "\"", moduleName, null, null, quoted: true, reExport: false);

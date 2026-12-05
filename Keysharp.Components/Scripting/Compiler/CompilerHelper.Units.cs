@@ -690,31 +690,22 @@ public partial class CompilerHelper
 			warnings.Add(warning with { Site = warning.Site == 0 ? 0 : local[warning.Site] });
 		}
 		// Loops rather than LINQ over value types, which a first compile in a process would have to JIT.
-		var fileLocal = new Dictionary<(int File, int Root), int>();
+		var fileLocal = new Dictionary<int, int>();
 		var files = new List<SourceFile>();
 		var groupFiles = 0;
-		void AddFile(int file, int root)
+		void AddFile(int file)
 		{
-			if (file < 0 || !fileLocal.TryAdd((file, root), files.Count)) return;
-			var group = Array.IndexOf(plan.GroupFiles, root);
-			var place = places[plan.Groups[group].Root];
-			var slot = -1;
-			if (place.Instance != unit.Index && !unit.SlotOf.TryGetValue(place.Instance, out slot))
-			{
-				unit.SlotOf.Add(place.Instance, slot = unit.Slots.Count);
-				unit.Slots.Add(place.Instance);
-			}
-			files.Add(source.Files[file] with { FileModule = new(slot, place.Slot, place.TypeName) });
+			if (file >= 0 && fileLocal.TryAdd(file, files.Count)) files.Add(source.Files[file]);
 		}
 		foreach (var group in unit.Groups)
 		{
-			AddFile(plan.GroupFiles[group], plan.GroupFiles[group]);
+			AddFile(plan.GroupFiles[group]);
 			if (plan.GroupFiles[group] >= 0) groupFiles++;
 		}
-		for (var i = 1; i < sites.Count; i++) AddFile(source.Sites[sites[i]].FileIndex, compilation.SourceFileModules[sites[i]]);
+		for (var i = 1; i < sites.Count; i++) AddFile(source.Sites[sites[i]].FileIndex);
 		var unitSites = new SourceSite[sites.Count];
 		for (var i = 1; i < unitSites.Length; i++)
-			unitSites[i] = source.Sites[sites[i]] with { FileIndex = fileLocal[(source.Sites[sites[i]].FileIndex, compilation.SourceFileModules[sites[i]])] };
+			unitSites[i] = source.Sites[sites[i]] with { FileIndex = fileLocal[source.Sites[sites[i]].FileIndex] };
 		var groupFileIndexes = new int[groupFiles];
 		for (var i = 0; i < groupFileIndexes.Length; i++) groupFileIndexes[i] = i;
 		var typeNames = unit.Modules.ToDictionary(module => Keywords.MainClassName + "+" + module.Replace('.', '+'), module => places[module].TypeName, StringComparer.Ordinal);
