@@ -281,7 +281,7 @@ public class RunnerTests : TestRunner
 		var result = TestProcess.Run(TestProcess.Launcher, directory, ["/ErrorStdOut", name, "argument"]);
 		Assert.That(result.ExitCode, Is.Zero, result.Error);
 		Assert.That(served.Wait(10000), Is.True, "the script did not connect three times");
-		Assert.That(served.Result, Is.EqualTo($"read|{Path.Combine(directory, name)}|argument"));
+		Assert.That(served.Result, Is.EqualTo($"read|{FilePaths.CanonicalPath(Path.Combine(directory, name))}|argument"));
 		Assert.That(File.Exists(Path.Combine(directory, name + "-missing")), Is.False);
 	}
 
