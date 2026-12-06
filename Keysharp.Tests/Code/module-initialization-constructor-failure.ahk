@@ -9,13 +9,12 @@
 
 BodyCount := 0
 ErrorCount := 0
-Module.Start(Prepared)
+Requested := Prepared
 if Prepared.Value != "ready"
     throw Error("A successful early return skipped the module body")
 Critical()
 SetTimer(CheckFailure, -10)
-Module.Start(Broken)
-
+Requested := Broken
 RecordConstructorFailure(Failure, Mode) {
     global ErrorCount
     if Failure.Message != "ctor-failed"
@@ -26,7 +25,7 @@ RecordConstructorFailure(Failure, Mode) {
 
 CheckFailure() {
     global BodyCount, ErrorCount
-    FileAppend(BodyCount == 0 && ErrorCount == 1 && !Module.HasStarted(Broken)
+    FileAppend(BodyCount == 0 && ErrorCount == 1
         ? "pass" : "fail: a failed type initializer ran the module body", "*")
     ExitApp()
 }

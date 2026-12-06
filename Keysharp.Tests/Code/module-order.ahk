@@ -6,7 +6,7 @@
 
 ; =========================
 ; module-order.ahk
-; A module's body runs once, at the first use of one of its variables, functions or classes. [Keysharp]
+; A module's body runs once, at its first reference or use of a variable, function or class. [Keysharp]
 ; =========================
 
 ; MainReady is implicitly visible to other modules through the __Main module object.
@@ -27,12 +27,12 @@ MainReady := 1
 ; ---- An explicit startup request ran the module body before this one.
 AssertEq(Trace.Log, "Boot,", A_LineNumber)
 
-; ---- Importing a module, or holding its object, is no use of it.
+; ---- Importing a module leaves its body pending; evaluating its object starts it.
 Held := Z
 AssertEq(Type(Held), "Module", A_LineNumber)
-AssertEq(Trace.Log, "Boot,", A_LineNumber)
+AssertEq(Trace.Log, "Boot,Z,W,", A_LineNumber)
 
-; ---- Reading a variable starts its module. Z's body uses W, which starts inside it.
+; ---- Z's body uses W, which starts inside it.
 AssertEq(Z.Observed, "W executed", A_LineNumber)
 AssertEq(Trace.Log, "Boot,Z,W,", A_LineNumber)
 
@@ -86,7 +86,7 @@ Add(Name) {
 
 #Module Boot
 #import Trace
-#Startup Module.Start(A_ThisModule)
+#Startup A_ThisModule
 Trace.Add("Boot")
 
 #Module W

@@ -11,9 +11,10 @@ public partial class ModuleTests
 			+ "#Module __Main\nFileAppend(\"extension,\", \"*\")\n");
 		File.WriteAllText(Path.Combine(directory, "Inner.ahk"), ImportHeader + """
 			#Startup FileAppend("inner-startup,", "*")
+			BodyReady := true
 			FileAppend("inner-body,", "*")
 			CheckPending() {
-			    if Module.HasStarted(A_ThisModule)
+			    if IsSet(BodyReady)
 			        throw Error("A nested import ran its body during startup")
 			}
 			""");
@@ -21,15 +22,16 @@ public partial class ModuleTests
 			{{(worker ? "#Import __Main as Main\n#Import Ks { A_RealThread, RealThread }" : "")}}
 			#Startup Bootstrap()
 			{{(worker ? "if A_RealThread == RealThread.Main\n    throw Error(\"A worker import ran on the main thread\")" : "")}}
+			BodyReady := true
 			FileAppend("outer-body,", "*")
 			Bootstrap() {
 			    FileAppend("outer-startup,", "*")
 			    Inner := Module.Import("Inner")
-			    Module.Start(Inner)
+			    Requested := Inner
 			    Inner.CheckPending()
-			    Module.Start(A_ThisModule)
-			    if Module.HasStarted(Inner) || Module.HasStarted(A_ThisModule)
-			        throw Error("Module.Start bypassed startup deferral")
+			    Requested := A_ThisModule
+			    if IsSet(BodyReady)
+			        throw Error("A module reference bypassed startup deferral")
 			    FileAppend("outer-end,", "*")
 			    {{(worker ? "if !Main.WaitForMain()\n        throw Error(\"The worker took over main's launch\")" : "")}}
 			}
@@ -54,14 +56,12 @@ public partial class ModuleTests
 			FileAppend("main-body,", "*")
 			{{(worker ? "if A_RealThread != RealThread.Main\n    throw Error(\"Main launched on a worker\")\nReleaseWorker()\nAwait(Worker.Task)" : "")}}
 			Bootstrap() {
-			    {{(worker ? "global Worker := RealThread(LoadOuter)\n    if !WaitForWorker()\n        throw Error(\"The worker did not enter startup\")" : "Outer := Module.Import(\"Outer\")\n    if Module.HasStarted(Outer)\n        throw Error(\"An import ran its body before the last startup expression\")")}}
+			    {{(worker ? "global Worker := RealThread(LoadOuter)\n    if !WaitForWorker()\n        throw Error(\"The worker did not enter startup\")" : "Outer := Module.Import(\"Outer\")")}}
 			}
 			{{workerHelpers}}
 			""" : """
 			FileAppend("main-before,", "*")
 			Outer := Module.Import("Outer")
-			if !Module.HasStarted(Outer)
-			    throw Error("An ordinary import returned before its entry body")
 			FileAppend("main-after,", "*")
 			"""));
 		Assert.That(RunScript(main, "module_startup_nested_import", true, false), Is.EqualTo(duringLaunch
@@ -79,14 +79,13 @@ public partial class ModuleTests
 			#Startup Bootstrap()
 			FileAppend("plugin-body,", "*")
 			Bootstrap() {
-			    if !Module.HasStarted(Main)
+			    if !Main.BodyReady
 			        throw Error("Startup reset a running module")
 			    Main.CheckTimer()
 			    Pending := Main.GetPending()
 			    Pending.CheckPending()
-			    Module.Start(Pending)
-			    if Module.HasStarted(Pending)
-			        throw Error("Startup ran a previously loaded lazy body")
+			    Requested := Pending
+			    Pending.CheckPending()
 			    FileAppend("plugin-startup,", "*")
 			}
 			""");
@@ -94,8 +93,10 @@ public partial class ModuleTests
 		File.WriteAllText(main, ImportHeader + "#SingleInstance Off\n" + """
 			#Import Pending
 			#Import TimerLazy
+			BodyReady := true
+			PendingReady := false
 			Module.Import("Plugin")
-			if !Module.HasStarted(Pending) || Observed != 42
+			if !PendingReady || Observed != 42
 			    throw Error("A deferred body request was lost")
 			FileAppend("pass", "*")
 			GetPending() => Pending
@@ -114,9 +115,12 @@ public partial class ModuleTests
 			#Module TimerLazy
 			Value := 42
 			#Module Pending
+			#Import __Main as Main
+			BodyReady := true
+			Main.PendingReady := true
 			FileAppend("pending-body,", "*")
 			CheckPending() {
-			    if Module.HasStarted(A_ThisModule)
+			    if IsSet(BodyReady)
 			        throw Error("Cross-module startup access ran a body")
 			}
 			""");
@@ -136,22 +140,19 @@ public partial class ModuleTests
 			FileAppend("fail bad body ran", "*")
 			Fail() {
 			    Module.Import("Good")
-			    Module.Start(Main.GetOther())
+			    Main.GetOther()
 			    throw Error("bootstrap failed")
 			}
 			""");
 		var main = Path.Combine(directory, "main.ahk");
 		File.WriteAllText(main, ImportHeader + "#SingleInstance Off\n" + $$"""
 			#Import Other
+			#Startup OtherReady := false
 			{{(catchInStartup ? "#Startup TryBad()" : "TryBad()")}}
-			if Module.HasStarted(Other) != {{(catchInStartup ? "true" : "false")}}
+			if OtherReady != {{(catchInStartup ? "true" : "false")}}
 			    throw Error("A caught failure did not preserve the enclosing chain's requests")
 			Good := Module.Import("Good")
-			if Module.HasStarted(Good)
-			    throw Error("A failed bootstrap drained deferred bodies")
-			Module.Start(Good)
-			if !Module.HasStarted(Good)
-			    throw Error("A failed bootstrap lost a completed nested import")
+			Requested := Good
 			FileAppend("pass", "*")
 			GetOther() => Other
 			TryBad() {
@@ -163,6 +164,8 @@ public partial class ModuleTests
 			    }
 			}
 			#Module Other
+			#Import __Main { OtherReady }
+			OtherReady := true
 			FileAppend("other-body,", "*")
 			""");
 		Assert.That(RunScript(main, "module_startup_import_failure", true, false),

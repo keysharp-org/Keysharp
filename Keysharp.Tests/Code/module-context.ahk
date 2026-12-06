@@ -18,8 +18,8 @@ CheckPendingContext() {
     for PendingIdentity in [A_ThisModule, CurrentModule, Builtins.A_ThisModule, %"A_ThisModule"%,
         Main.LibraryMainContext(), Builtins.LibraryAhkContext(), Library.InlineModule,
         Main.LibraryMainInlineModule, Builtins.LibraryAhkInlineModule] {
-        if Module.HasStarted(PendingIdentity)
-            throw Error("A module context read started a pending body")
+        if !(PendingIdentity is Module)
+            throw Error("A module context read did not return a module")
     }
     if Library.BodyRuns() != 0
         throw Error("A module context read ran the library's body")

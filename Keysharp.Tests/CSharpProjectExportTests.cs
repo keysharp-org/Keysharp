@@ -43,7 +43,7 @@ public class CSharpProjectExportTests : TestRunner
 		+ "#Module Extra:Inner\nInnerValue() => \"inner\"\n"
 		+ "#Module AHK\nAhkValue() => \"ahk\"\n";
 
-	private const string Expected = "startup-lib,startup-main,auto-lib,auto-main,from-lib,1,2,2,square:shape,inline-cs,3,aBc,extra,inner,ahk,"
+	private const string Expected = "startup-lib,startup-main,auto-main,auto-lib,from-lib,1,2,2,square:shape,inline-cs,3,aBc,extra,inner,ahk,"
 		+ "resource-data,resource-code-data,resource-resx-data,resource-license-data,resource-culture-data,compiled,20";
 
 	private const string Package = OwnedPackageFeed.Directive
@@ -132,7 +132,7 @@ public class CSharpProjectExportTests : TestRunner
 			Assert.That(Directory.GetFiles(runtime, "*", SearchOption.AllDirectories).Select(Path.GetFileName).Intersect(
 				["Keysharp.exe", "Keysharp.dll", "Keysharp.Components.Scripting.Parser.dll", "Keysharp.Components.Scripting.Compiler.dll"],
 				StringComparer.OrdinalIgnoreCase), Is.Empty);
-			var expected = Expected.Replace("auto-lib,", "auto-lib,packaged,");
+			var expected = Expected.Replace("auto-main,", "packaged,auto-main,");
 			Assert.That(BuildAndRun(project, runtime), Is.EqualTo(expected));
 			// The launcher runs the built assembly as it runs a .cks.
 			var built = Directory.GetFiles(Path.Combine(project, "bin"), "main.dll", SearchOption.AllDirectories).Single();
@@ -181,7 +181,7 @@ public class CSharpProjectExportTests : TestRunner
 			}
 			var runtime = RuntimeOnly(project, Path.Combine(root, "runtime"));
 			const string refresh = "Refresh this fixture with scripts/refresh-export-guard.ps1.\n";
-			Assert.That(BuildAndRun(project, runtime, failureHint: refresh), Is.EqualTo("startup-lib,startup-main,auto-lib,auto-main,3,6,ba,rect:6,shape:0,2,2,2,x1y2,a+b+c,key42,ABC,"
+			Assert.That(BuildAndRun(project, runtime, failureHint: refresh), Is.EqualTo("startup-lib,startup-main,auto-main,auto-lib,3,6,ba,rect:6,shape:0,2,2,2,x1y2,a+b+c,key42,ABC,"
 				+ "lib failure@35+finally,12,get:Anything,call:Do2,42,3.14,Float,compiled"), refresh);
 		}
 		finally { DeleteRoot(root); }
@@ -308,13 +308,13 @@ public class CSharpProjectExportTests : TestRunner
 				+ (ownPackage ? " \"|\" PackageValue()" : "") + "\n#CSharp\n"
 				+ "public static object Identity() => global::Keysharp.CompiledMain.Program.Module_Holder.held;\n#EndCSharp\n");
 			File.WriteAllText(Path.Combine(source, "Holder.ahk"), "#Warn StdOut\n#Warn All, StdOut\n#Import HeldTarget as Held\n"
-				+ "throw Error(\"Reading an import identity started its holder\")\n#Module HeldTarget\n"
-				+ "throw Error(\"Reading an import identity started its target\")\n");
+				+ "#Import __Main as Host\nHost.HolderRuns += 1\nReady := true\n#Module HeldTarget\n"
+				+ "#Import __Main as Host\nHost.TargetRuns += 1\nReady := true\n");
 			var main = Path.Combine(source, "main.ahk");
 			File.WriteAllText(main, Directives + "#NoTrayIcon\n#SingleInstance Off\n#App { ConsoleApp: true }\nclass Parent {\n Value() => 41\n}\n"
-				+ "#Import \"Holder.ahk\" as Holder\nplugin := Module.Import(\"" + plugin.Replace('\\', '/') + "\")\n"
-				+ "if plugin.Identity() != Holder.Held || Module.HasStarted(Holder) || Module.HasStarted(Holder.Held)\n"
-				+ "    throw Error(\"Reading an imported module identity started a module\")\nFileAppend(plugin.Value(), \"*\")\n");
+				+ "#Startup HolderRuns := 0\n#Startup TargetRuns := 0\n#Import \"Holder.ahk\" as Holder\nplugin := Module.Import(\"" + plugin.Replace('\\', '/') + "\")\n"
+				+ "Identity := plugin.Identity()\nif HolderRuns != 1 || TargetRuns != 1 || Identity != Holder.Held\n"
+				+ "    throw Error(\"Reading an imported module identity did not start its modules\")\nFileAppend(plugin.Value(), \"*\")\n");
 			var project = Path.Combine(root, "project");
 			Assert.That(Export(main, project), Is.Null);
 			Assert.That(BuildAndRun(project, RuntimeOnly(project, Path.Combine(root, "runtime"))),

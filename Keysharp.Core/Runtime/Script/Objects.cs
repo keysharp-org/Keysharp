@@ -10,6 +10,13 @@ namespace Keysharp.Runtime
 		// Callers meeting at one class register it once, and a class which has its entries keeps them.
 		internal static readonly Lock classRegistration = new();
 
+		/// <summary>Evaluates a module reference, requesting its body after setup when bootstrap is running.</summary>
+		public static object ReadModule(object value)
+		{
+			if (value is Module module) TheScript.Units.UseModule(module.ModuleType, force: true);
+			return value;
+		}
+
 		public static Class ReadClass(Type type)
 		{
 			var found = TheScript.Vars.Statics.TryGetValue(type, out var cls);

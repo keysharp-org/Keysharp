@@ -716,7 +716,7 @@ namespace Keysharp.Compilation.Syntax
 					continue;
 				}
 				// A built-in module's object is cached in a field.
-				ExpressionSyntax ModuleObj() => BuiltinModuleType(source) is { } type ? BuiltinFieldRef(type) : ModuleObjectExpr(source);
+				ExpressionSyntax ModuleObj() => BuiltinModuleType(source) is { } type ? BuiltinFieldRef(type) : ReadModule(ModuleObjectExpr(source));
 
 				// Each name keeps the spelling it is imported by.
 				if (im.BindingName is { } bound)
@@ -873,7 +873,8 @@ namespace Keysharp.Compilation.Syntax
 			return id;
 		}
 
-		private ExpressionSyntax BuiltinFieldRef(System.Reflection.MemberInfo member) => ModuleField(BuiltinField(member));
+		private ExpressionSyntax BuiltinFieldRef(System.Reflection.MemberInfo member) => member is Type type && Script.IsModule(type)
+			? ReadModule(ModuleField(BuiltinField(member))) : ModuleField(BuiltinField(member));
 
 		// What a write to a bare name reaches: Read reads the name and Write stores a value in it.
 		private readonly record struct WriteTarget(ExpressionSyntax Read, Func<ExpressionSyntax, ExpressionSyntax> Write);
@@ -1845,7 +1846,16 @@ namespace Keysharp.Compilation.Syntax
 					return Str(_loweringParamDefault ? "" : _currentThisFuncName ?? "");
 			}
 
-			return NameRef(lower);
+			var value = NameRef(lower);
+			var variable = Bind(lower) switch
+			{
+				{ Kind: NameKind.ScopeVariable, Variable.Storage: not VarStorage.Closure } => true,
+				{ Kind: NameKind.ScopedImport, Import.Target.Kind: ExportKind.Variable } => true,
+				{ Kind: NameKind.ModuleField } => ResolveModuleName(lower) is { Function: null, Class: null, Global: null }
+					&& ImportedTarget(lower)?.Kind is null or ExportKind.Variable,
+				_ => false
+			};
+			return variable ? ReadModule(value) : value;
 		}
 
 		private ExpressionSyntax LowerExpr(Expr e) => _receiverTemps == null ? FullExpression(e) : LowerExprCore(e);
@@ -4538,7 +4548,7 @@ namespace Keysharp.Compilation.Syntax
 			}
 			mm.AddRange(members);
 			if (hotMembers != null) mm.AddRange(hotMembers);
-			// Running a module's declarations uses it, so a module with none has no method to run.
+			// Only modules with load-time declarations need a registration method.
 			if (declarations.Count != 0)
 				mm.Add(ObjMethod(NameMangler.DeclarationsMethod, EmptyParams(), ModuleBody(declarations)));
 			mm.Add(ObjMethod(NameMangler.AutoExecMethod, EmptyParams(), ModuleBody(autoStmts), labels ?? []));

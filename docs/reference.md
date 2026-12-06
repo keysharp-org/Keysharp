@@ -890,26 +890,15 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ These contracts use portable runtime code; their execution tests have been run on Windows.
 	+ `A_ThisModule` is a read-only global variable returning the canonical module object of the active script execution context, including its `#Module` section.
 		+ A script body or function uses its own module context.
-		+ Reading it does not start the module.
-	+ CLR static field initializers and static constructors inherit the caller's active module context.
-		+ A lazy library first used by `__Main` can capture `__Main` through `A_ThisModule`; if its `#Startup` prepares it, those values can instead identify the library.
-		+ Put initialization which depends on the declaring module's context in its script body.
-	+ `Module.HasStarted(Mod)` returns true once the module's body begins, before its first statement.
-		+ It stays true while the body runs and after success, an intentional `Exit`, failure or a runtime import reopening the module.
-		+ It is false before any body begins, including during `#Startup`, declarations or a failure which prevents body entry.
-		+ Built-in modules without script bodies return true.
-		+ A non-module argument raises `TypeError`.
-		+ Querying the state does not start the module.
-	+ `Module.Start(Mod)` starts a loaded module's pending body without accessing an exported name.
-		+ Lazy dependencies remain deferred until used.
-		+ An ordinary call runs a ready module's pending body synchronously and can run a launch-started body before its scheduled turn.
-		+ Requests made by a bootstrap chain wait for that chain's outermost setup to finish, including nested imports.
+		+ Evaluating it requests the module's body; requests made during bootstrap wait for setup to finish.
+	+ CLR static field initializers and static constructors run in their declaring script module's context.
+		+ `A_ThisModule` identifies that module, and runtime imports use its module and compiled-artifact identity.
+	+ Each newly loaded source section's directives, declarations and `#Startup` expressions run once. Importing an already-loaded file does not repeat its setup.
+	+ Evaluating a module alias or a variable containing a module object requests that module's pending body without accessing an exported name.
+		+ Outside bootstrap, this runs a ready module's pending body synchronously and can bring a launch-scheduled body forward.
+		+ Lazy dependencies remain deferred until used. A body which has begun does not rerun, including after `Exit` or failure.
+		+ Requests made by a bootstrap chain wait for that chain's outermost setup to finish, including nested imports. `#Startup Mod` or `#Startup A_ThisModule` requests a body after setup.
 		+ A callback entering a module whose own setup is incomplete also defers that body; unrelated callbacks and real threads can initialize other ready modules normally.
-		+ `__Main`'s launch body stays on the launching thread.
-		+ Repeated calls do not rerun a body which has begun, including after `Exit` or failure.
-		+ Built-in modules without script bodies do nothing.
-		+ A non-module argument raises a `TypeError` which `Try` can handle.
-		+ The return value is an empty string in v2.0 mode and unset in v2.1 mode.
 * New accessors:
 	+ All of these live in the `KS` module, so a script must import the ones it uses: `#import KS { A_DirSeparator }`.
 	+ `A_PeekFrequency` gets or sets the current thread's message-check interval in milliseconds.
@@ -946,8 +935,11 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `Module.Import(ModuleName)` loads a source module or compiled Keysharp module artifact at runtime and returns its module object.
 		+ Relative file lookup begins in the calling source file's directory; loaded files retain their classes and state when their files change or disappear.
 		+ Source imports can reopen `__Main` and `AHK`; only newly loaded code performs startup and declaration setup.
-		+ When no bootstrap deferral applies, the requested module, other launch-selected modules and new sections reopening already-started modules run their bodies before the import returns; other new modules wait for first use.
-		+ An import made by a bootstrap chain completes loading and setup, but its body requests wait for that chain's outermost setup to finish.
+		+ New modules complete bootstrap and declaration setup before the import returns. The import starts the requested module, including an already-loaded module whose body is pending.
+		+ Loading, bootstrap and directly started body errors reach the importing code and can be caught by `Try`. A body deferred by bootstrap runs after that call returns.
+		+ New custom `AHK` bodies and new sections reopening an already-started module run before the import returns, subject to bootstrap deferral. Reopening an unstarted ordinary module does not itself request its body.
+		+ An import made by a bootstrap chain completes loading and setup. Body requests made by its setup code wait for that chain's outermost setup to finish.
+		+ A body which has begun is not rerun by another import.
 		+ Existing references to the application's AHK module also see names added by runtime source imports.
 		+ Loading a new source or compiled module requires the compiler component, which executable compilation includes when it sees a `Module.Import` call.
 		+ Source hosts, compiled hosts and `RunScript` children retain their original program image for references without recompiling the host.
@@ -1403,14 +1395,15 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ Module names and imported aliases use ordinal case-insensitive comparison, including Unicode case pairs. `#Module Tools` and `#Module tOOLS` add code and definitions to the same module.
 			+ `Module` is the class of every module object, as in AutoHotkey: `Mod is Module`, and `Module.Prototype` holds `__Ref`.
 			+ A module object is enumerable: `for Name, Value in Mod` gives the names the module declares, in name order, without what it imports. A module's own `__Enum` takes precedence, as in AutoHotkey, where a module is otherwise not enumerable.
-			+ A module not scheduled for launch runs its body once, at the first ordinary use of one of its variables, functions or classes, or at an explicit `Module.Start(Mod)` call.
+			+ A module not scheduled for launch runs its body once, at the first ordinary use of one of its variables, functions or classes, evaluation of its module alias or a module-valued variable, or a runtime `Module.Import` selecting it.
 				+ If nothing uses it, its body never runs.
-				+ `#Import`, holding a module object or querying `Module.HasStarted` does not start its body.
-				+ A request made by a bootstrap chain waits for that chain's setup; own-module `#Startup` accesses do not make that request.
+				+ `#Import` loads and binds names without requesting the body.
+				+ A request made by a bootstrap chain waits for that chain's setup. Own-module `#Startup` calls and member accesses do not make that request, but evaluating a module identity does.
 				+ In AutoHotkey every module's body runs at startup.
-			+ `AHK`, `__Main` and modules participating in startup run their bodies at launch.
-				+ A module participates in launch through a hotkey, hotstring, remap or load-time directive; `#Startup` alone does not select its ordinary body.
-				+ An implicit early use of a launch-started module preserves its scheduled body turn and can see pre-body values, including unset variables.
+			+ Custom `AHK` and `__Main` bodies run at launch.
+				+ Static hotkey, hotstring and remap declarations register during setup and request their module's body after setup, like `#Startup A_ThisModule`.
+				+ Load-time configuration directives and reopening an unstarted module do not request its body.
+				+ An implicit early member use of a launch-started module preserves its scheduled body turn and can see pre-body values, including unset variables. Explicit evaluation of its module identity can bring the body forward after bootstrap.
 				+ A library can call a helper in `__Main` without starting its body.
 			+ Launch order follows dependencies.
 				+ `AHK` and its dependencies take priority over independent launch modules.
@@ -1419,12 +1412,11 @@ Controlling another application needs **Automation** permission, granted per tar
 				+ Within a dependency cycle `AHK` comes first, ordinary modules follow definition order, and `__Main` is last.
 				+ Closed artifacts keep their recorded internal order.
 				+ Runtime imports retain the existing host schedule.
-				+ An ordinary `Module.Import` starts a newly loaded entry module before returning.
-				+ When called by a bootstrap chain, it loads the new modules and runs their setup, but defers the entry body until that chain finishes setup.
+				+ `Module.Import` loads new modules and runs their bootstrap and declaration setup, then starts the requested module. During bootstrap, its body request waits for the outermost setup to finish. Other unrequested ordinary modules remain lazy; custom `AHK` and new sections of already-started modules retain their startup rules.
 			+ A body which reaches its own module again, directly or through a circular import, sees the module as far as the body has run.
 				+ Reentrant and concurrent users do not wait for completion and may observe partial state.
 				+ Code which needs completed initialization must synchronize explicitly.
-			+ An error in a body started by a use or `Module.Start` is reported through `OnError`, even if the triggering call is inside `Try`.
+			+ An error in a body started by a use is reported through `OnError`, even if the triggering call is inside `Try`.
 				+ That body ends, the triggering code continues, and the body is not started again.
 			+ CLR static setup must succeed before the body begins.
 				+ A static-constructor failure prevents body entry and follows normal CLR/runtime error routing.
@@ -1443,14 +1435,14 @@ Controlling another application needs **Automation** permission, granted per tar
 				+ A lone `#Warn Mode` sets the program-wide default output mode.
 				+ Unattended scripts need `#Warn StdOut` as well as `#Warn All, StdOut`.
 				+ `Experimental` is off by default and checks statically resolved imports, not dynamic object access.
-			+ `Unreachable` also warns at an import whose source module has an executable body but is never referenced and does not participate in launch: its body will not run.
+			+ `Unreachable` also warns at an import whose source module has an executable body but no visible use or launch request: its body will not run. Static hotkey, hotstring and remap declarations request the body; configuration directives alone do not.
 				+ The importing module's `Unreachable` mode controls this warning.
 				+ Functions, plain classes and labels alone are not a body; executable class static initialization is.
 				+ Dynamic module lookup or dereferencing, inline C# or runtime imports suppress the warning.
 				+ Compiled module bodies are not inferred.
 			+ A resolved file is imported once: equivalent specifiers such as `"Lib"` and `"./Lib.ahk"` share one module object and variable store. Each imported file has its own group of module names, so separate files may define the same module name. File paths compare without case on Windows and macOS, and with case on Linux; identifier names use the rule above.
 			+ Imports also accept compiled Keysharp artifacts produced by `--compile`: `.cks` files and explicitly named `.dll` files. After ordinary source lookup fails in all search directories, the same search is repeated with `.cks` appended; there is no implicit `.dll` fallback. The artifact must match the runtime's Keysharp version and compiled-program format; rebuild it when either changes. An arbitrary .NET assembly is not a module artifact, and a selected invalid or incompatible artifact is an error rather than a request to rebuild neighboring source.
-			+ A compiled artifact keeps its dependencies as a closed graph: their classes and state are separate from copies imported as source or carried by another artifact. Repeated imports of the same artifact path share its modules and run their startup and bodies once; different artifact paths have separate instances even if their bytes match. These rules also apply to `Module.Import`. A script which imports a compiled artifact cannot be transpiled to an editable C# project; import its source for that output.
+			+ A compiled artifact keeps its dependencies as a closed graph: their classes and state are separate from copies imported as source or carried by another artifact. Repeated imports of the same artifact path share its modules; bootstrap runs on the initial load and each ordinary body runs at most once when used. Different artifact paths have separate instances even if their bytes match. These rules also apply to `Module.Import`. A script which imports a compiled artifact cannot be transpiled to an editable C# project; import its source for that output.
 			+ `#Import "Path:ModuleName"` selects a module in another file's group, while `#Import ":ModuleName"` selects one in the current group. File lookup begins in the directory of the source file containing the import, including when that source was included with `#Include`.
 			+ The current file module consists of the root script being parsed and its textual `#Include` files. Reopening `__Main` or `AHK` changes the declaration destination without changing this context.
 			+ `#Import ""`, `#Import ":"` and `#Import __Init` select that file module's initial module. An unqualified import of `Name` selects the module that `#Module Name` would reopen. `__Main` names the main script module.
@@ -1482,10 +1474,10 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ Expressions follow the module launch schedule, then source order within each module, including included files.
 			+ The directive runs only its bootstrap expression; calling its own functions, using its own classes or accessing its globals does not start the module's ordinary body. Classes still perform their own static initialization when used.
 			+ Direct own-module calls in the same execution context avoid a body request; callbacks on new pseudo-threads or calls relayed through another module can request the body to run after setup.
-			+ `Module.Start` and cross-module uses made by the bootstrap chain record deferred body requests.
-			+ `Module.Import` from that chain loads and registers new modules and runs their setup, but defers entry bodies through the chain's outermost setup.
+			+ Evaluating a module alias, a module-valued variable or `A_ThisModule`, and cross-module uses made by the bootstrap chain record deferred body requests.
+			+ `Module.Import` from that chain loads and registers new modules, runs their setup and requests the selected module's body, including an already-loaded pending module. These requests, custom `AHK` bodies and new sections of already-started modules wait for the chain's outermost setup.
 			+ A callback entering a module still being set up also defers its body; unrelated callbacks and real threads may initialize other ready modules normally.
-			+ To request the ordinary body after setup, use `#Startup Module.Start(A_ThisModule)`.
+			+ To request an ordinary body after setup, use `#Startup Mod` or `#Startup A_ThisModule`.
 			+ Use normal expression continuations or call an ordinary multiline function; results are ignored.
 			+ New modules' auto-execute assignments have not run; already-started modules retain their state and assigned values during later imports.
 			+ An uncaught error stops startup.

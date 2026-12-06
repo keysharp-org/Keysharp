@@ -6,13 +6,15 @@
 #Include <assert>
 #Import Worker
 
-AssertEq(Module.HasStarted(Worker), false, A_LineNumber)
-Module.Start(Worker)
+WorkerRuns := 0
+Requested := Worker
 AssertEq(Worker.Result, true, A_LineNumber)
-AssertEq(Module.HasStarted(Worker), true, A_LineNumber)
+AssertEq(WorkerRuns, 1, A_LineNumber)
 FileAppend("pass", "*")
 
 #Module Worker
+#Import __Main as Main
+Main.WorkerRuns += 1
 Result := TryWorker()
 #CSharp
 public static object TryWorker() {

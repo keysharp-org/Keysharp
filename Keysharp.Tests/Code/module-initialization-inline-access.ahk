@@ -14,6 +14,7 @@
 #Import Holder
 #Import HeldTarget
 #Import TypedHolder
+#Import TypedTarget
 #Import AutoReadTarget
 #Import AutoWriteTarget
 #Import AutoReadOnly
@@ -35,26 +36,28 @@
 #Import ExpressionFieldTarget
 
 AssertEq(Reader.NameOnly(), "value", A_LineNumber)
-AssertEq(Module.HasStarted(NameTarget), false, A_LineNumber)
-AssertEq(Reader.Identity(), HeldTarget, A_LineNumber)
+AssertEq(Reader.BodyTrace, "", A_LineNumber)
+Identity := Reader.Identity()
+Assert(InStr(Reader.BodyTrace, "|Holder|"), A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|HeldTarget|"), A_LineNumber)
+AssertEq(Identity, HeldTarget, A_LineNumber)
 AssertEq(Holder.Held, HeldTarget, A_LineNumber)
 HeldReference := Holder.__Ref("Held")
 AssertEq(HeldReference.__Value, HeldTarget, A_LineNumber)
-AssertEq(Module.HasStarted(Holder), false, A_LineNumber)
-AssertEq(Module.HasStarted(HeldTarget), false, A_LineNumber)
 TypedBody := false
-AssertEq(Reader.TypedIdentity(), HeldTarget, A_LineNumber)
+TypedIdentity := Reader.TypedIdentity()
+Assert(InStr(Reader.BodyTrace, "|TypedTarget|"), A_LineNumber)
+AssertEq(TypedIdentity, TypedTarget, A_LineNumber)
 AssertEq(TypedBody, true, A_LineNumber)
-AssertEq(Module.HasStarted(HeldTarget), false, A_LineNumber)
-AssertEq(Module.HasStarted(ReadTarget), false, A_LineNumber)
+Assert(!InStr(Reader.BodyTrace, "|ReadTarget|"), A_LineNumber)
 AssertEq(Reader.ReadField(), 21, A_LineNumber)
-AssertEq(Module.HasStarted(ReadTarget), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|ReadTarget|"), A_LineNumber)
 Reader.WriteField(9)
 AssertEq(WriteTarget.Value, 9, A_LineNumber)
 Reader.PassFieldReference()
 AssertEq(RefTarget.Value, 6, A_LineNumber)
 Function := Reader.ReadFunction()
-AssertEq(Module.HasStarted(FuncTarget), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|FuncTarget|"), A_LineNumber)
 AssertEq(Function(), 13, A_LineNumber)
 AssertEq(Reader.ReadFunctionReference(), Function, A_LineNumber)
 AssertEq(Reader.ReadAuto(), 17, A_LineNumber)
@@ -64,30 +67,27 @@ ReadOnlyBody := false
 AssertEq(Reader.ReadOnlyAuto(), "ready", A_LineNumber)
 AssertEq(ReadOnlyBody, true, A_LineNumber)
 Iterator := Reader.GetIterator()
-AssertEq(Module.HasStarted(IteratorTarget), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|IteratorTarget|"), A_LineNumber)
 AssertEq(Reader.IteratorMemberName(), "MemberName", A_LineNumber)
 Assert(Reader.GetProcessId() > 0, A_LineNumber)
-AssertEq(Module.HasStarted(NativeValue), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|NativeValue|"), A_LineNumber)
 Reader.ReleaseNothing()
-AssertEq(Module.HasStarted(NativeVoid), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|NativeVoid|"), A_LineNumber)
 Bytes := Buffer(4, 255)
 NativeConditional.Clear(Bytes.Ptr, Bytes.Size)
 AssertEq(NumGet(Bytes, "UInt"), 0, A_LineNumber)
-AssertEq(Module.HasStarted(NativeConditional), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|NativeConditional|"), A_LineNumber)
 AssertEq(Reader.ReadConstructed(), 10, A_LineNumber)
 AssertEq(Reader.PointerRoundTrip(), 33, A_LineNumber)
-AssertEq(Module.HasStarted(PointerTarget), true, A_LineNumber)
+Assert(InStr(Reader.BodyTrace, "|PointerTarget|"), A_LineNumber)
 AssertEq(Reader.ReadVolatile(), 21, A_LineNumber)
-AssertEq(Module.HasStarted(VolatileReadTarget), true, A_LineNumber)
 AssertEq(Reader.WriteVolatile(), 9, A_LineNumber)
 AssertEq(Reader.ChangeVolatile(), 11, A_LineNumber)
 Reader.ReferenceVolatile()
 AssertEq(VolatileWriteTarget.Value, 13, A_LineNumber)
 AssertEq(Reader.HasVolatileInstructions(), true, A_LineNumber)
 AssertEq(Reader.DeferredRead(), 21, A_LineNumber)
-AssertEq(Module.HasStarted(DeferredTarget), true, A_LineNumber)
 AssertEq(Reader.NestedRead(), 21, A_LineNumber)
-AssertEq(Module.HasStarted(NestedTarget), true, A_LineNumber)
 AssertEq(Reader.ExpressionReads(), true, A_LineNumber)
 AssertEq(Reader.ExpressionStorage(), true, A_LineNumber)
 AssertEq(Reader.ExpressionForms(), true, A_LineNumber)
@@ -97,18 +97,18 @@ FileAppend("pass", "*")
 #CSharp
 using System.Linq;
 using System.Linq.Expressions;
+public static string BodyTrace = "";
 public static object NameOnly() => nameof(NameTarget.value);
 public static object ExpressionReads() {
-    bool Started(Type type) => (bool)Module.HasStarted(null, Keysharp.Builtins.Misc.ModuleObject(type));
     Expression<Func<object>> value = () => ExpressionValueTarget.value;
     Expression<Func<int>> readOnly = () => ExpressionReadOnlyTarget.Value.Count;
-    if (Started(typeof(ExpressionValueTarget)) || Started(typeof(ExpressionReadOnlyTarget))) return false;
+    if (BodyTrace.Contains("|ExpressionValueTarget|") || BodyTrace.Contains("|ExpressionReadOnlyTarget|")) return false;
     var getValue = value.Compile();
     var getReadOnly = readOnly.Compile();
     var query = from number in new[] { 1 }.AsQueryable() select ExpressionValueTarget.value;
-    if (Started(typeof(ExpressionValueTarget)) || Started(typeof(ExpressionReadOnlyTarget))) return false;
+    if (BodyTrace.Contains("|ExpressionValueTarget|") || BodyTrace.Contains("|ExpressionReadOnlyTarget|")) return false;
     return query.Single().Equals(21L) && getValue().Equals(21L) && getReadOnly() == 1
-        && Started(typeof(ExpressionValueTarget)) && Started(typeof(ExpressionReadOnlyTarget));
+        && BodyTrace.Contains("|ExpressionValueTarget|") && BodyTrace.Contains("|ExpressionReadOnlyTarget|");
 }
 public static string ExpressionTrace = "";
 private static int BeforeExpression(int value) { ExpressionTrace += "left,"; return value; }
@@ -117,7 +117,6 @@ private static int ChangeExpression(int left, ref int value, int right) { Expres
 private static void SetExpression(out int value) => value = 17;
 private static int ReadExpression(in int value) { ExpressionStorageTarget.Value++; return value; }
 public static object ExpressionStorage() {
-    var target = Keysharp.Builtins.Misc.ModuleObject(typeof(ExpressionStorageTarget));
     Expression<Func<int, int>> change = number => ChangeExpression(BeforeExpression(number), ref ExpressionStorageTarget.Value, AfterExpression());
     Expression<Action> set = () => SetExpression(out ExpressionStorageTarget.Out);
     Expression<Action> mutate = () => ExpressionStorageTarget.Point.Offset(3, 4);
@@ -126,7 +125,7 @@ public static object ExpressionStorage() {
     var runSet = set.Compile();
     var runMutate = mutate.Compile();
     var runRead = read.Compile();
-    if ((bool)Module.HasStarted(null, target) || change.Parameters[0].Name != "number") return false;
+    if (BodyTrace.Contains("|ExpressionStorageTarget|") || change.Parameters[0].Name != "number") return false;
     if (runChange(3) != 10 || ExpressionTrace != "left,body,right,call,") return false;
     runSet();
     runMutate();
@@ -182,7 +181,7 @@ public static unsafe long PointerRoundTrip() {
 }
 public static long ReadVolatile() => VolatileReadTarget.Value;
 public static long WriteVolatile() {
-    VolatileWriteTarget.Value = (bool)Module.HasStarted(null, Keysharp.Builtins.Misc.ModuleObject(typeof(VolatileWriteTarget))) ? 9 : -9;
+    VolatileWriteTarget.Value = BodyTrace.Contains("|VolatileWriteTarget|") ? 9 : -9;
     return VolatileWriteTarget.Value;
 }
 public static long ChangeVolatile() {
@@ -213,6 +212,8 @@ public static object NestedRead() => NestedTarget.Helper.Get();
 #EndCSharp
 
 #Module ReadTarget
+#Import Reader
+Reader.BodyTrace .= "|ReadTarget|"
 Value := 21
 
 #Module WriteTarget
@@ -222,6 +223,8 @@ Value := 5
 Value := 5
 
 #Module FuncTarget
+#Import Reader
+Reader.BodyTrace .= "|FuncTarget|"
 Value := 13
 Read() => Value
 
@@ -230,18 +233,27 @@ Value := 1
 throw Error("nameof started a module")
 
 #Module Holder
+#Import Reader
+Reader.BodyTrace .= "|Holder|"
 #Import HeldTarget as Held
-throw Error("Reading a module identity started its holder")
+Ready := true
 
 #Module HeldTarget
-throw Error("Reading a module identity started its target")
+#Import Reader
+Reader.BodyTrace .= "|HeldTarget|"
+Ready := true
 
 #Module TypedHolder
 #Import __Main as Main
 Main.TypedBody := true
 #CSharp
-public static Keysharp.Runtime.Module Identity = (Keysharp.Runtime.Module)Keysharp.Builtins.Misc.ModuleObject(typeof(HeldTarget));
+public static Keysharp.Runtime.Module Identity = (Keysharp.Runtime.Module)Keysharp.Builtins.Misc.ModuleObject(typeof(TypedTarget));
 #EndCSharp
+
+#Module TypedTarget
+#Import Reader
+Reader.BodyTrace .= "|TypedTarget|"
+Ready := true
 
 #Module AutoReadTarget
 SetAuto()
@@ -266,6 +278,8 @@ static AutoReadOnly() { Only = "ready"; }
 #EndCSharp
 
 #Module IteratorTarget
+#Import Reader
+Reader.BodyTrace .= "|IteratorTarget|"
 Ran := true
 #CSharp
 public static IEnumerable<long> Values() { yield return 1; }
@@ -274,6 +288,8 @@ private static string Name([CallerMemberName] string name = "") => name;
 #EndCSharp
 
 #Module NativeValue
+#Import Reader
+Reader.BodyTrace .= "|NativeValue|"
 Ran := true
 #CSharp
 #if WINDOWS
@@ -286,6 +302,8 @@ public static extern uint getpid();
 #EndCSharp
 
 #Module NativeVoid
+#Import Reader
+Reader.BodyTrace .= "|NativeVoid|"
 Ran := true
 #CSharp
 #if WINDOWS
@@ -297,6 +315,8 @@ public static extern void Release(System.IntPtr pointer);
 #EndCSharp
 
 #Module NativeConditional
+#Import Reader
+Reader.BodyTrace .= "|NativeConditional|"
 Ran := true
 #CSharp
 using Native = System.Runtime.InteropServices.DllImportAttribute;
@@ -323,6 +343,8 @@ static ReadOnlyStruct() {
 #EndCSharp
 
 #Module PointerTarget
+#Import Reader
+Reader.BodyTrace .= "|PointerTarget|"
 Ran := true
 #CSharp
 public static unsafe int* Pointer;
@@ -341,6 +363,8 @@ public static void SetValue() => Value = 21;
 #EndCSharp
 
 #Module VolatileWriteTarget
+#Import Reader
+Reader.BodyTrace .= "|VolatileWriteTarget|"
 SetValue()
 #CSharp
 public static volatile int Value = 1;
@@ -364,9 +388,13 @@ public static class Helper {
 #EndCSharp
 
 #Module ExpressionValueTarget
+#Import Reader
+Reader.BodyTrace .= "|ExpressionValueTarget|"
 Value := 21
 
 #Module ExpressionReadOnlyTarget
+#Import Reader
+Reader.BodyTrace .= "|ExpressionReadOnlyTarget|"
 SetValue()
 #CSharp
 public static readonly List<object> Value = new();
@@ -374,6 +402,8 @@ public static void SetValue() => Value.Add(34L);
 #EndCSharp
 
 #Module ExpressionStorageTarget
+#Import Reader
+Reader.BodyTrace .= "|ExpressionStorageTarget|"
 Initialize()
 #CSharp
 public static int Value, Out;

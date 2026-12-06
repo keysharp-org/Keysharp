@@ -31,8 +31,35 @@ public class RuntimeImportLifecycleTests : TestRunner
 	[Test]
 	public void ContinuedRequirementErrorStopsImportedStartup()
 	{
-		Write("Lib.ahk", Directives + "#Requires capability NotARealCapability\nFileAppend(\"fail body ran\", \"*\")\n");
-		var main = Write("main.ahk", Directives + "OnError((err, mode) => -1)\nModule.Import(\"Lib\")\nFileAppend(\"pass\", \"*\")\n");
+		Write("Lib.ahk", Directives + """
+			#Requires capability NotARealCapability
+			FileAppend("fail body ran,", "*")
+			#CSharp
+			public static object Marker = Touch();
+			private static object Touch() { System.Console.Write("fail constructor ran,"); return ""; }
+			#EndCSharp
+			#Module Child
+			FileAppend("fail child body ran,", "*")
+			#CSharp
+			public static object Marker = Touch();
+			private static object Touch() { System.Console.Write("fail child constructor ran,"); return ""; }
+			#EndCSharp
+			""");
+		var main = Write("main.ahk", Directives + """
+			OnError((err, mode) => -1)
+			Failed := Module.Import("Lib")
+			Module.Import("Lib")
+			Module.Import("./Lib.ahk")
+			Module.Import("Lib:Child")
+			try {
+			    Value := Failed.Marker
+			    throw Error("A rejected module remained accessible")
+			} catch Error as Failure {
+			    if Failure.Message != "The module's setup did not complete."
+			        throw Failure
+			}
+			FileAppend("pass", "*")
+			""");
 		Assert.That(RunScript(main, "runtime_import_continued_requirement", true, false), Is.EqualTo("pass"));
 	}
 
@@ -111,12 +138,16 @@ public class RuntimeImportLifecycleTests : TestRunner
 		var library = Write("Sealed.ahk", Directives + """
 			#Import AHK as Api
 			Read() => Api
+			#Startup AhkRuns := 0
+			AhkBodyRuns() => AhkRuns
 			#Module AHK
-			#Import AHK as Self
+			#Import __Init as Host
 			#Startup CheckPending()
+			Ready := true
+			Host.AhkRuns += 1
 			CheckPending(true)
 			CheckPending(ExpectedStarted := false) {
-			    if Module.HasStarted(Self) != ExpectedStarted
+			    if IsSet(Ready) != ExpectedStarted
 			        throw Error("The library's AHK has the wrong body-start status")
 			}
 			Added() => 7
@@ -131,8 +162,8 @@ public class RuntimeImportLifecycleTests : TestRunner
 			    throw Error("The library's AHK became the application's")
 			if !A_Modules.Has(Api) || !A_Modules.Has(LibraryApi)
 			    throw Error("A_Modules lost an AHK owner")
-			if !Module.HasStarted(Api) || !Module.HasStarted(LibraryApi)
-			    throw Error("An AHK owner did not finish its body")
+			if Sealed.AhkBodyRuns() != 1
+			    throw Error("The library's AHK body did not run exactly once")
 			Module.Import("New")
 			FreshApi := Module.Import("AHK")
 			FileAppend((Api == FreshApi) "|" (Api != LibraryApi) "|" ReadSaved(Api) "|" ReadSaved(LibraryApi), "*")
@@ -177,7 +208,8 @@ public class RuntimeImportLifecycleTests : TestRunner
 		Write("NextPlugin.ahk", Directives + "#Import \"Dep.ahk\"\nStaticDependency() {\n#Import \"Dep.ahk\" as Dependency\nreturn Dependency\n}\nDynamicDependency() => Module.Import(\"Dep.ahk\")\n");
 		var library = Write("A.ahk", Directives + "#Import \"Dep.ahk\" as Dependency\n"
 			+ "#Startup FileAppend(\"startup-root,\", \"*\")\nFileAppend(\"auto-root,\", \"*\")\n"
-			+ "StaticDependency() => Dependency\nDynamicDependency() => Module.Import(\"Dep.ahk\")\nLoadPlugin() => Module.Import(\"Plugin.ahk\")\n#Module Inner\nValue := 42\n");
+			+ "StaticDependency() => Dependency\n"
+			+ "DynamicDependency() => Module.Import(\"Dep.ahk\")\nLoadPlugin() => Module.Import(\"Plugin.ahk\")\n#Module Inner\nValue := 42\n");
 		var compiled = new CompilerComponent().Compile(new ScriptCompileRequest
 		{
 			ScriptPath = library, Output = ScriptCompilationOutput.Assembly, OutputDirectory = directory,
@@ -200,8 +232,10 @@ public class RuntimeImportLifecycleTests : TestRunner
 			L := Left.StaticDependency(), R := Right.StaticDependency()
 			if Left != Module.Import("./A.cks") || Right != Module.Import("B.cks")
 			    throw Error("One artifact path initialized more than once")
-			if L != Left.DynamicDependency() || R != Right.DynamicDependency() || L == R || L.Box == R.Box
+			if L != Left.DynamicDependency() || R != Right.DynamicDependency() || L == R
 			    throw Error("A closed artifact lost its dependency identity")
+			if L.Box == R.Box
+			    throw Error("A dependency reference did not start its own instance")
 			Plugin := Right.LoadPlugin()
 			if Plugin.StaticDependency() != R || Plugin.DynamicDependency() != R || Left.LoadPlugin() != Plugin
 			    throw Error("A new source import lost its caller's closed dependency")
@@ -215,7 +249,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 			""" + "\n" + sourceImport + "\nFileAppend(\"pass\", \"*\")\n");
 		var result = Launch(main);
 		Assert.That(result.ExitCode, Is.Zero, result.Error);
-		Assert.That(result.Output, Is.EqualTo("startup-dep,startup-root,auto-dep,auto-root,startup-dep,startup-root,auto-dep,auto-root,"
+		Assert.That(result.Output, Is.EqualTo("startup-dep,startup-root,auto-root,startup-dep,startup-root,auto-root,auto-dep,auto-dep,"
 			+ (sourceAvailable ? "startup-dep,auto-dep," : "") + "pass"), result.Error);
 	}
 
@@ -636,49 +670,80 @@ public class RuntimeImportLifecycleTests : TestRunner
 		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);
 	}
 
-	[Test]
-	public void ReopenedConstructorCanReadPreparedAlias()
+	[TestCase(false), TestCase(true)]
+	public void ReopenedConstructorCanReadPreparedAlias(bool fromOtherFile)
 	{
+		Write("Caller.ahk", Directives + """
+			#Import __Main as Main
+			Read() => Main.Held.Marker
+			#Module Chosen
+			Value := 2
+			""");
 		Write("Extension.ahk", Directives + """
 			#Module __Main:Lazy
 			#Startup Seed := true
 			#CSharp
-			public static object AliasSlot = 7L;
+			public static object AliasSlot = InitializeAliasSlot();
+			public static object InitializeAliasSlot() {
+			    _ = Keysharp.Builtins.Accessors.A_ThisModule;
+			    return 7L;
+			}
 			#EndCSharp
 			""");
-		var main = Write("main.ahk", Directives + """
+		var main = Write("main.ahk", Directives + $$"""
+			#Import "Caller.ahk" as Caller
 			#Import Lazy as Held
+			#Import Chosen
 			Module.Import("Extension")
-			FileAppend(Held.Marker == 7 ? "pass" : "fail", "*")
+			Marker := {{(fromOtherFile ? "Caller.Read()" : "Held.Marker")}}
+			FileAppend(Marker == 7 && Held.Selected == Chosen ? "pass" : "fail", "*")
 			#Module Lazy
 			Value := 1
 			#CSharp
-			public static object Marker = ((Keysharp.Builtins.VarRef)((Keysharp.Runtime.Module)Keysharp.Builtins.Accessors.A_ThisModule).__Ref("AliasSlot")).__Value;
+			public static object Marker = ReadPreparedAlias();
+			public static object Selected = Module.Import(null, "Chosen");
+			private static object ReadPreparedAlias() {
+			    var owner = (Keysharp.Runtime.Module)Keysharp.Builtins.Accessors.A_ThisModule;
+			    var value = ((Keysharp.Builtins.VarRef)owner.__Ref("AliasSlot")).__Value;
+			    if (((Keysharp.Builtins.VarRef)owner.__Ref("Value")).__Value != null)
+			        throw new System.InvalidOperationException("The module body ran inside its CLR constructor.");
+			    return value;
+			}
 			#EndCSharp
+			#Module Chosen
+			Value := 1
 			""");
 		Assert.That(RunScript(main, "runtime_import_reopened_constructor_alias", true, false), Is.EqualTo("pass"));
 	}
 
 	[Test]
-	public void IdentityOnlyModuleFieldsAreReleasedAtExit()
+	public void ModuleReferencesReleaseFieldsAtExit()
 	{
 		var main = Write("main.ahk", Directives + """
 			#Import Holder
+			#Startup HolderRuns := 0
+			#Startup TargetRuns := 0
+			if HolderRuns != 0 || TargetRuns != 0
+			    throw Error("An unused module started its body")
 			Identity := Holder.Held
-			if Module.HasStarted(Holder) || Module.HasStarted(Identity)
-			    throw Error("Reading a module identity started a body")
+			if HolderRuns != 1 || TargetRuns != 1
+			    throw Error("A module reference did not start its body")
 			class Resource {
 			    __New() => FileAppend("created,", "*")
 			    __Delete() => FileAppend("pass", "*")
 			}
 			#Module Holder
 			#Import Target as Held
-			throw Error("Reading an imported identity started its holder")
+			#Import __Main as Host
+			Host.HolderRuns += 1
+			Ready := true
 			#CSharp
 			public static object Owned = Keysharp.Runtime.Script.Invoke(Keysharp.Runtime.Script.TheScript.Vars.Statics[typeof(Resource)], null);
 			#EndCSharp
 			#Module Target
-			throw Error("Reading an imported identity started its target")
+			#Import __Main as Host
+			Host.TargetRuns += 1
+			Ready := true
 			""");
 		var result = Launch(main);
 		Assert.That(result.ExitCode, Is.Zero, result.Error);
@@ -750,6 +815,7 @@ public class RuntimeImportLifecycleTests : TestRunner
 	{
 		var main = Write("main.ahk", Directives + $$"""
 			#Import Library
+			#Startup Requested := Library
 			{{(assignedInStartup ? "#Startup Held := {}" : "")}}
 			FileAppend("fail main body ran", "*")
 			Prepare() {
@@ -759,7 +825,6 @@ public class RuntimeImportLifecycleTests : TestRunner
 			#Module Library
 			#Import __Main as Main
 			#Startup Ready := 0
-			#Startup Module.Start(A_ThisModule)
 			{{(assignedInStartup ? "" : "Main.Prepare()")}}
 			Watcher := ExitClass
 			ExitApp()

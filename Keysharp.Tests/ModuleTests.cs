@@ -1155,10 +1155,10 @@ public partial class ModuleTests : TestRunner
 			[CachedFunc("cosh", "Ks.Cosh"), $"{InvokeAs}cosh, \"Hyperbolic\", 1L)", $"{Invoke}cosh, null, 2L)"], ["hyperbolic ="]);
 		GeneratedCode("#Import AHK { StrLen as Length }\nx := Length(\"a\")\n", [CachedFunc("length", "Strings.StrLen"), $"{InvokeAs}length, \"Length\", \"a\")"]);
 		// A variable's function is known only at run time, so its call passes along the name written, and a statement needs no name.
-		GeneratedCode("Foo(Callback) {\nx := Callback(1)\nCallback(2)\nreturn x\n}\n", [$"{InvokeAs}Callback, \"Callback\", 1L)", "InvokeOrNull(Callback, null, 2L)"]);
+		GeneratedCode("Foo(Callback) {\nx := Callback(1)\nCallback(2)\nreturn x\n}\n", [$"{InvokeAs}Keysharp.Runtime.Script.ReadModule(Callback), \"Callback\", 1L)", "InvokeOrNull(Keysharp.Runtime.Script.ReadModule(Callback), null, 2L)"]);
 		// A name C# reserves is escaped as any module field's.
 		GeneratedCode("#Import Ks { Cosh as event }\nx := event(1)\nFoo(event) {\nreturn Ks.Cosh(event)\n}\n#Import Ks\n",
-			[CachedFunc("@event", "Ks.Cosh"), $"{InvokeAs}@event, \"event\", 1L)", $"return {Invoke}{MainModule}@event, null, @event);"], compile: true);
+			[CachedFunc("@event", "Ks.Cosh"), $"{InvokeAs}@event, \"event\", 1L)", $"return {Invoke}{MainModule}@event, null, Keysharp.Runtime.Script.ReadModule(@event));"], compile: true);
 	}
 
 	// A member call on a chain of constants invokes that function's field, naming no member.
@@ -1223,24 +1223,24 @@ public partial class ModuleTests : TestRunner
 	{
 		foreach (var source in new[] { "Foo() {\n#Import Ks { Cosh }\nreturn Cosh(1)\n}\n", "Foo() {\n#Import Ks { * }\nreturn Cosh(1)\n}\n" })
 			GeneratedCode(source, [CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), $"return {Invoke}KS_Ks_Cosh, null, 1L);"]);
-		GeneratedCode("class C {\n#Import Ks { Sinh }\nstatic G(a) {\nreturn Sinh(a)\n}\n}\n", [CachedFunc("KS_Ks_Sinh", "Ks.Sinh"), $"return {Invoke}KS_Ks_Sinh, null, a);"]);
+		GeneratedCode("class C {\n#Import Ks { Sinh }\nstatic G(a) {\nreturn Sinh(a)\n}\n}\n", [CachedFunc("KS_Ks_Sinh", "Ks.Sinh"), $"return {Invoke}KS_Ks_Sinh, null, Keysharp.Runtime.Script.ReadModule(a));"]);
 		GeneratedCode("Foo() {\n#Import Ks { Cosh as Shared }\nreturn Shared(1)\n}\nBar() {\n#Import Ks { Sinh as Shared }\nreturn Shared(1)\n}\n",
 			[CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), CachedFunc("KS_Ks_Sinh", "Ks.Sinh"), $"return {InvokeAs}KS_Ks_Cosh, \"Shared\", 1L);", $"return {InvokeAs}KS_Ks_Sinh, \"Shared\", 1L);"]);
 		GeneratedCode("#Import Ks { Cosh }\nFoo() {\n#Import Ks { Cosh as Scoped }\nreturn Scoped(1)\n}\n", [CachedFunc("cosh", "Ks.Cosh"), $"return {InvokeAs}cosh, \"Scoped\", 1L);"], ["KS_Ks_Cosh"]);
 
 		// A local sharing the cached field's script spelling must not capture the import.
-		GeneratedCode("#Import Ks\nFoo(KS_Ks_Cosh) {\nreturn Ks.Cosh(KS_Ks_Cosh)\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, {Keysharp.Compilation.Syntax.NameMangler.Local("KS_Ks_Cosh")});"]);
+		GeneratedCode("#Import Ks\nFoo(KS_Ks_Cosh) {\nreturn Ks.Cosh(KS_Ks_Cosh)\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, Keysharp.Runtime.Script.ReadModule({Keysharp.Compilation.Syntax.NameMangler.Local("KS_Ks_Cosh")}));"]);
 		GeneratedCode("#Import Ks\nFoo() {\nlocal KS_Ks_Cosh := 1\nNested() {\nreturn Ks.Cosh(1)\n}\nreturn Nested() KS_Ks_Cosh\n}\n", [$"return {Invoke}{MainModule}KS_Ks_Cosh, null, 1L);"]);
 		// A class member of that name would too, and a method's name is no field's.
 		GeneratedCode("#Import Ks { Cosh as op }\nclass C {\nstatic G() {\nreturn op(1)\n}\n}\n", [$"return {InvokeAs}{MainModule}op, \"op\", 1L);"]);
 		GeneratedCode("#Import Ks:DotNet { Format }\n#Import Ks\nclass C {\nFormat(a) {\nreturn Format(a)\n}\nKs() {\nreturn Ks.DotNet.Format(1)\n}\n}\n",
-			[$"return {Invoke}format, null, a);", $"return {Invoke}format, null, 1L);"]);
+			[$"return {Invoke}format, null, Keysharp.Runtime.Script.ReadModule(a));", $"return {Invoke}format, null, 1L);"]);
 		// `this` is a method's receiver, whatever an import of that name binds.
 		GeneratedCode("#Import Ks as this\nclass C {\nG() {\nreturn this.Name()\n}\n}\n", [$"return {Invoke}@this, \"Name\");"]);
 		GeneratedCode("#Import Ks\n#Import Ks { Sinh as this }\nclass C {\nG() {\nreturn Ks.Sinh(1)\n}\n}\n", [$"return {Invoke}KS_Ks_Sinh, null, 1L);"], ["object @this ="]);
 		// So a whole-module import of that name, which has the field, serves no other reference, in a method or an arrow in one.
 		GeneratedCode("#Import Ks\n#Import Ks:DotNet as this\nclass C {\nG() {\nreturn Ks.DotNet\n}\nH() {\n#Import Ks:DotNet as Inner\nreturn Inner\n}\nI() {\nreturn () => Ks.DotNet\n}\n}\n",
-			[CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "return KS_Ks_DotNet;"], ["return @this;"], compile: true);
+			[CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "return Keysharp.Runtime.Script.ReadModule(KS_Ks_DotNet);"], ["return @this;"], compile: true);
 		// A module named like a field has a class of another name, which C# requires of a type and its member.
 		GeneratedCode("#Import KS_Ks_Cosh\n#Module KS_Ks_Cosh\n#Import Ks\nx := Ks.Cosh(1)\n", [CachedFunc("KS_Ks_Cosh", "Ks.Cosh")], compile: true);
 	}
@@ -1249,14 +1249,14 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void ModuleObjectField()
 	{
-		GeneratedCode("#Import Ks { DotNet }\nx := DotNet\n", [CachedModule("dotnet", "Ks.DotNet"), "\tx = dotnet;"]);
-		GeneratedCode("#Import Ks\nx := Ks.DotNet\n", [CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "\tx = KS_Ks_DotNet;"]);
+		GeneratedCode("#Import Ks { DotNet }\nx := DotNet\n", [CachedModule("dotnet", "Ks.DotNet"), "\tx = Keysharp.Runtime.Script.ReadModule(dotnet);"]);
+		GeneratedCode("#Import Ks\nx := Ks.DotNet\n", [CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "\tx = Keysharp.Runtime.Script.ReadModule(KS_Ks_DotNet);"]);
 		foreach (var source in new[] { "Foo() {\n#Import Ks:DotNet\nreturn DotNet\n}\n", "Foo() {\n#Import Ks { DotNet as Scoped }\nreturn Scoped\n}\n" })
-			GeneratedCode(source, [CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "return KS_Ks_DotNet;"]);
-		GeneratedCode("Foo() {\n#Import AHK\nreturn AHK\n}\n", ["private static readonly object KS_Keysharp_Runtime_Ahk = Keysharp.Builtins.Misc.AhkModuleObject(typeof(KS_Module_0));", "return KS_Keysharp_Runtime_Ahk;"]);
+			GeneratedCode(source, [CachedModule("KS_Ks_DotNet", "Ks.DotNet"), "return Keysharp.Runtime.Script.ReadModule(KS_Ks_DotNet);"]);
+		GeneratedCode("Foo() {\n#Import AHK\nreturn AHK\n}\n", ["private static readonly object KS_Keysharp_Runtime_Ahk = Keysharp.Builtins.Misc.AhkModuleObject(typeof(KS_Module_0));", "return Keysharp.Runtime.Script.ReadModule(KS_Keysharp_Runtime_Ahk);"]);
 		GeneratedCode("#Import Ks\n#Import Ks { DotNet }\n#Import Ks:DotNet as Whole\nx := Ks.DotNet\ny := DotNet\nFoo() {\n#Import Ks:DotNet\nreturn DotNet\n}\n",
-			["\tx = whole;", "\ty = whole;", "return whole;"], ["KS_Ks_DotNet", "object dotnet ="]);
-		GeneratedCode("#Import Ks:DotNet\nx := DotNet\nFoo(DotNet) {\n#Import Ks { DotNet as Other }\nreturn Other\n}\n", ["\tx = " + MainModule + "dotnet;", $"return {MainModule}dotnet;"]);
+			["\tx = Keysharp.Runtime.Script.ReadModule(whole);", "\ty = Keysharp.Runtime.Script.ReadModule(whole);", "return Keysharp.Runtime.Script.ReadModule(whole);"], ["KS_Ks_DotNet", "object dotnet ="]);
+		GeneratedCode("#Import Ks:DotNet\nx := DotNet\nFoo(DotNet) {\n#Import Ks { DotNet as Other }\nreturn Other\n}\n", ["\tx = Keysharp.Runtime.Script.ReadModule(" + MainModule + "dotnet);", $"return Keysharp.Runtime.Script.ReadModule({MainModule}dotnet);"]);
 	}
 
 	// In a module with #CSharp blocks a bridge has the import's name, so the field has its target's, and nothing takes a field
@@ -1269,10 +1269,10 @@ public partial class ModuleTests : TestRunner
 		GeneratedCode("#Import Ks:DotNet { Format }\nx := Format(\"{1}\", 1)\n" + Inline,
 			[CachedFunc("KS_Ks_DotNet_Format", "Ks.DotNet.Format"), FormatBridge, $"{Invoke}KS_Ks_DotNet_Format, null, \"{{1}}\", 1L)"], ["object format = "], compile: true);
 		GeneratedCode("#Import Ks:DotNet { Format }\n" + Inline, [FormatBridge], ["KS_Ks_DotNet_Format"]);
-		const string MemberBridge = "public static object member => Keysharp.Builtins.Misc.MemberGet(typeof(Keysharp.Builtins.Ks.DotNet), null, Keysharp.Runtime.ModuleBindingKind.Module);";
+		const string MemberBridge = "public static object member => Keysharp.Runtime.Script.ReadModule(Keysharp.Builtins.Misc.MemberGet(typeof(Keysharp.Builtins.Ks.DotNet), null, Keysharp.Runtime.ModuleBindingKind.Module));";
 		GeneratedCode("#Import Ks { DotNet as Member }\n#Import Ks:DotNet as Whole\n#CSharp\npublic static object Through() => member;\n#EndCSharp\n", [MemberBridge], ["KS_Ks_DotNet"]);
 		// A whole-module import's field serves a script's reference here too.
-		GeneratedCode("#Import Ks { DotNet as Member }\n#Import Ks:DotNet as Whole\nx := Member\n#CSharp\npublic static object Through() => member;\n#EndCSharp\n", [MemberBridge, "\tx = whole;"], ["KS_Ks_DotNet"]);
+		GeneratedCode("#Import Ks { DotNet as Member }\n#Import Ks:DotNet as Whole\nx := Member\n#CSharp\npublic static object Through() => member;\n#EndCSharp\n", [MemberBridge, "\tx = Keysharp.Runtime.Script.ReadModule(whole);"], ["KS_Ks_DotNet"]);
 		GeneratedCode("#Import Ks { * }\n#CSharp\npublic static object Through() => cosh;\n#EndCSharp\n",
 			["public static object cosh => Keysharp.Builtins.Misc.MemberGet(typeof(Keysharp.Builtins.Ks), \"Cosh\", Keysharp.Runtime.ModuleBindingKind.Function);"], ["KS_Ks_Cosh ="]);
 		GeneratedCode("#Import Ks { * }\nx := Cosh(1)\n#CSharp\npublic static object Through() => cosh;\n#EndCSharp\n", [CachedFunc("KS_Ks_Cosh", "Ks.Cosh"), $"{Invoke}KS_Ks_Cosh, null, 1L)"], [BuiltinFunc + "Ks.Sinh"]);
@@ -1284,13 +1284,13 @@ public partial class ModuleTests : TestRunner
 	[Test, Category("Module"), Category("Internal")]
 	public void MemberCallStaysDynamic()
 	{
-		const string OtherObject = "KS_Module_Other.other";
+		const string OtherObject = "Keysharp.Runtime.Script.ReadModule(KS_Module_Other.other)";
 
 		foreach (var (source, dynamicCall) in new[]
 		{
-			("#Import Ks\nFoo(Ks) {\nreturn Ks.Cosh(1)\n}\n", "Invoke(Ks, \"Cosh\", 1L)"),
-			("#Import Ks\nFoo() {\nKs := 1\nNested() {\nreturn Ks.Cosh(1)\n}\nreturn Nested()\n}\n", "Invoke(Ks, \"Cosh\", 1L)"),
-			("#Import Ks\nx := Ks.%\"Cosh\"%(1)\n", "Invoke(" + MainModule + "ks, \"Cosh\", 1L)"),
+			("#Import Ks\nFoo(Ks) {\nreturn Ks.Cosh(1)\n}\n", "Invoke(Keysharp.Runtime.Script.ReadModule(Ks), \"Cosh\", 1L)"),
+			("#Import Ks\nFoo() {\nKs := 1\nNested() {\nreturn Ks.Cosh(1)\n}\nreturn Nested()\n}\n", "Invoke(Keysharp.Runtime.Script.ReadModule(Ks), \"Cosh\", 1L)"),
+			("#Import Ks\nx := Ks.%\"Cosh\"%(1)\n", "Invoke(Keysharp.Runtime.Script.ReadModule(" + MainModule + "ks), \"Cosh\", 1L)"),
 			("#Import Ks\nx := (Ks?).Cosh(1)\n", "\"Cosh\", 1L)"),
 			("#Import Ks\nx := Ks.HasProp(\"a\")\n", "\"HasProp\", \"a\")"),
 			("#Import Ks\nx := Ks.HashMap()\n", "\"HashMap\")"),

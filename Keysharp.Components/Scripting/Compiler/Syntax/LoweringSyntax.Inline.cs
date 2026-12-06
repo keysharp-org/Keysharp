@@ -180,6 +180,17 @@ namespace Keysharp.Compilation.Syntax
 			private ExpressionSyntax Guard(ExpressionSyntax original, ExpressionSyntax rewritten)
 			{
 				if (GuardedField(original) is not { } field) return rewritten;
+				var value = CanUseOwnStorage(field, original) ? rewritten : GuardStorage(original, rewritten, field);
+				if (!ReadsModuleValue(field, original)) return value;
+				value = Inv(Access("Keysharp.Runtime.Script.ReadModule"), value.WithoutTrivia());
+				return (field.Type.SpecialType == SpecialType.System_Object ? value
+					: SyntaxFactory.ParenthesizedExpression(SyntaxFactory.CastExpression(
+						SyntaxFactory.ParseTypeName(field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)), value)))
+					.WithTriviaFrom(rewritten);
+			}
+
+			private ExpressionSyntax GuardStorage(ExpressionSyntax original, ExpressionSyntax rewritten, IFieldSymbol field)
+			{
 				var owner = field.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 				if (field.IsVolatile && !UsesReference(original))
 				{
@@ -234,12 +245,20 @@ namespace Keysharp.Compilation.Syntax
 				if (original is IdentifierNameSyntax && original.Parent is MemberAccessExpressionSyntax { Name: var name } && name == original) return null;
 				if (model.GetSymbolInfo(original).Symbol is not IFieldSymbol { IsStatic: true, IsConst: false, DeclaredAccessibility: Microsoft.CodeAnalysis.Accessibility.Public } field
 					|| module == null || SymbolEqualityComparer.Default.Equals(field.ContainingAssembly, module.ContainingAssembly)
-					|| !IsModule(field.ContainingType) || field.GetAttributes().Any(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, identity))
+					|| !IsModule(field.ContainingType)
 					|| original.Ancestors().Any(node => node is AttributeSyntax or TypeOfExpressionSyntax
 						|| node is InvocationExpressionSyntax invocation && model.GetOperation(invocation)?.Kind == OperationKind.NameOf)
-					|| CanUseOwnStorage(field, original))
+					|| CanUseOwnStorage(field, original) && !ReadsModuleValue(field, original))
 					return null;
 				return field;
+			}
+
+			private bool ReadsModuleValue(IFieldSymbol field, ExpressionSyntax storage)
+			{
+				while (storage.Parent is ParenthesizedExpressionSyntax parenthesized) storage = parenthesized;
+				if (UsesReference(storage) || storage.Parent is AssignmentExpressionSyntax assignment && assignment.Left == storage) return false;
+				return field.GetAttributes().Any(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, identity))
+					|| field.Type is INamedTypeSymbol type && (SymbolEqualityComparer.Default.Equals(type, module) || IsModule(type));
 			}
 
 			// A lambda which names no delegate type also converts to the tree type's non-generic base types.

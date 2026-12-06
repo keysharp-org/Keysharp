@@ -578,7 +578,7 @@ public sealed class ScriptUnits
 	{
 		internal readonly Type Type = type;
 		internal readonly ModuleGate Owner = owner;
-		internal volatile bool DeclaredReady, ConstructorReady;
+		internal volatile bool DeclaredReady, ConstructorReady, SetupFailed;
 		internal volatile bool Pending = true, Scheduled, Early;
 		internal volatile int Bootstraps;
 	}
@@ -1146,9 +1146,8 @@ public sealed class ScriptUnits
 	/// <summary>
 	/// Runs the startup phases of <paramref name="added"/>, each across all its modules before the next. A run-time
 	/// import runs them in the importing thread, each #Startup and auto-execute section as a thread of its own, and a
-	/// denied capability raises an error there rather than exiting. The auto-execute sections that run are those of AHK,
-	/// of the entered module, of a module the earlier phases used, such as one with a hotkey, and of a module that has
-	/// started. Any other waits for <see cref="StartModule"/>.
+	/// denied capability raises an error there rather than exiting. Bodies start for AHK, the entered module, static
+	/// automation declarations, explicit requests and new sections of modules that have already started.
 	/// </summary>
 	internal void Start(Added added, bool launching = false)
 	{
@@ -1172,6 +1171,8 @@ public sealed class ScriptUnits
 			{
 				if (!completed)
 				{
+					foreach (var instance in added.Instances)
+						foreach (var module in instance.ModuleTypes) Gate(module).SetupFailed = true;
 					_ = bootstrap.Starts.Remove((added, launching));
 					foreach (var section in added.AutoExecute) Gate(section.Module).Bootstraps--;
 				}
@@ -1220,7 +1221,6 @@ public sealed class ScriptUnits
 		}
 		foreach (var section in added.Declarations)
 		{
-			Gate(CanonicalModule(section.Module)).Early = true;
 			_ = CallStack.RunModuleDeclarations(section.Module, section.Bind());
 		}
 		if (errorStdOutSwitch) script.ErrorStdOut = application.ErrorStdOut;
@@ -1233,8 +1233,7 @@ public sealed class ScriptUnits
 
 	private void QueueBodies(Added added, bool launching, List<(Type Module, bool Launching)> starts)
 	{
-		// A section waits for its module's first use, unless the module is AHK, the entered one or hand-written, the phases
-		// above used it, or the section reopens a module that has started.
+		// Declarations and bootstrap code request bodies explicitly; directives alone leave them pending.
 		var entry = CanonicalModule(added.Entry);
 		foreach (var section in added.AutoExecute)
 		{
@@ -1278,22 +1277,35 @@ public sealed class ScriptUnits
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	internal void UseModule(Type module, bool force = false)
+	internal void UseModule(Type module, bool force = false, bool reportErrors = true)
 	{
 		if (module == null) return;
 		if (gates.TryGetValue(module, out var physical))
 		{
 			var owner = physical.Owner ?? physical;
+			if (physical.SetupFailed || owner.SetupFailed) throw new Keysharp.Builtins.Error("The module's setup did not complete.");
 			if (physical.ConstructorReady && (!owner.Pending || !force && owner.Scheduled)) return;
+			// An own-module reference must wait for the physical reopened section's CLR setup.
+			var context = CallStack.Current.ImportFrame()?.ModuleType;
+			if (context != null && context != module && CanonicalModule(context) == owner.Type
+				&& gates.TryGetValue(context, out var preparing) && !preparing.DeclaredReady)
+			{
+				owner.Early = true;
+				return;
+			}
 		}
 		if (module.Assembly == typeof(Module).Assembly) return;
 		physical ??= Gate(module);
-		UseModule(physical, physical.Owner ?? physical, force);
+		UseModule(physical, physical.Owner ?? physical, force, reportErrors);
 	}
 
-	private void UseModule(ModuleGate physical, ModuleGate owner, bool force)
+	internal bool HasSetupFailed(Type module) => module != null && gates.TryGetValue(module, out var gate)
+		&& (gate.SetupFailed || gate.Owner?.SetupFailed == true);
+
+	private void UseModule(ModuleGate physical, ModuleGate owner, bool force, bool reportErrors)
 	{
-		RuntimeHelpers.RunClassConstructor(physical.Type.TypeHandle);
+		var startup = Script.TheScript.Threads.CurrentThread.runsStartup;
+		_ = CallStack.RunModule(physical.Type, static () => null, startup);
 		var ownBootstrap = !force && (physical.Bootstraps != 0 || Script.TheScript.Threads.CurrentThread.bootstrap != null)
 			&& CallStack.Current.InvocationModule?.ModuleType == owner.Type;
 		// A same-thread constructor use can return before its CLR setup has completed.
@@ -1302,8 +1314,14 @@ public sealed class ScriptUnits
 			if (!ownBootstrap) owner.Early = true;
 			return;
 		}
+		if (physical != owner) _ = CallStack.RunModule(owner.Type, static () => null, startup);
+		if (!owner.DeclaredReady)
+		{
+			if (!ownBootstrap) owner.Early = true;
+			return;
+		}
 		physical.ConstructorReady = true;
-		if (!ownBootstrap) StartModule(owner, launching: false, reportErrors: true, force);
+		if (!ownBootstrap) StartModule(owner, launching: false, reportErrors, force);
 	}
 
 	// Claim before running user code. Reentrant and concurrent users see the state the body has reached.

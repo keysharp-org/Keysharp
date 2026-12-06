@@ -1,3 +1,5 @@
+using Keysharp.Components.Input;
+
 namespace Keysharp.Tests;
 
 public partial class ModuleTests
@@ -13,7 +15,7 @@ public partial class ModuleTests
 			#SingleInstance Off
 			#Import Library
 			Observed := ""
-			Module.Start(Library)
+			Requested := Library
 			FileAppend(Observed == "during" && Library.Phase == "done" ? "pass" : "fail", "*")
 			ArmTimer() => SetTimer(Observe, -1)
 			Observe() {
@@ -48,6 +50,8 @@ public partial class ModuleTests
 			#SingleInstance Off
 			#Import Library
 			#Startup Seed := 7
+			#Startup MainBodyRan := false
+			MainBodyRan := true
 			FileAppend("main:" Library.Ready ",", "*")
 			Helper() => Seed
 			class Box {
@@ -55,13 +59,14 @@ public partial class ModuleTests
 			}
 			#Module Library
 			#Import __Main as Main
+			#Import __Main { Helper, Seed, Box, MainBodyRan }
 			#Startup Ready := 0
-			#Startup Module.Start(A_ThisModule)
+			#Startup Requested := A_ThisModule
 			FileAppend("lib-start,", "*")
 			Module.Import("Extension")
-			if Main.Helper() != 7 || Main.Seed != 7 || Main.Box().Read() != 7 || Module.HasStarted(Main)
+			if Helper() != 7 || Seed != 7 || Box().Read() != 7 || MainBodyRan
 			    throw Error("A member use started the scheduled main body")
-			{{(forceStart ? "Module.Start(Main)" : "")}}
+			{{(forceStart ? "Requested := Main" : "")}}
 			Ready := 1
 			FileAppend("lib-end,", "*")
 			""";
@@ -87,8 +92,8 @@ public partial class ModuleTests
 			Count := 0
 			Before := A_RealThread.Threads.Length
 			SetTitleMatchMode(1)
-			Module.Start(M0)
-			Module.Start(M0)
+			Requested := M0
+			Requested := M0
 			if Count != {{depth}} || A_TitleMatchMode != 1 || A_RealThread.Threads.Length != Before
 			    throw Error("Module initialization hit a thread limit, reran, or leaked its thread state")
 			FileAppend("pass", "*")
@@ -99,8 +104,8 @@ public partial class ModuleTests
 			_ = source.AppendLine($"#Module M{index}\n#Import __Main as Main\nMain.Count += 1\n"
 				+ "if A_TitleMatchMode != 1\n    throw Error(\"A module inherited its caller's thread settings\")\nSetTitleMatchMode(\"RegEx\")");
 			if (index < depth - 1)
-				_ = source.AppendLine($"#Import M{index + 1} as Next\nModule.Start(Next)\n"
-					+ "if !Module.HasStarted(Next) || A_TitleMatchMode != \"RegEx\"\n    throw Error(\"A child module did not start or leaked its thread settings\")");
+				_ = source.AppendLine($"#Import M{index + 1} as Next\nRequested := Next\n"
+					+ "if A_TitleMatchMode != \"RegEx\"\n    throw Error(\"A child module did not start or leaked its thread settings\")");
 			else
 				_ = source.AppendLine("Exit()\nthrow Error(\"Exit returned to the module body\")");
 		}
@@ -135,4 +140,52 @@ public partial class ModuleTests
 
 	[Test, Category("Module")]
 	public void InitializationInlineAccess() => Assert.IsTrue(TestScript("module-initialization-inline-access", false));
+
+	[TestCase("F13::return"), TestCase(":B0:activation::z"), TestCase("F13::F14"), TestCase("F13::AltTab"), Category("Module")]
+	public void StaticDeclarationsStartBody(string declaration)
+	{
+		const string key = "Keysharp.Tests.DeclarationHook";
+		var previous = AppContext.GetData(key);
+		AppContext.SetData(key, new DeclarationHook());
+		try
+		{
+			Assert.That(RunScript($$"""
+				#ErrorStdOut
+				#Warn StdOut
+				#Warn All, StdOut
+				#NoTrayIcon
+				#SingleInstance Off
+				#Startup InstallHook()
+				#Startup AutomationRuns := 0
+				#Startup SettingsRuns := 0
+				#Import Automation
+				#Import Settings
+				FileAppend(AutomationRuns == 1 && SettingsRuns == 0 ? "pass" : "fail", "*")
+				ExitApp()
+				#CSharp
+				public static object InstallHook() {
+				    Keysharp.Runtime.Script.TheScript.RegisterHookProvider((Keysharp.Components.Input.IHookProvider)
+				        System.AppContext.GetData("Keysharp.Tests.DeclarationHook"));
+				    return "";
+				}
+				#EndCSharp
+				#Module Automation
+				#Import __Main { AutomationRuns }
+				AutomationRuns += 1
+				{{declaration}}
+				#Module Settings
+				#InputLevel 3
+				#Import __Main { SettingsRuns }
+				SettingsRuns += 1
+				""", "module_static_declarations", true, false), Is.EqualTo("pass"));
+		}
+		finally { AppContext.SetData(key, previous); }
+	}
+
+	private sealed class DeclarationHook : IHookProvider
+	{
+		public bool SetHooks(bool Keyboard, bool Mouse, IHookHost Host, out string Message) { Message = ""; return true; }
+		public void CallNextHook() { }
+		public void Dispose() { }
+	}
 }

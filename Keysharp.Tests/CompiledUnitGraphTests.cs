@@ -532,7 +532,7 @@ public class CompiledUnitGraphTests : TestRunner
 		Assert.That(imported.CompiledGraph.GetUnit(libraryUnit).CodeImage.AsSpan().IndexOf(libraryPayload), Is.EqualTo(-1),
 			"a unit carries its executable code, without recursively embedding its original graph");
 		Assert.That(File.Exists(Path.Combine(root, "initialized.txt")), Is.False);
-		const string expected = "startup-c,startup-u,startup-b,auto-c,auto-u,auto-b,hi x?|8|shape|1|1|1|7|";
+		const string expected = "startup-c,startup-u,startup-b,auto-b,auto-c,hi x?|8|shape|1|1|1|7|";
 		Assert.That(RunGraph(imported.CompiledGraph), Is.EqualTo(expected));
 		Assert.That(File.ReadAllText(Path.Combine(root, "initialized.txt")), Is.EqualTo("initialized"));
 		var deployed = Directory.CreateDirectory(Path.Combine(root, "deployed")).FullName;
@@ -562,7 +562,7 @@ public class CompiledUnitGraphTests : TestRunner
 		WriteArtifact(Path.Combine(root, "unit-graph.ahk"));
 		foreach (var file in fixtureFiles.Skip(1)) File.Delete(Path.Combine(root, file));
 		var host = Path.Combine(root, "host.ahk");
-		File.WriteAllText(host, Directives + "#Import \"unit-graph\" as Graph\nFileAppend(\"|host\", \"*\")\n");
+		File.WriteAllText(host, Directives + "#Import \"unit-graph\" as Graph\nRequested := Graph\nFileAppend(\"|host\", \"*\")\n");
 		Assert.That(RunGraph(Compile(host).CompiledGraph), Does.EndWith("pass|host"));
 	}
 

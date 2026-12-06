@@ -5,6 +5,7 @@
 #SingleInstance Off
 #Import __Main as Main
 
+BodyRuns(true)
 OnError(KeepRunning)
 Critical()
 SetTimer(CheckFailure, -10)
@@ -17,6 +18,14 @@ KeepRunning(Failure, Mode) {
 }
 
 CheckFailure() {
-    FileAppend(Module.HasStarted(Main) ? "pass" : "fail: a failed main body lost its started status", "*")
+    Requested := Main
+    FileAppend(BodyRuns() == 1 ? "pass" : "fail: a failed main body ran more than once", "*")
     ExitApp()
+}
+
+BodyRuns(Increment := false) {
+    static Count := 0
+    if Increment
+        Count += 1
+    return Count
 }

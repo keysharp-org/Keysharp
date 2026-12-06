@@ -23,16 +23,16 @@ public class ModuleStartupBoundaryTests : TestRunner
 		};
 		var source = Directives + $$"""
 			#Import Library
+			#Startup Started := false
 			{{(use is "named-class" or "base" ? "#Import Library { Empty }" : "")}}
-			if Module.HasStarted(Library) || Configured != "configured"
+			if Started || Configured != "configured"
 			    throw Error("Own startup components started the module body")
-			Started := false
 			Observed := false
 			{{invoke}}
 			{{(use is "prototype-startup" or "prototype-body" ? "if !(Instance is Array)\n    throw Error(\"Construction used an outdated prototype\")" : "")}}
-			if !Started || !Module.HasStarted(Library)
+			if !Started
 			    throw Error("An escaped startup value bypassed module initialization")
-			Module.Start(Library)
+			Requested := Library
 			if Library.Runs != 1
 			    throw Error("The prepared module body ran again")
 			FileAppend("pass", "*")
@@ -53,12 +53,12 @@ public class ModuleStartupBoundaryTests : TestRunner
 			    Scratch := Empty()
 			    Main.Publish(Observe, Empty, OwnHelper())
 			    {{(use == "prototype-startup" ? "Empty.Prototype := Array.Prototype" : "")}}
-			    if Module.HasStarted(A_ThisModule)
+			    if IsSet(BodyReady)
 			        throw Error("An own startup call initialized its body")
 			}
 			OwnHelper() => Seed + Empty.Inner().Read() == 12 ? "configured" : "fail"
 			Observe() {
-			    if !Module.HasStarted(A_ThisModule) || !BodyReady
+			    if !BodyReady
 			        throw Error("A callback entered before its module body")
 			    Main.Observed := true
 			}
@@ -79,7 +79,8 @@ public class ModuleStartupBoundaryTests : TestRunner
 	{
 		var source = Directives + """
 			#Import Library
-			if !Module.HasStarted(Library) || !Observed
+			#Startup BodyRuns := 0
+			if BodyRuns != 1 || !Observed
 			    throw Error("A startup callback did not request its module body")
 			FileAppend("pass", "*")
 			Record() {
@@ -87,10 +88,12 @@ public class ModuleStartupBoundaryTests : TestRunner
 			}
 			#Module Library
 			#Import __Main as Main
+			#Import __Main { BodyRuns }
 			#Startup WaitForTimer()
 			BodyReady := true
+			BodyRuns += 1
 			WaitForTimer() {
-			    if Module.HasStarted(A_ThisModule)
+			    if IsSet(BodyReady)
 			        throw Error("Startup started its module body")
 			    Main.Observed := false
 			    SetTimer(Observe, -1)
@@ -99,7 +102,7 @@ public class ModuleStartupBoundaryTests : TestRunner
 			        Sleep(10)
 			    if !Main.Observed
 			        throw Error("The callback did not interrupt startup")
-			    if Module.HasStarted(A_ThisModule)
+			    if IsSet(BodyReady)
 			        throw Error("The callback bypassed the bootstrap barrier")
 			}
 			Observe() => Main.Record()

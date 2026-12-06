@@ -66,7 +66,7 @@ namespace Keysharp.Runtime
 			return true;
 		}
 
-		internal object Get() => storage switch
+		internal object Get() => Script.ReadModule(storage switch
 		{
 			MethodPropertyHolder member => member.CallFunc(null, null),
 			PropertyInfo property => MethodPropertyHolder.GetOrAdd(property).CallFunc(null, null),
@@ -74,7 +74,7 @@ namespace Keysharp.Runtime
 			Type type when Script.IsModule(type) => Script.TheScript.Vars.ModuleObject(type),
 			Type type => Script.ReadClass(type),
 			_ => null
-		};
+		});
 
 		private static object ReadFunction(MethodInfo method)
 		{
@@ -131,7 +131,7 @@ namespace Keysharp.Runtime
 		internal object MakeRef(string writtenName)
 		{
 			var member = holder?.memberInfo ?? (MemberInfo)builtin ?? function;
-			if (member != null && holder?.IsModuleIdentity != true) Script.UseModule(MethodPropertyHolder.ResolveModuleType(member.DeclaringType));
+			if (member != null) Script.UseModule(MethodPropertyHolder.ResolveModuleType(member.DeclaringType));
 			var key = member != null ? (member.DeclaringType, member.Name) : (classType, null);
 			var self = this;
 			return Script.TheScript.Vars.VariableRefs.GetOrAdd(key, _ => self.CreateReference(writtenName));

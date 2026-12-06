@@ -5,7 +5,7 @@ public partial class ModuleTests
 	private const string ImportHeader = "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n#NoTrayIcon\n";
 
 	[Test, Category("Module")]
-	public void InitializationStatus() => Assert.IsTrue(TestScript("module-initialization-status", false));
+	public void InitializationOrder() => Assert.IsTrue(TestScript("module-initialization-status", false));
 
 	[Test, Category("Module")]
 	public void ImportLoadedDirectoryAfterDeletion()
@@ -37,8 +37,10 @@ public partial class ModuleTests
 		using var cleanup = new TestDirectory(root);
 		File.WriteAllText(Path.Combine(root, "Shared.ahk"), ImportHeader + "class Base {\n}\n");
 		File.WriteAllText(Path.Combine(root, "Plugin.ahk"), ImportHeader + """
-			#Import __Main { Counter }
+			#Import __Main { Counter, StartupCount }
 			#Import "Shared.ahk" { Base }
+			#Startup StartupCount += 1
+			#Hotstring EndChars qz
 			Counter += 1
 			Value := 41
 			Make() => Base()
@@ -51,71 +53,107 @@ public partial class ModuleTests
 		var host = Path.Combine(root, "Host.ahk");
 		File.WriteAllText(host, ImportHeader + """
 			#Import "Shared.ahk" as Shared
+			#Import Ks { A_DefaultHotstringEndChars }
 			Counter := 0
+			StartupCount := 0
 			FileDelete(A_ScriptFullPath)
 			FileDelete(A_ScriptDir "/Shared.ahk")
 			plugin := Module.Import("Plugin.ahk")
+			if Counter != 2 || StartupCount != 1 || A_DefaultHotstringEndChars != "qz"
+			    throw Error("Import did not complete its startup, declarations and requested bodies")
 			if !(plugin.Make() is Shared.Base) || plugin.Value != 41
 			    throw Error("Imported classes lost the loaded dependency's identity")
 			main := Module.Import("__Main")
 			if main.Counter != 2 || main.Added() != 42 || Module.Import("__Main:Extra").Value != 43
 			    throw Error("Reopened module state was not shared")
 			FileDelete(A_ScriptDir "/Plugin.ahk")
-			if Module.Import("./Plugin.ahk") != plugin || main.Counter != 2
-			    throw Error("The same source module initialized twice")
+			Hotstring("EndChars", "xy")
+			if Module.Import("./Plugin.ahk") != plugin || main.Counter != 2 || StartupCount != 1 || A_DefaultHotstringEndChars != "xy"
+			    throw Error("A cached import repeated startup, declarations or its body")
 			FileAppend("pass", "*")
 			""");
 		Assert.That(RunScript(host, "import_lifecycle", true, false), Is.EqualTo("pass"));
 	}
 
-	[Test, Category("Module")]
-	public void ImportReopenedInitializationStatus()
+	[TestCase(false), TestCase(true), Category("Module")]
+	public void ImportReopenedInitializationStatus(bool started)
 	{
 		var root = Path.Combine(Path.GetTempPath(), "Keysharp-Import-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(root);
 		using var cleanup = new TestDirectory(root);
 		File.WriteAllText(Path.Combine(root, "Plugin.ahk"), ImportHeader + """
 			#Import __Main as Host
-			#Import __Init as Self
 			#Startup CheckPending()
 			CheckPending() {
-			    if Module.HasStarted(Self) || !Module.HasStarted(Host.Target)
+			    if Host.PluginRuns != 0 || Host.OriginalRuns != Host.StartBeforeImport
 			        throw Error("An import started before its body or reopening reset a module")
 			}
-			if !Module.HasStarted(Self)
-			    throw Error("A running import was not marked started")
+			Host.PluginRuns += 1
 			#Module __Main:Target
-			#Import __Main as Host
-			if !Module.HasStarted(Host.Target)
-			    throw Error("Reopening reset a module's started status")
 			Value += 1
+			Host.ReopenRuns += 1
 			""");
 		var host = Path.Combine(root, "Host.ahk");
-		File.WriteAllText(host, ImportHeader + """
+		File.WriteAllText(host, ImportHeader + $$"""
 			#Import Target
-			if Target.Value != 1 || !Module.HasStarted(Target)
-			    throw Error("The original module did not finish")
+			StartBeforeImport := {{(started ? "true" : "false")}}
+			OriginalRuns := 0
+			ReopenRuns := 0
+			PluginRuns := 0
+			if StartBeforeImport {
+			    if Target.Value != 1 || OriginalRuns != 1
+			        throw Error("The original module did not finish")
+			}
 			plugin := Module.Import("Plugin.ahk")
-			if !Module.HasStarted(plugin) || !Module.HasStarted(Target) || Target.Value != 2
-			    throw Error("The import or reopened module did not finish")
+			if PluginRuns != 1 || OriginalRuns != StartBeforeImport || ReopenRuns != (StartBeforeImport ? 1 : 0)
+			    throw Error("Import changed the entry state or deferred an already-started reopening")
+			if Target.Value != 2 || OriginalRuns != 1 || ReopenRuns != 1
+			    throw Error("First use did not run the pending sections in owner order")
+			Requested := Target
+			if Target.Value != 2 || OriginalRuns != 1 || ReopenRuns != 1
+			    throw Error("A reopened module body restarted")
 			FileAppend("pass", "*")
 			#Module Target
+			#Import __Main as Host
+			Host.OriginalRuns += 1
 			Value := 1
 			""");
 		Assert.That(RunScript(host, "import_reopened_status", true, false), Is.EqualTo("pass"));
 	}
 
-	[TestCase(false), TestCase(true), Category("Module")]
-	public void ImportBodyInitializationStatus(bool exit)
+	[Test, Category("Module")]
+	public void LoadTimeDirectivesLeaveBodyPending()
+	{
+		Assert.That(RunScript(ImportHeader + """
+			#Import Config
+			#Startup ConfigRuns := 0
+			#Import Ks { A_DefaultHotstringEndChars }
+			if ConfigRuns != 0 || A_DefaultHotstringEndChars != "qz"
+			    throw Error("Declaration setup did not leave the ordinary body pending")
+			if Config.Read() != 5 || ConfigRuns != 1
+			    throw Error("A module use did not retain its declaration defaults")
+			FileAppend("pass", "*")
+			#Module Config
+			#Import __Main as Host
+			#Import Ks { A_MaxThreadsPerHotkey }
+			#ErrorStdOut
+			#MaxThreadsPerHotkey 5
+			#HotIf false
+			#Hotstring EndChars qz
+			Host.ConfigRuns += 1
+			BodyRan := true
+			Read() => BodyRan ? A_MaxThreadsPerHotkey : 0
+			""", "module_lazy_directives", true, false), Is.EqualTo("pass"));
+	}
+
+	[TestCase(false, false), TestCase(false, true), TestCase(true, false), TestCase(true, true), Category("Module")]
+	public void ImportBodyInitializationStatus(bool exit, bool preloaded)
 	{
 		var root = Path.Combine(Path.GetTempPath(), "Keysharp-Import-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(root);
 		using var cleanup = new TestDirectory(root);
 		File.WriteAllText(Path.Combine(root, "Plugin.ahk"), ImportHeader + """
 			#Import __Main as Host
-			#Import __Init as Self
-			if !Module.HasStarted(Self)
-			    throw Error("A running body was not marked started")
 			Host.Count += 1
 			""" + (exit ? "\nExit()\n" : "\nthrow Error(\"module body stopped\")\n"));
 		var host = Path.Combine(root, "Host.ahk");
@@ -129,7 +167,9 @@ public partial class ModuleTests
 			}
 			plugin := Module.Import("Plugin.ahk")
 			""";
-		File.WriteAllText(host, ImportHeader + "Count := 0\n" + import + "\nif !Module.HasStarted(plugin)\n    throw Error(\"A stopped body lost its started status\")\n" + """
+		File.WriteAllText(host, ImportHeader + (preloaded ? "#Import \"Plugin.ahk\" as Preloaded\n" : "")
+			+ "#Startup Count := 0\nif Count != 0\n    throw Error(\"A static import started its ordinary body\")\n"
+			+ import + "\n" + """
 			if plugin != Module.Import("Plugin.ahk") || Count != 1
 			    throw Error("An imported body restarted")
 			FileAppend("pass", "*")
@@ -148,7 +188,7 @@ public partial class ModuleTests
 			File.WriteAllText(Path.Combine(root, $"Plugin{index}.ahk"), ImportHeader + "#Import __Main as Host\nHost.Count += 1\n"
 				+ "if A_TitleMatchMode != 1\n    throw Error(\"An import inherited its caller's thread settings\")\nSetTitleMatchMode(\"RegEx\")\n"
 				+ (index < depth - 1 ? $"Next := Module.Import(\"Plugin{index + 1}.ahk\")\n"
-					+ "if !Module.HasStarted(Next) || A_TitleMatchMode != \"RegEx\"\n    throw Error(\"An imported module did not start or leaked its thread settings\")\n"
+					+ "if A_TitleMatchMode != \"RegEx\"\n    throw Error(\"An imported module did not start or leaked its thread settings\")\n"
 					: "Exit()\nthrow Error(\"Exit returned to the imported module\")\n"));
 		var host = Path.Combine(root, "Host.ahk");
 		File.WriteAllText(host, ImportHeader + $$"""
@@ -158,8 +198,8 @@ public partial class ModuleTests
 			Before := A_RealThread.Threads.Length
 			SetTitleMatchMode(1)
 			first := Module.Import("Plugin0.ahk")
-			if first != Module.Import("Plugin0.ahk") || !Module.HasStarted(first) || Count != {{depth}}
-			    throw Error("Module.Import hit a thread limit, reran, or lost its started status")
+			if first != Module.Import("Plugin0.ahk") || Count != {{depth}}
+			    throw Error("Module.Import hit a thread limit or reran")
 			if A_TitleMatchMode != 1 || A_RealThread.Threads.Length != Before
 			    throw Error("A module import leaked its thread state")
 			FileAppend("pass", "*")
@@ -250,8 +290,16 @@ public partial class ModuleTests
 			""";
 		var host = Path.Combine(root, "Host.ahk");
 		File.WriteAllText(host, ImportHeader + "StartupCount := 0\nDeclarationCount := 0\nBodyCount := 0\nErrorCount := 0\n" + import + "\n" + """
-			if plugin != Module.Import("Plugin.ahk") || Module.HasStarted(plugin) || StartupCount != 1 || DeclarationCount != 0 || BodyCount != 0
+			Module.Import("Plugin.ahk")
+			if StartupCount != 1 || DeclarationCount != 0 || BodyCount != 0
 			    throw Error("A partially initialized import reran or entered a stopped phase")
+			try {
+			    Requested := plugin
+			    throw Error("A rejected module reference remained accessible")
+			} catch Error as Failure {
+			    if Failure.Message != "The module's setup did not complete."
+			        throw Failure
+			}
 			""" + (continuedCapabilityError ? "\nif ErrorCount != 1\n    throw Error(\"The capability error was not continued exactly once\")\n" : "\n") + """
 			FileAppend("pass", "*")
 			ContinueImportError(Failure, Mode) {

@@ -5,15 +5,22 @@
 #SingleInstance Off
 #Import __Main as Main
 
+BodyRuns(true)
 Critical()
 SetTimer(CheckExit, -10)
-if !Module.HasStarted(Main)
-    throw Error("Main's body was not marked started")
 Exit()
 FileAppend("fail: Exit returned to the main body", "*")
 ExitApp()
 
 CheckExit() {
-    FileAppend(Module.HasStarted(Main) ? "pass" : "fail: main body lost its started status", "*")
+    Requested := Main
+    FileAppend(BodyRuns() == 1 ? "pass" : "fail: main body ran more than once", "*")
     ExitApp()
+}
+
+BodyRuns(Increment := false) {
+    static Count := 0
+    if Increment
+        Count += 1
+    return Count
 }

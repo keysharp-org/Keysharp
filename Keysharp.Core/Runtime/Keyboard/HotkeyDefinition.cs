@@ -37,12 +37,20 @@ namespace Keysharp.Runtime.Keyboard
 			=> Script.TheScript.DeclarationDefaults.MaxThreadsBuffer = buffer;
 
 		public static object AddHotkey(KeysharpFunc callback, uint hookAction, string name)
-			=> Keysharp.Internals.Input.Keyboard.HotkeyDefinition.AddHotkey(Script.TheScript, callback, hookAction, name,
-				Script.TheScript.DeclarationDefaults.DeclarationSuspendExempt);
+		{
+			var script = Script.TheScript;
+			script.Units.UseModule(script.CurrentModuleType, force: true);
+			return Keysharp.Internals.Input.Keyboard.HotkeyDefinition.AddHotkey(script, callback, hookAction, name,
+				script.DeclarationDefaults.DeclarationSuspendExempt);
+		}
 
 		public static void AddRemap(string source, string target, uint firmwareSourceModifiersLR)
-			=> Keysharp.Internals.Input.Keyboard.RemapDefinition.Add(Script.TheScript, source, target, firmwareSourceModifiersLR,
-				Script.TheScript.DeclarationDefaults.DeclarationSuspendExempt);
+		{
+			var script = Script.TheScript;
+			script.Units.UseModule(script.CurrentModuleType, force: true);
+			Keysharp.Internals.Input.Keyboard.RemapDefinition.Add(script, source, target, firmwareSourceModifiersLR,
+				script.DeclarationDefaults.DeclarationSuspendExempt);
+		}
 
 		public static object ManifestAllHotkeysHotstringsHooks()
 			=> Keysharp.Internals.Input.Keyboard.HotkeyDefinition.ManifestAllHotkeysHotstringsHooks(Script.TheScript);

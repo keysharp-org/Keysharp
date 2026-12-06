@@ -7,15 +7,22 @@
 #Module AHK
 #Import AHK as Api
 
+BodyRuns(true)
 Critical()
 SetTimer(CheckExit, -10)
-if !Module.HasStarted(Api)
-    throw Error("AHK's body was not marked started")
 Exit()
 FileAppend("fail: Exit returned to the AHK body", "*")
 ExitApp()
 
 CheckExit() {
-    FileAppend(Module.HasStarted(Api) ? "pass" : "fail: AHK body lost its started status", "*")
+    Requested := Api
+    FileAppend(BodyRuns() == 1 ? "pass" : "fail: AHK body ran more than once", "*")
     ExitApp()
+}
+
+BodyRuns(Increment := false) {
+    static Count := 0
+    if Increment
+        Count += 1
+    return Count
 }

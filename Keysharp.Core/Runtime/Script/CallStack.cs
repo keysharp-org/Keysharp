@@ -211,6 +211,7 @@ namespace Keysharp.Runtime
 
 			var frame = all[depth];
 			frame.Function = function;
+			frame.ModuleType = null;
 			frame.Location = 0;
 			Depth = depth + 1;
 			return depth;
@@ -222,6 +223,7 @@ namespace Keysharp.Runtime
 			for (var i = depth; i < Depth; i++)
 			{
 				frames[i].Function = null;
+				frames[i].ModuleType = null;
 				frames[i].Scope = null;
 			}
 
@@ -374,6 +376,7 @@ namespace Keysharp.Runtime
 			var previousStartup = thread.runsStartup;
 			var stack = Current;
 			var depth = stack.Push(MethodPropertyHolder.GetOrAdd(section.Method));
+			stack.frames[depth].ModuleType = module;
 			var previous = stack.Module;
 			var previousInvocation = stack.InvocationModule;
 			var previousCompatibility = Script.currentCompatibilityLevel;
@@ -508,6 +511,13 @@ namespace Keysharp.Runtime
 			return null;
 		}
 
+		internal Frame ImportFrame()
+		{
+			for (var i = Depth - 1; i >= 0 && frames[i].Function is { } function; i--)
+				if (frames[i].ModuleType != null || function.InScriptModule) return frames[i];
+			return null;
+		}
+
 		// The file named by a bound source site.
 		private static string FileOf(int location) => TheScript?.Units.Resolve(location).File ?? "";
 
@@ -545,6 +555,7 @@ namespace Keysharp.Runtime
 		{
 			// The called function; null marks the boundary a pseudo-thread starts with.
 			internal MethodPropertyHolder Function;
+			internal Type ModuleType;
 
 			/// <summary>Where the function is running, which generated code writes before each statement it runs.</summary>
 			public int Location;

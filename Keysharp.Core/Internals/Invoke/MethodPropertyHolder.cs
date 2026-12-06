@@ -569,7 +569,7 @@ namespace Keysharp.Internals.Invoke
 		{
 			var field = fi;
 			var isStatic = field.IsStatic;
-			var startsModule = isStatic && !IsModuleIdentity;
+			var startsModule = isStatic;
 			var convertOut = field.IsDefined(typeof(InlineCSharpAttribute), false) && ArgCoercer.CanLeakClrValue(field.FieldType);
 			var widen = ArgCoercer.IsNarrow(ArgCoercer.KindOf(field.FieldType));
 			var callsUntilCompilation = DelegateFactory.CompilationThreshold;

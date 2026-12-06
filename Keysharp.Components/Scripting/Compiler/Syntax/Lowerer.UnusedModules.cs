@@ -88,11 +88,6 @@ namespace Keysharp.Compilation.Syntax
 				bool OwnCall(Expr expression) => expression is GroupExpr group ? OwnCall(group.Inner)
 					: expression is NameExpr name && module.Bindings.GetValueOrDefault(name.Name) is
 						{ Kind: ExportKind.Function or ExportKind.Type, Module: var owner } && owner == module;
-				bool ModuleControl(Expr expression, string name) => expression is GroupExpr group ? ModuleControl(group.Inner, name)
-					: expression is MemberExpr member && Objects(member.Target).Any(owner =>
-						ResolveMemberBinding(owner, member.Name)?.Builtin is System.Reflection.MethodInfo method
-						&& method.DeclaringType == typeof(Keysharp.Runtime.Module)
-						&& method.Name == name);
 				bool Visit(Node node, Node parent = null, bool bootstrapCode = false)
 				{
 					bootstrapCode |= node is StartupDirective or FunctionDecl or ClassDecl;
@@ -101,12 +96,11 @@ namespace Keysharp.Compilation.Syntax
 					// A module object handed to other code can later reach any of its children.
 					if (node is Expr expression && parent is not MemberExpr and not GroupExpr)
 						foreach (var target in Objects(expression))
-							if (parent is CallExpr query && ModuleControl(query.Callee, nameof(Keysharp.Runtime.Module.HasStarted))) return true;
-							else if (parent is CallExpr control && ModuleControl(control.Callee, nameof(Keysharp.Runtime.Module.Start))) Reference(target.Script);
+							if (parent is StartupDirective or ExpressionStmt) Reference(target.Script);
 							else return false;
 					// shortcut: startup may reach any function; trace its calls if warning precision needs to improve.
 					if (bootstrapCode && _startupModules.Contains(module.CodeName)
-						&& (node is CallExpr call && !OwnCall(call.Callee) && !ModuleControl(call.Callee, nameof(Keysharp.Runtime.Module.HasStarted))
+						&& (node is CallExpr call && !OwnCall(call.Callee)
 							&& call.Args.Any(argument => argument.Value is not null and not LiteralExpr)
 							|| node is AssignExpr { Target: MemberExpr or IndexExpr, Value: not LiteralExpr })) Reference(module);
 					if (node is ClassDecl type && _classBases.GetValueOrDefault(type) is { } baseClass
@@ -183,15 +177,13 @@ namespace Keysharp.Compilation.Syntax
 				|| node is MemberExpr { Name: var name } && name.Equals("Import", StringComparison.OrdinalIgnoreCase);
 		}
 
-		private bool StartsAtLaunch(ModuleInfo module) => module == _mainGroup.Root || module == _importedModule
+		private bool StartsAtLaunch(ModuleInfo module) => module == _mainGroup?.Root || module == _importedModule
 			|| module.IsAhk || module.Extends != null
 			|| module.Body.Any(HasLaunchDeclaration);
 
 		private static bool HasLaunchDeclaration(Node node)
 		{
 			if (node is HotkeyDef or HotstringDef or RemapDef) return true;
-			if (node is DirectiveStmt directive && (directive.Name.Equals("ErrorStdOut", StringComparison.OrdinalIgnoreCase)
-				|| IsLoadTimeDirective(directive.Name.ToLowerInvariant()))) return true;
 			foreach (var child in AstChildren.Of(node))
 				if (HasLaunchDeclaration(child)) return true;
 			return false;

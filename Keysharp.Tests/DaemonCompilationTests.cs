@@ -1669,7 +1669,7 @@ public class DaemonCompilationTests
 		Check(Next.StaticDependency() == RightDependency && Next.DynamicDependency() == RightDependency, "nested source import lost the right copy's dependency")
 		Check(Left.LoadPlugin() == Plugin && Plugin.LoadNext() == Next, "source imports lost their first-loaded identity")
 		Check(LeftDependency.Bump() == 1 && LeftDependency.Bump() == 2 && RightDependency.Bump() == 1, "compiled copies shared dependency state")
-		Check(FileRead(ScopeLog) == "DLdlDLdlPpNn", "compiled or source module startup ran more than once or out of order")
+		Check(FileRead(ScopeLog) == "DLlDLlddPpNn", "compiled or source module startup ran more than once or out of order")
 		CheckComponents(expectLocal, "closed Module.Import")
 		FileAppend("pass", "*")
 		""";

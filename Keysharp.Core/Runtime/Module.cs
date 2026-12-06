@@ -24,10 +24,10 @@ namespace Keysharp.Runtime
 
 		/// <summary>
 		/// Imports a module while the script runs and returns its module object. Names use the calling module's context,
-		/// and relative file lookup begins in the calling source file's directory. A module already loaded by #Import
-		/// or an earlier call is returned as it is. Otherwise the module and what it imports are compiled and loaded, and
-		/// each new module's startup runs before this returns. Bodies run as threads of their own, deferred until the
-		/// enclosing startup phase finishes when importing during #Startup.
+		/// and relative file lookup begins in the calling source file's directory. The named module is started, including
+		/// one already loaded by #Import. New modules and their dependencies are compiled and loaded, and their startup and
+		/// declarations run before this returns. Bodies run as threads of their own; requests made during bootstrap wait
+		/// for the enclosing startup phase to finish.
 		/// </summary>
 		/// <param name="ModuleName">A module name, path or specifier, as #Import takes it.</param>
 		/// <returns>The module object.</returns>
@@ -39,24 +39,6 @@ namespace Keysharp.Runtime
 				return DefaultObject;
 
 			return TheScript.Imports.Import(name);
-		}
-
-		/// <summary>Whether an auto-execute body of <paramref name="Mod"/> has begun running.</summary>
-		[Static]
-		public static object HasStarted(object @this, object Mod) => Mod is Module module
-			? TheScript.HasModuleStarted(module.ModuleType)
-			: Errors.TypeErrorOccurred(Mod, typeof(Module), DefaultObject);
-
-		/// <summary>Starts the pending auto-execute body of <paramref name="Mod"/>, or requests it after bootstrap finishes.</summary>
-		[Static]
-		public static object Start(object @this, object Mod)
-		{
-			if (Mod is not Module module)
-				return Errors.TypeErrorOccurred(Mod, typeof(Module), DefaultObject);
-
-			TheScript.Units.UseModule(module.ModuleType, force: true);
-
-			return DefaultObject;
 		}
 
 		/// <summary>Returns the module variable's reference, or unset when the module has no such member.</summary>

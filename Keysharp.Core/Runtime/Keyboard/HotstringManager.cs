@@ -15,6 +15,7 @@ namespace Keysharp.Runtime.Keyboard
 			bool hasContinuationSection)
 		{
 			var script = Script.TheScript;
+			script.Units.UseModule(script.CurrentModuleType, force: true);
 			var manager = script.HotstringManager;
 			var result = manager.AddHotstring(
 				name,

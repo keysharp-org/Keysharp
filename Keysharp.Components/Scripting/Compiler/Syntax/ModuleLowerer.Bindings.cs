@@ -13,13 +13,19 @@ namespace Keysharp.Compilation.Syntax
 		private static ExpressionSyntax BindingKind(ModuleBindingKind kind) => Access("Keysharp.Runtime.ModuleBindingKind." + kind);
 		private static ExpressionSyntax BindingOwner(SurfaceTarget target) => SyntaxFactory.TypeOfExpression(Ty(target.Owner));
 
-		private ExpressionSyntax MemberRead(SurfaceTarget target) => target.Storage == ModuleBindingKind.Class ? TypeSingleton(target.Owner) : target.IsInline
-			? target.Storage == ModuleBindingKind.Function ? InlineFunctionField(target) : MemberGet(target)
-			: IsBuiltinConstant(target) ? BuiltinFieldRef(target.Builtin)
-			: target.Builtin != null ? BindMember(target.Builtin)
-			: target.Storage == ModuleBindingKind.Field && target.Kind is ExportKind.Variable or ExportKind.Function
-				? ModuleStorage(target.Module, Access(target.Owner + "." + target.Member), target.Kind == ExportKind.Function)
-				: Access(target.Owner + "." + target.Member);
+		private ExpressionSyntax MemberRead(SurfaceTarget target)
+		{
+			var value = target.Storage == ModuleBindingKind.Class ? TypeSingleton(target.Owner) : target.IsInline
+				? target.Storage == ModuleBindingKind.Function ? InlineFunctionField(target) : MemberGet(target)
+				: IsBuiltinConstant(target) ? BuiltinFieldRef(target.Builtin)
+				: target.Builtin != null ? BindMember(target.Builtin)
+				: target.Storage == ModuleBindingKind.Field && target.Kind is ExportKind.Variable or ExportKind.Function
+					? ModuleStorage(target.Module, Access(target.Owner + "." + target.Member), target.Kind == ExportKind.Function)
+					: Access(target.Owner + "." + target.Member);
+			return target.Kind == ExportKind.Module && target.Builtin == null ? ReadModule(value) : value;
+		}
+
+		private static ExpressionSyntax ReadModule(ExpressionSyntax value) => Inv(Access("Keysharp.Runtime.Script.ReadModule"), value);
 
 		// Pass the storage itself so initialization finishes before its value is read or written.
 		private ExpressionSyntax ModuleStorage(int module, ExpressionSyntax storage, bool readOnly = false) => module < 0 || module == _number ? storage
@@ -55,7 +61,8 @@ namespace Keysharp.Compilation.Syntax
 		{
 			if (!IsBuiltinConstant(target)) return MemberRead(target);
 			TrackRuntimeComponent(target.Builtin as System.Reflection.MethodInfo);
-			return MemberGet(target);
+			var value = MemberGet(target);
+			return target.Storage == ModuleBindingKind.Module ? ReadModule(value) : value;
 		}
 
 		private ExpressionSyntax MemberWrite(SurfaceTarget target, ExpressionSyntax value) => target.IsInline

@@ -68,8 +68,13 @@ Assert(!A_DefaultHotstringCaseSensitive, A_LineNumber)
 Events := Add()
 for Name in ["main", "a", "b", "c", "d", "unused"] {
     Assert(InStr(Events, "startup-" Name ","), A_LineNumber)
+}
+for Name in ["main", "a", "b", "c", "d"] {
     Assert(InStr(Events, "auto-" Name ","), A_LineNumber)
 }
+Assert(!InStr(Events, "auto-unused,"), A_LineNumber)
+Requested := UnusedScope()
+Assert(InStr(Add(), "auto-unused,"), A_LineNumber)
 Assert(InStr(Events, "auto-") > InStr(Events, "startup-", , -1), A_LineNumber)
 
 ; Two other units' { * } imports supply Name: the later import's binds, in any case, and a declaration of the module's

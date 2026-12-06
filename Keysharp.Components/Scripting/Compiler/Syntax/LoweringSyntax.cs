@@ -650,7 +650,7 @@ namespace Keysharp.Compilation.Syntax
 			if (ma.Name.Identifier.Text == "InvokeAs")
 				return inv.WithExpression(ma.WithName(SyntaxFactory.IdentifierName("InvokeOrNull")))
 					.WithArgumentList(inv.ArgumentList.WithArguments(inv.ArgumentList.Arguments.Replace(inv.ArgumentList.Arguments[1], SyntaxFactory.Argument(Null))));
-			if (ma.Name.Identifier.Text == "MultiStatement" && inv.ArgumentList.Arguments.Count > 0)
+			if (ma.Name.Identifier.Text is "MultiStatement" or "ReadModule" && inv.ArgumentList.Arguments.Count > 0)
 			{
 				var args = inv.ArgumentList.Arguments;
 				var result = args[^1];

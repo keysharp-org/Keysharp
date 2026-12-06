@@ -6,8 +6,8 @@ namespace Keysharp.Runtime;
 
 /// <summary>
 /// Run-time imports into a running script. An import is compiled against what the script has loaded, by the compile
-/// daemon when one answers and by the compiler component otherwise; only its new instances are loaded, and they start
-/// in the importing thread. An import is remembered by the file that asked for it and the name it asked for.
+/// daemon when one answers and by the compiler component otherwise; only its new instances are loaded, and their
+/// bootstrap runs in the importing thread. An import is remembered by the file that asked for it and its requested name.
 /// </summary>
 internal sealed class ModuleImports(ScriptUnits units)
 {
@@ -21,8 +21,8 @@ internal sealed class ModuleImports(ScriptUnits units)
 
 	/// <summary>
 	/// The module object of <paramref name="name"/>, resolved in the calling module's context with relative files searched
-	/// from the calling source file's directory first. It is loaded and started unless already present or bootstrap is
-	/// running. A module that is starting, or whose start failed, is returned as it is.
+	/// from the calling source file's directory first. New modules run bootstrap, and the named module is started before
+	/// it is returned. Body requests made during bootstrap wait for the enclosing startup phase to finish.
 	/// </summary>
 	internal object Import(string name)
 	{
@@ -123,6 +123,7 @@ internal sealed class ModuleImports(ScriptUnits units)
 		if (module == null) return Script.DefaultObject;
 		if (added != null)
 			units.Start(added);
+		if (!units.HasSetupFailed(module)) units.UseModule(module, force: true, reportErrors: false);
 		// A run-time import can introduce the application's custom AHK after the built-in name was resolved.
 		return module == typeof(Ahk) ? script.Vars.AhkObjectOf(caller) : script.Vars.ModuleObject(module);
 	}
@@ -233,9 +234,9 @@ internal sealed class ModuleImports(ScriptUnits units)
 	private (Type Module, string File) Caller(Script script)
 	{
 		var stack = CallStack.Current;
-		var frame = stack.ScriptFrame(stack.Depth - 1, inline: true);
+		var frame = stack.ImportFrame();
 		var file = frame is { Location: > 0 } && units.GetSourcePath(frame.Location) is { Length: > 0 } path && path != "*" ? path : null;
-		return (frame?.Function?.moduleType ?? script.CurrentModuleType ?? units.EntryModuleType, file);
+		return (frame?.ModuleType ?? frame?.Function?.moduleType ?? script.CurrentModuleType ?? units.EntryModuleType, file);
 	}
 
 	/// <summary>

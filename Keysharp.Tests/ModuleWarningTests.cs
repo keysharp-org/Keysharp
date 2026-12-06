@@ -2,10 +2,10 @@ namespace Keysharp.Tests;
 
 public partial class ModuleTests
 {
-	[TestCase("Module"), TestCase("Lifecycle"), Category("Module")]
-	public void UnusedBodyWarning(string lifecycle)
+	[Test, Category("Module")]
+	public void UnusedBodyWarning()
 	{
-		var source = $$"""
+		var source = """
 			#ErrorStdOut
 			#Warn StdOut
 			#Warn All, StdOut
@@ -15,10 +15,8 @@ public partial class ModuleTests
 			#Import Declarations
 			#Import Ready
 			#Import Registered
+			#Import Activated
 			#Import Started
-			#Import AHK { Module as Lifecycle }
-			Queried := {{lifecycle}}.HasStarted(Empty)
-			Checker := Module.HasStarted
 			#Module Dormant
 			Value := 1
 			SetTimer(Tick, -1)
@@ -50,9 +48,12 @@ public partial class ModuleTests
 			#Module Registered
 			#MaxThreads 3
 			Value := 1
+			#Module Activated
+			F24::return
+			Value := 1
 			#Module Started
 			#Import AHK { Module as Lifecycle }
-			#Startup {{lifecycle}}.Start(A_ThisModule)
+			#Startup A_ThisModule
 			Value := 1
 			#Module Unimported
 			Value := 1
@@ -64,6 +65,7 @@ public partial class ModuleTests
 		{
 			"Module 'Dormant' is imported but never referenced; its body will not run.",
 			"Module 'Ready' is imported but never referenced; its body will not run.",
+			"Module 'Registered' is imported but never referenced; its body will not run.",
 		}));
 		var warning = warnings[0];
 		Assert.That(warning.Mode, Is.EqualTo("StdOut"));
@@ -167,7 +169,7 @@ public partial class ModuleTests
 
 	[TestCase("#Warn Unreachable, Off\n"),
 	 TestCase("Held := %\"Dormant\"%\n"),
-	 TestCase("#Import Ks { A_Modules }\nModule.Start(A_Modules[\"Dormant\"])\n"),
+	 TestCase("#Import Ks { A_Modules }\nHeld := A_Modules[\"Dormant\"]\n"),
 	 TestCase("#Import Ks { A_Modules as Modules }\nHeld := Modules\n"),
 	 TestCase("#Import Ks { Clr as DotNet }\nHeld := DotNet\n"),
 	 TestCase("Loader := Module.Import\nLoaded := Loader(Module, \"Dormant\")\nResult := Loaded.Value\n"),
@@ -371,13 +373,13 @@ public partial class ModuleTests
 			#NoTrayIcon
 			FileAppend("Main", "*")
 			#Module First
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("First,", "*")
 			#Module Second
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Second,", "*")
 			#Module Third
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
@@ -391,10 +393,10 @@ public partial class ModuleTests
 		Directory.CreateDirectory(directory);
 		using var cleanup = new TestDirectory(directory);
 		foreach (var name in new[] { "First", "Second" })
-			File.WriteAllText(Path.Combine(directory, name + ".ahk"), ImportHeader + "#Startup Module.Start(A_ThisModule)\nFileAppend(\"" + name + ",\", \"*\")\n");
+			File.WriteAllText(Path.Combine(directory, name + ".ahk"), ImportHeader + "#Startup A_ThisModule\nFileAppend(\"" + name + ",\", \"*\")\n");
 		var main = Path.Combine(directory, "main.ahk");
 		File.WriteAllText(main, ImportHeader + "#Import \"First\"\nFileAppend(\"Main\", \"*\")\n"
-			+ "#Module Middle\n#Startup Module.Start(A_ThisModule)\nFileAppend(\"Middle,\", \"*\")\n#Module Last\n#Import \"Second\"\n");
+			+ "#Module Middle\n#Startup A_ThisModule\nFileAppend(\"Middle,\", \"*\")\n#Module Last\n#Import \"Second\"\n");
 		Assert.That(RunScript(main, "launch-file-definition-order", true, false), Is.EqualTo("First,Middle,Second,Main"));
 	}
 
@@ -409,13 +411,13 @@ public partial class ModuleTests
 			FileAppend("Main", "*")
 			#Module First
 			#Import Third
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("First,", "*")
 			#Module Second
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Second,", "*")
 			#Module Third
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
@@ -432,16 +434,16 @@ public partial class ModuleTests
 			#NoTrayIcon
 			FileAppend("Main", "*")
 			#Module Keys
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			if A_TitleMatchMode != 3
 			    throw Error("A launch module did not receive AHK's defaults")
 			FileAppend("Keys,", "*")
 			#Module Config
 			#Import BaseConfig
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Config,", "*")
 			#Module BaseConfig
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Base,", "*")
 			#Module AHK
 			#Import Config
@@ -465,17 +467,17 @@ public partial class ModuleTests
 			#Module First
 			#Import Second
 			#Import Third
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("First,", "*")
 			#Module Second
 			#Import First
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Second,", "*")
 			#Module Other
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Other,", "*")
 			#Module Third
-			#Startup Module.Start(A_ThisModule)
+			#Startup A_ThisModule
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
