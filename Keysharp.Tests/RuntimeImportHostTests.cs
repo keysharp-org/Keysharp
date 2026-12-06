@@ -4,6 +4,10 @@ namespace Keysharp.Tests;
 public class RuntimeImportHostTests
 {
 	private const string Directives = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
+	private readonly TestCompileDaemon compiler = new();
+
+	[OneTimeTearDown]
+	public void StopCompiler() => compiler.Dispose();
 
 	[TestCase("source"), TestCase("cks"), TestCase("exe"), TestCase("RunScript"), TestCase("own-package"), TestCase("exe-own-package")]
 	public void SourceImportsUseLoadedHostAndPackages(string mode)
@@ -109,6 +113,6 @@ public class RuntimeImportHostTests
 		Assert.That(result.Output, Is.EqualTo("pass"), result.Error);
 	}
 
-	private static (int ExitCode, string Output, string Error) Launch(string directory, params string[] arguments) =>
-		TestProcess.Run(TestProcess.Launcher, directory, arguments);
+	private (int ExitCode, string Output, string Error) Launch(string directory, params string[] arguments) =>
+		compiler.Run(directory, arguments);
 }

@@ -249,10 +249,13 @@ public class PackageDirectiveTests : TestRunner
 
 		try
 		{
+			var feed = Path.Combine(dir, "feed");
+			OwnedPackageFeed.WritePackage(feed, "[6,7]");
+			OwnedPackageFeed.Configure(dir, feed, Path.Combine(dir, "cache"));
 			var script = Path.Combine(dir, "provider-sidecar.ks");
 			File.WriteAllText(script, "#NoTrayIcon\n#ErrorStdOut\n#Warn All, StdOut\n#Import Ks { Clr }\n"
-				+ "Clr.LoadPackage(\"nuget:Newtonsoft.Json\", \"v13.0.3\")\n"
-				+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([6, 7]), \"*\")\nExitApp()\n");
+				+ "Clr.LoadPackage(\"nuget:Owned.Fixture\", \"v1.0.0\")\n"
+				+ "FileAppend(Clr.Owned.Fixture.Value.Get(), \"*\")\nExitApp()\n");
 			Assert.That(Run(launcher, $"--errorstdout --compile \"{script}\"", out _, out var error), Is.Zero, error);
 			var compiled = Path.ChangeExtension(script, ".cks");
 			Assert.IsTrue(File.Exists(compiled));
@@ -278,8 +281,13 @@ public class PackageDirectiveTests : TestRunner
 	/// </summary>
 	[Test, Category("NuGet"), NonParallelizable]
 	public void CompiledLoadPackageCarriesProvider() => AssertSingleFileRun(nameof(CompiledLoadPackageCarriesProvider),
-		"#Import Ks { Clr }\nClr.LoadPackage(\"Newtonsoft.Json\", \"v13.0.3\")\n"
-		+ "FileAppend(Clr.Newtonsoft.Json.JsonConvert.SerializeObject([4, 5]), \"*\")\nExitApp()\n", "[4,5]");
+		"#Import Ks { Clr }\nClr.LoadPackage(\"Owned.Fixture\", \"v1.0.0\")\n"
+		+ "FileAppend(Clr.Owned.Fixture.Value.Get(), \"*\")\nExitApp()\n", "[4,5]", (dir, _) =>
+		{
+			var feed = Path.Combine(dir, "feed");
+			OwnedPackageFeed.WritePackage(feed, "[4,5]");
+			OwnedPackageFeed.Configure(dir, feed, Path.Combine(dir, "cache"));
+		});
 
 	[Test, Category("NuGet"), NonParallelizable]
 	public void CompiledPackages() => AssertSingleFileRun(nameof(CompiledPackages),

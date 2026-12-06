@@ -79,6 +79,8 @@ For nested Wayland tests, point both Keysharp and keysharp-desktop at the nested
 
 The full suite includes interactive and permission-sensitive fixtures. Run the curated filter from the repository `AGENTS.md`, a narrower category, or a specific test. Never add `[Parallelizable]`; the suite shares `Script.TheScript` state.
 
+The large literal merging case is marked `Stress` and requires `KEYSHARP_TEST_LARGE=1`; it uses about 1 GB of memory. Without that opt-in it is skipped. The smaller case runs normally.
+
 Windows compile-daemon integration cases exclude processes above medium integrity; integrity ownership fixtures require exactly medium. The hosted Windows [curated run on 2026-11-18](https://github.com/keysharp-org/Keysharp/actions/runs/44402103478/job/135147691113) skipped `ExistingDaemonAndLocalFallback` because it ran elevated. A successful elevated CI run therefore does not establish coverage of daemon ownership, handle inheritance or serving requests. Run those contracts separately from a normal, unelevated shell. The linked results cover only the tests present at that commit.
 
 Package restoration integrations also require an unelevated process. Launch-record and bundled native-library extraction tests require a trusted user cache; elevated hosted runners can have an administrator-owned local application data folder which Keysharp refuses. These cases skip when their prerequisites are unavailable and still require coverage from a normal Windows shell. Security refusal tests remain enabled.
@@ -106,3 +108,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-sandbox.ps1 -Fi
 ```
 
 The filter is required. The script maps the checkout to a temporary free drive because NUnit scans parent directories of its assembly for extensions, and the normal checkout path can lead outside the sandbox. It runs `dotnet test` with shared compilation disabled, writes test results under `Keysharp.Tests/TestResults`, and removes the drive mapping when the command exits. Use the curated filter from `AGENTS.md` when running the wider safe subset.
+
+For a broad filtered run, add `-Workers 4` to run three audited compiler, package, deployment and pure-language workers alongside one session worker. Each host remains serialized. Desktop, input and unclassified fixtures stay together in the session worker; the independent workers do not mutate those session resources. The original filter applies to every worker; sharding does not remove tests. Every host gets a private temporary working directory. The wrapper builds once before starting workers. Add `-NoBuild` only when the selected configuration is already up to date.
+
+Workers start inside Windows jobs, which retain ownership of their descendants after a worker exits. The wrapper stops those jobs before deleting working directories or removing the temporary drive, including for a single-worker run. Check this cleanup without building or running the suite:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-worker-job.ps1
+```
+
+Runtime-import process fixtures share an owned compiler daemon to avoid repeating cold compiler startup. Deployment and daemon-fallback tests retain their separate local-compilation checks. Missing optional library fixtures are skipped; set `KEYSHARP_UNIT_LIBRARY_SCRIPT` to run those checks against your own library.

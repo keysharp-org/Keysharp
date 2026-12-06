@@ -215,9 +215,11 @@ public partial class UnitMergeTests : TestRunner
 	// One assembly holds 16 MB of string literals. A program over that runs from several merged assemblies, which bind each
 	// other as units do, across a cycle and a base class. A compile copies a literal at every stage, so the first case
 	// lowers the limit in proportion to its text instead of writing 24 MB of it.
-	[TestCase(30_000), TestCase(FullLiteral, Explicit = true, Reason = "Takes about 1 GB of memory.")]
+	[TestCase(30_000), TestCase(FullLiteral, Category = "Stress")]
 	public void LiteralsBeyondOneAssemblyRunFromSeveralMergedAssemblies(int length)
 	{
+		if (length == FullLiteral && Environment.GetEnvironmentVariable("KEYSHARP_TEST_LARGE") != "1")
+			Assert.Ignore("Set KEYSHARP_TEST_LARGE=1 to run the large literal stress case, which takes about 1 GB of memory.");
 		string Big(char c) => "Text() => \"" + new string(c, length) + "\"\n";
 		var main = Write(("a.ahk", "#Import \"d.ahk\" {DText}\n" + Big('a') + "class Base {\n  Who() => \"base\"\n}\nFromD() => SubStr(DText(), 1, 1)\n"),
 			("b.ahk", Big('b')), ("c.ahk", Big('c')),
@@ -281,7 +283,7 @@ public partial class UnitMergeTests : TestRunner
 
 	// The equivalence and the resolution of every reference over a large library, such as a private copy of win32.ahk,
 	// named by KEYSHARP_UNIT_LIBRARY_SCRIPT: a script that imports it, loaded merged and never run.
-	[Test, Explicit("Needs a library copy named by KEYSHARP_UNIT_LIBRARY_SCRIPT.")]
+	[Test]
 	public void EveryMergedTokenResolvesInALibrary()
 	{
 		var main = Environment.GetEnvironmentVariable("KEYSHARP_UNIT_LIBRARY_SCRIPT");

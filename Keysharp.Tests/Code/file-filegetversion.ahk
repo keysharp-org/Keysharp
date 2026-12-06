@@ -1,12 +1,16 @@
 #ErrorStdOut
+#Warn StdOut
 #Warn All, StdOut
 #NoTrayIcon
 #import KS { A_KsVersion }
 #Include <assert>
 #Include <testpaths>
 
-dir := "./Keysharp.Core.dll"
-ver := FileGetVersion(dir)
+#CSharp
+public static object CoreAssemblyPath() => typeof(Keysharp.Runtime.Script).Assembly.Location;
+#EndCSharp
+
+ver := FileGetVersion(CoreAssemblyPath())
 split := StrSplit(ver, ".")
 len := split.Length
 

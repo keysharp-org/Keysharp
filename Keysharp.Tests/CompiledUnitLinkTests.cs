@@ -608,7 +608,7 @@ public class CompiledUnitLinkTests : TestRunner
 
 	// The same check over a large library, such as a private copy of win32.ahk, named by KEYSHARP_UNIT_LIBRARY_SCRIPT:
 	// a script that imports it, which is loaded from source and from a .cks beside it and never run.
-	[Test, Explicit("Needs a library copy named by KEYSHARP_UNIT_LIBRARY_SCRIPT.")]
+	[Test]
 	public void EveryReferenceResolvesInALibrary()
 	{
 		var main = Environment.GetEnvironmentVariable("KEYSHARP_UNIT_LIBRARY_SCRIPT");

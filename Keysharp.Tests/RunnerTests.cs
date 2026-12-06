@@ -1290,6 +1290,7 @@ public class RunnerTests : TestRunner
 			Assert.Ignore($"launcher not built at {launcher}");
 
 		var script = Path.Combine(Path.GetTempPath(), "keysharp-instance-" + Guid.NewGuid().ToString("N") + ".ahk");
+		var artifact = Path.ChangeExtension(script, ".cks");
 		var closeMonitor = headless ? "" : "OnMessage(0x10, (WParam, LParam, Msg, Hwnd) => (FileAppend(\"WM_CLOSE:\", \"*\"), \"\"))";
 #if WINDOWS
 		var endpointRoot = CreateEndpointRoot();
@@ -1300,6 +1301,7 @@ public class RunnerTests : TestRunner
 		{
 			File.WriteAllText(script, $$"""
 				#ErrorStdOut
+				#Warn StdOut
 				#Warn All, StdOut
 				#NoTrayIcon
 				{{(mode == "Default" ? "" : "#SingleInstance " + mode)}}
@@ -1315,10 +1317,22 @@ public class RunnerTests : TestRunner
 					FileAppend "new", "*"
 				}
 				""");
+			// These cases test instance retirement, so cold compiler startup is outside the readiness deadline.
+			var compiled = new CompilerComponent().Compile(new ScriptCompileRequest
+			{
+				ScriptPath = script, Output = ScriptCompilationOutput.Assembly, OutputDirectory = Path.GetDirectoryName(script),
+			});
+			Assert.That(compiled.Success, Is.True, compiled.ErrorText);
+			File.WriteAllBytes(artifact, compiled.AssemblyBytes);
 			previous = Process.Start(Start("old"));
 			var ready = previous.StandardOutput.ReadLineAsync();
 			var oldError = previous.StandardError.ReadToEndAsync();
-			Assert.That(ready.Wait(30000) && ready.Result == "ready", Is.True, "The previous instance must be ready to receive the retirement request.");
+			if (!ready.Wait(30000) || ready.Result != "ready")
+			{
+				TestProcess.Stop(previous);
+				TestProcess.WaitForExit(previous, 5000, ready, oldError);
+				Assert.Fail($"The previous instance must be ready to receive the retirement request. Exit code: {previous.ExitCode}; stdout: {ready.Result}; stderr: {oldError.Result}");
+			}
 			var oldOutput = previous.StandardOutput.ReadToEndAsync();
 			next = Process.Start(Start("new"));
 			var newOutput = next.StandardOutput.ReadToEndAsync();
@@ -1347,6 +1361,7 @@ public class RunnerTests : TestRunner
 				}
 
 			File.Delete(script);
+			File.Delete(artifact);
 #if WINDOWS
 			endpointRoot.Delete(recursive: true);
 #endif
@@ -1354,7 +1369,7 @@ public class RunnerTests : TestRunner
 
 		ProcessStartInfo Start(string role)
 		{
-			var start = TestProcess.StartInfo(launcher, arguments: [script, role, (previous?.Id ?? 0).ToString(CultureInfo.InvariantCulture), mode]);
+			var start = TestProcess.StartInfo(launcher, arguments: ["--errorstdout", artifact, role, (previous?.Id ?? 0).ToString(CultureInfo.InvariantCulture), mode]);
 			start.Environment["KEYSHARP_DAEMON"] = "0";
 			start.Environment["KEYSHARP_FORCE_HEADLESS"] = (role == "new" ? nextHeadless ?? headless : headless) ? "1" : "0";
 #if WINDOWS

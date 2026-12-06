@@ -9,6 +9,10 @@ public class RuntimeImportLifecycleTests : TestRunner
 {
 	private const string Directives = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Warn All, StdOut\n#Warn StdOut\n";
 	private string directory;
+	private readonly TestCompileDaemon compiler = new();
+
+	[OneTimeTearDown]
+	public void StopCompiler() => compiler.Dispose();
 
 	[SetUp]
 	public void CreateRoot()
@@ -863,6 +867,6 @@ public class RuntimeImportLifecycleTests : TestRunner
 		return file;
 	}
 
-	private static (int ExitCode, string Output, string Error) Launch(params string[] arguments)
-		=> TestProcess.Run(TestProcess.Launcher, null, arguments);
+	private (int ExitCode, string Output, string Error) Launch(params string[] arguments)
+		=> compiler.Run(null, arguments);
 }

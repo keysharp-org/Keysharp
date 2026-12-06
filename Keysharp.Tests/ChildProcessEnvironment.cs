@@ -7,6 +7,7 @@ public class ChildProcessEnvironment
 	internal static string TemporaryRoot { get; private set; }
 	private string previousStore;
 	private string previousDaemon;
+	private string previousDirectory;
 	private bool previousRetention;
 	private static string cacheRoot;
 #if LINUX
@@ -31,6 +32,9 @@ public class ChildProcessEnvironment
 	[OneTimeSetUp]
 	public void SetEnvironment()
 	{
+		previousDirectory = Environment.CurrentDirectory;
+		if (Environment.GetEnvironmentVariable("KEYSHARP_TEST_WORKING_DIRECTORY") is { Length: > 0 } directory)
+			Environment.CurrentDirectory = directory;
 #if LINUX
 		previousCache = Environment.GetEnvironmentVariable(CacheVariable);
 #endif
@@ -83,6 +87,7 @@ public class ChildProcessEnvironment
 	[OneTimeTearDown]
 	public void RestoreEnvironment()
 	{
+		Environment.CurrentDirectory = previousDirectory;
 		Environment.SetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR", null);
 		Environment.SetEnvironmentVariable("DOTNET_DISABLE_GUI_ERRORS", null);
 		TestRunner.DeleteStore();

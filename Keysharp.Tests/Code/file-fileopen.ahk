@@ -4,8 +4,9 @@
 #NoTrayIcon
 #Include <assert>
 
-path := "./testfileobject1.txt"
-
+path := A_Temp "/keysharp-fileopen-" ProcessExist() "-" Random(0, 0x7FFFFFFF) ".txt"
+try
+{
 if (FileExist(path) != "")
 	FileDelete(path)
 
@@ -214,97 +215,24 @@ AssertEq(len, 7, A_LineNumber)
 
 f.Close()
 
-b := false
 #if WINDOWS
-fShareRead := ""
-try
-{
-	fShareRead := FileOpen(path, "r -r")
-	FileOpen(path, "r")
-}
-catch
-{
-	b := true
-}
-try
-{
-	fShareRead.Close()
-}
-catch
-{
-}
+; Create each lock probe in a new file so another reader cannot race its first exclusive open.
+using fShareRead := FileOpen(path ".share-read", "w -r")
+	Throws(() => FileOpen(path ".share-read", "r"), A_LineNumber, OSError)
 
-AssertEq(b, true, A_LineNumber)
+using fShareWrite := FileOpen(path ".share-write", "rw -w")
+	Throws(() => FileOpen(path ".share-write", "rw"), A_LineNumber, OSError)
 
-b := false
-fShareWrite := ""
-
-try
-{
-	fShareWrite := FileOpen(path, "rw -w")
-	FileOpen(path, "rw")
-}
-catch
-{
-	b := true
-}
-try
-{
-	fShareWrite.Close()
-}
-catch
-{
-}
-
-AssertEq(b, true, A_LineNumber)
-
-b := false
-fNumLock1 := ""
-fNumLock2 := ""
-
-try
-{
-	fNumLock1 := FileOpen(path, 0) ; Numeric flags without share bits should lock.
-	fNumLock2 := FileOpen(path, 0)
-}
-catch
-{
-	b := true
-}
-try
-{
-	fNumLock1.Close()
-}
-catch
-{
-}
-try
-{
-	fNumLock2.Close()
-}
-catch
-{
-}
-
-AssertEq(b, true, A_LineNumber)
+; Numeric flags without share bits should lock.
+using fNumLock1 := FileOpen(path ".share-numeric", 1)
+	Throws(() => FileOpen(path ".share-numeric", "r"), A_LineNumber, OSError)
 #endif
 
-b := false
-
-try
-{
-	f := FileOpen(path, "r -r")
-	handle := f.Handle
-	f2 := FileOpen(handle, "h")
-	f2.Close()
-	f.Close()
-}
-catch
-{
-	b := true
-}
-
-Assert(!(b == true), A_LineNumber)
+f := FileOpen(path ".share-handle", "rw -")
+handle := f.Handle
+f2 := FileOpen(handle, "h")
+f2.Close()
+f.Close()
 
 if (FileExist(path) != "")
 	FileDelete(path)
@@ -397,8 +325,6 @@ WriteBytesFile(_Name, _Values)
 	FileAppend(_Bytes, _Name, "RAW")
 }
 
-try
-{
 	; Truncation writes one BOM, which also overrides the requested read encoding.
 	FileAppend("old content", path)
 	for Spec in [["UTF-8", "EFBBBF68C3A9"], ["UTF-16", "FFFE6800E900"]]
@@ -517,9 +443,10 @@ try
 	using mf
 		AssertEq(mf.Read(2), "ab", A_LineNumber)
 	AssertEq(mf.Read(1), "", A_LineNumber)
-	f := FileOpen(path, "r-")
+	f := FileOpen(path ".share-reinit", "rw-")
 	f.__New(mem)
-	using reopened := FileOpen(path, "r-")
+	; A shared reader still detects an unreleased exclusive owner.
+	using reopened := FileOpen(path ".share-reinit", "r")
 		Assert(reopened.Handle != 0, A_LineNumber)
 	f.Close()
 	AssertEq(f.Read(1), "", A_LineNumber)
@@ -596,10 +523,10 @@ try
 	AssertEq((FileOpen(path, "r")).Read(), "temporary", A_LineNumber)
 	AssertEq(FileOpen(path, "r")?.Read(), "temporary", A_LineNumber)
 	caught := false
-	try FileOpen(path, "r-").MissingMember()
-	catch {
+	try FileOpen(path ".share-unwind", "w-").MissingMember()
+	catch MethodError {
 		caught := true
-		reopened := FileOpen(path, "r-")
+		reopened := FileOpen(path ".share-unwind", "r")
 		reopened.Close()
 	}
 	Assert(caught, A_LineNumber)
@@ -645,11 +572,15 @@ try
 }
 finally
 {
-	f.Close()
+	if IsSet(f)
+		f.Close()
 	if IsSet(mf)
 		mf.Close()
 	if FileExist(path)
 		FileDelete(path)
+	for suffix in ["read", "write", "numeric", "handle", "reinit", "unwind"]
+		if FileExist(path ".share-" suffix)
+			FileDelete(path ".share-" suffix)
 }
 
 FileAppend "pass", "*"
