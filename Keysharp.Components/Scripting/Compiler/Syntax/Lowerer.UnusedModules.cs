@@ -88,15 +88,20 @@ namespace Keysharp.Compilation.Syntax
 				bool OwnCall(Expr expression) => expression is GroupExpr group ? OwnCall(group.Inner)
 					: expression is NameExpr name && module.Bindings.GetValueOrDefault(name.Name) is
 						{ Kind: ExportKind.Function or ExportKind.Type, Module: var owner } && owner == module;
-				bool Visit(Node node, Node parent = null, bool bootstrapCode = false)
+				bool Visit(Node node, Node parent = null, bool bootstrapCode = false, bool startupExpression = false)
 				{
+					startupExpression |= node is StartupDirective;
 					bootstrapCode |= node is StartupDirective or FunctionDecl or ClassDecl;
+					if (startupExpression && node is FatArrowExpr) return false;
 					// These paths can find a module without a statically visible script name.
 					if (HasDynamicModuleReference(node, opaqueNames)) return false;
 					// A module object handed to other code can later reach any of its children.
 					if (node is Expr expression && parent is not MemberExpr and not GroupExpr)
 						foreach (var target in Objects(expression))
-							if (parent is StartupDirective or ExpressionStmt) Reference(target.Script);
+							if (parent is StartupDirective or ExpressionStmt)
+							{
+								if (!startupExpression) Reference(target.Script);
+							}
 							else return false;
 					// shortcut: startup may reach any function; trace its calls if warning precision needs to improve.
 					if (bootstrapCode && _startupModules.Contains(module.CodeName)
@@ -107,13 +112,14 @@ namespace Keysharp.Compilation.Syntax
 						&& (baseClass.Module ?? OwnerModule(baseClass.Type)) is { } baseOwner && baseOwner != module) Reference(baseOwner);
 					if (node is NameExpr name)
 					{
-						if (importedNames.TryGetValue(name.Name, out var targets))
+						if (!startupExpression && importedNames.TryGetValue(name.Name, out var targets))
 							foreach (var target in targets)
 								if (target != module) Reference(target);
 						if (module.Bindings.TryGetValue(name.Name, out var binding))
 						{
 							var target = binding.ImportedModule?.Script ?? binding.Module;
-							if (target != module) Reference(target);
+							if (target != module && (!startupExpression || binding.Kind is ExportKind.Function or ExportKind.Type
+								|| binding.Kind == ExportKind.Variable && parent is not StartupDirective and not ExpressionStmt)) Reference(target);
 						}
 					}
 					if (node is MemberExpr member)
@@ -125,11 +131,12 @@ namespace Keysharp.Compilation.Syntax
 							// Prototype methods can return a child module through a name supplied at runtime.
 							if (binding == null && nested == null) return false;
 							var target = binding?.ImportedModule?.Script ?? binding?.Module ?? nested?.Script;
-							if (target != module) Reference(target);
+							if (target != module && (!startupExpression || binding?.Kind is ExportKind.Function or ExportKind.Type
+								|| binding?.Kind == ExportKind.Variable && parent is not StartupDirective and not ExpressionStmt)) Reference(target);
 						}
 					}
 					foreach (var child in AstChildren.Of(node))
-						if (!Visit(child, node, bootstrapCode)) return false;
+						if (!Visit(child, node, bootstrapCode, startupExpression)) return false;
 					return true;
 				}
 				if (module.Body.Any(statement => !Visit(statement))) return;
@@ -141,7 +148,7 @@ namespace Keysharp.Compilation.Syntax
 				_warnings.Add(new SourceWarning
 				{
 					Mode = mode, Site = SiteOf(import), GraphDependent = true,
-					Message = $"Module '{import.Module}' is imported but never referenced; its body will not run.",
+					Message = $"Module '{import.Module}' is imported but has no ordinary use; its body will not run.",
 				});
 				var top = importer;
 				while (top.Enclosing is { } enclosing) top = enclosing;

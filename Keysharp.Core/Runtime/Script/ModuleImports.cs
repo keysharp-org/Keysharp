@@ -22,7 +22,7 @@ internal sealed class ModuleImports(ScriptUnits units)
 	/// <summary>
 	/// The module object of <paramref name="name"/>, resolved in the calling module's context with relative files searched
 	/// from the calling source file's directory first. New modules run bootstrap, and the named module is started before
-	/// it is returned. Body requests made during bootstrap wait for the enclosing startup phase to finish.
+	/// it is returned. During bootstrap it is prepared without requesting its ordinary body.
 	/// </summary>
 	internal object Import(string name)
 	{

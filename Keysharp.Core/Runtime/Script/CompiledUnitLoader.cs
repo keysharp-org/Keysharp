@@ -595,7 +595,6 @@ public sealed class ScriptUnits
 	{
 		internal int Depth;
 		internal readonly List<(Added Added, bool Launching)> Starts = [];
-		internal readonly List<Type> Used = [];
 	}
 	private RegistryState Current => Volatile.Read(ref state);
 	private Instance[] instances => Current.Instances;
@@ -1182,7 +1181,7 @@ public sealed class ScriptUnits
 					foreach (var start in bootstrap.Starts)
 					{
 						foreach (var section in start.Added.AutoExecute) Gate(section.Module).Bootstraps--;
-						QueueBodies(start.Added, completed && start.Launching, starts);
+						QueueBodies(start.Added, completed && start.Launching, startEntry: start.Added == added, starts);
 					}
 					thread.bootstrap = null;
 				}
@@ -1192,8 +1191,6 @@ public sealed class ScriptUnits
 		// Keep the enclosing graph's launch order ahead of imports made by its bootstrap code.
 		foreach (var start in starts)
 			StartModule(Gate(start.Module), start.Launching, reportErrors: false, force: true);
-		foreach (var module in bootstrap.Used)
-			if (Gate(module).Pending) StartModule(Gate(module), launching: false, reportErrors: true, force: true);
 	}
 
 	private bool Bootstrap(Added added, bool launching)
@@ -1231,9 +1228,9 @@ public sealed class ScriptUnits
 		return true;
 	}
 
-	private void QueueBodies(Added added, bool launching, List<(Type Module, bool Launching)> starts)
+	private void QueueBodies(Added added, bool launching, bool startEntry, List<(Type Module, bool Launching)> starts)
 	{
-		// Declarations and bootstrap code request bodies explicitly; directives alone leave them pending.
+		// Static automation declarations request bodies independently of bootstrap expressions.
 		var entry = CanonicalModule(added.Entry);
 		foreach (var section in added.AutoExecute)
 		{
@@ -1241,7 +1238,7 @@ public sealed class ScriptUnits
 			var gate = Gate(module);
 			gate.Pending = true;
 			if ((!gate.Scheduled || launching)
-				&& (module == entry || section.InScriptThread || added.HandWritten || Variables.IsCustomAhk(module)
+				&& (startEntry && module == entry || section.InScriptThread || added.HandWritten || Variables.IsCustomAhk(module)
 					|| gate.Early || Script.TheScript.HasModuleStarted(module)))
 			{
 				starts.Add((module, launching));
@@ -1256,6 +1253,11 @@ public sealed class ScriptUnits
 	internal void ModuleReady(Type module)
 	{
 		Gate(module).DeclaredReady = true;
+	}
+
+	internal void RequestBody(Type module)
+	{
+		if (module != null) Gate(CanonicalModule(module)).Early = true;
 	}
 
 	internal void PrepareModule(Type module)
@@ -1290,7 +1292,7 @@ public sealed class ScriptUnits
 			if (context != null && context != module && CanonicalModule(context) == owner.Type
 				&& gates.TryGetValue(context, out var preparing) && !preparing.DeclaredReady)
 			{
-				owner.Early = true;
+				if (Script.TheScript.Threads.CurrentThread.bootstrap == null) owner.Early = true;
 				return;
 			}
 		}
@@ -1304,24 +1306,24 @@ public sealed class ScriptUnits
 
 	private void UseModule(ModuleGate physical, ModuleGate owner, bool force, bool reportErrors)
 	{
-		var startup = Script.TheScript.Threads.CurrentThread.runsStartup;
+		var thread = Script.TheScript.Threads.CurrentThread;
+		var startup = thread.runsStartup;
 		_ = CallStack.RunModule(physical.Type, static () => null, startup);
-		var ownBootstrap = !force && (physical.Bootstraps != 0 || Script.TheScript.Threads.CurrentThread.bootstrap != null)
-			&& CallStack.Current.InvocationModule?.ModuleType == owner.Type;
+		var bootstrap = thread.bootstrap != null;
 		// A same-thread constructor use can return before its CLR setup has completed.
 		if (!physical.DeclaredReady)
 		{
-			if (!ownBootstrap) owner.Early = true;
+			if (!bootstrap) owner.Early = true;
 			return;
 		}
 		if (physical != owner) _ = CallStack.RunModule(owner.Type, static () => null, startup);
 		if (!owner.DeclaredReady)
 		{
-			if (!ownBootstrap) owner.Early = true;
+			if (!bootstrap) owner.Early = true;
 			return;
 		}
 		physical.ConstructorReady = true;
-		if (!ownBootstrap) StartModule(owner, launching: false, reportErrors, force);
+		if (!bootstrap) StartModule(owner, launching: false, reportErrors, force);
 	}
 
 	// Claim before running user code. Reentrant and concurrent users see the state the body has reached.
@@ -1334,11 +1336,9 @@ public sealed class ScriptUnits
 		{
 			lock (bodies)
 			{
-				var bootstrap = Script.TheScript.Threads.CurrentThread.bootstrap;
-				if (bootstrap != null || gate.Bootstraps != 0)
+				if (gate.Bootstraps != 0)
 				{
 					gate.Early = true;
-					if (bootstrap != null && !bootstrap.Used.Contains(module)) bootstrap.Used.Add(module);
 					return;
 				}
 				if (gate.Scheduled && !force) return;

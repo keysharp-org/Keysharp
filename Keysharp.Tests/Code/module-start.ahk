@@ -25,8 +25,9 @@ CheckBootstrap() {
 }
 
 Log := ""
-AssertEq(BootstrapRuns(), 1, A_LineNumber)
+AssertEq(BootstrapRuns(), 0, A_LineNumber)
 AssertEq(Bootstrap.Ran, 1, A_LineNumber)
+AssertEq(BootstrapRuns(), 1, A_LineNumber)
 Requested := Bootstrap
 AssertEq(Log, "", A_LineNumber)
 SetTitleMatchMode(1)

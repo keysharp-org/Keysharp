@@ -26,8 +26,8 @@ namespace Keysharp.Runtime
 		/// Imports a module while the script runs and returns its module object. Names use the calling module's context,
 		/// and relative file lookup begins in the calling source file's directory. The named module is started, including
 		/// one already loaded by #Import. New modules and their dependencies are compiled and loaded, and their startup and
-		/// declarations run before this returns. Bodies run as threads of their own; requests made during bootstrap wait
-		/// for the enclosing startup phase to finish.
+		/// declarations run before this returns. Bodies run as threads of their own. An import made during bootstrap
+		/// prepares the module without requesting its ordinary body.
 		/// </summary>
 		/// <param name="ModuleName">A module name, path or specifier, as #Import takes it.</param>
 		/// <returns>The module object.</returns>

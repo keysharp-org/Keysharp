@@ -17,6 +17,8 @@ public partial class ModuleTests
 			#Import Registered
 			#Import Activated
 			#Import Started
+			#Startup Dormant
+			#Startup Dormant.Value
 			#Module Dormant
 			Value := 1
 			SetTimer(Tick, -1)
@@ -63,9 +65,10 @@ public partial class ModuleTests
 		var warnings = compilation.SourceMetadata.Warnings.Where(warning => warning.Message.Contains("its body will not run")).ToArray();
 		Assert.That(warnings.Select(warning => warning.Message), Is.EqualTo(new[]
 		{
-			"Module 'Dormant' is imported but never referenced; its body will not run.",
-			"Module 'Ready' is imported but never referenced; its body will not run.",
-			"Module 'Registered' is imported but never referenced; its body will not run.",
+			"Module 'Dormant' is imported but has no ordinary use; its body will not run.",
+			"Module 'Ready' is imported but has no ordinary use; its body will not run.",
+			"Module 'Registered' is imported but has no ordinary use; its body will not run.",
+			"Module 'Started' is imported but has no ordinary use; its body will not run.",
 		}));
 		var warning = warnings[0];
 		Assert.That(warning.Mode, Is.EqualTo("StdOut"));
@@ -92,7 +95,22 @@ public partial class ModuleTests
 		var (bytes, errors, compilation) = new CompilerHelper().CompileCodeToByteArray(source, "published-startup-callable");
 		Assert.That(bytes, Is.Not.Null, errors);
 		Assert.That(compilation.SourceMetadata.Warnings.Where(warning => warning.Message.Contains("its body will not run")).Select(warning => warning.Message),
-			Is.EqualTo(new[] { "Module 'Never' is imported but never referenced; its body will not run." }));
+			Is.EqualTo(new[] { "Module 'Never' is imported but has no ordinary use; its body will not run." }));
+	}
+
+	[TestCase("#Startup Library.Install()"), TestCase("#Startup SetTimer(Library.Tick, -1)"),
+	 TestCase("#Import Library { Install }\n#Startup Install()"),
+	 TestCase("#Startup Saved := Library.Callback\nSaved()"), TestCase("#Startup SetTimer(Library.Callback, -1)"),
+	 TestCase("#Import Library { Callback }\n#Startup Saved := Callback\nSaved()"), Category("Module")]
+	public void StartupCanPublishImportedCallbacks(string startup)
+	{
+		AssertNoUnusedBodyWarning(ImportHeader + "#Import Library\n" + startup + "\n" + $$"""
+			#Module Library
+			{{(startup.Contains("Callback") ? "#Startup Callback := Tick" : "")}}
+			Ready := true
+			{{(startup.Contains("Install") ? "Install() => SetTimer(Tick, -1)" : "")}}
+			Tick() => Ready
+			""", "startup-published-import");
 	}
 
 	[Test, Category("Module")]
@@ -366,24 +384,21 @@ public partial class ModuleTests
 	[Test, Category("Module")]
 	public void LaunchDefinitionOrder()
 	{
-		Assert.That(RunScript("""
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
-			#NoTrayIcon
+		Assert.That(RunWithDeclarationHook("""
 			FileAppend("Main", "*")
+			ExitApp()
 			#Module First
-			#Startup A_ThisModule
+			::ks_launch_first::z
 			FileAppend("First,", "*")
 			#Module Second
-			#Startup A_ThisModule
+			::ks_launch_second::z
 			FileAppend("Second,", "*")
 			#Module Third
-			#Startup A_ThisModule
+			::ks_launch_third::z
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
-			""", "launch-definition-order", true, false), Is.EqualTo("AHK,First,Second,Third,Main"));
+			""", "launch-definition-order"), Is.EqualTo("AHK,First,Second,Third,Main"));
 	}
 
 	[Test, Category("Module")]
@@ -393,57 +408,51 @@ public partial class ModuleTests
 		Directory.CreateDirectory(directory);
 		using var cleanup = new TestDirectory(directory);
 		foreach (var name in new[] { "First", "Second" })
-			File.WriteAllText(Path.Combine(directory, name + ".ahk"), ImportHeader + "#Startup A_ThisModule\nFileAppend(\"" + name + ",\", \"*\")\n");
+			File.WriteAllText(Path.Combine(directory, name + ".ahk"), ImportHeader + "::ks_launch_" + name + "::z\nFileAppend(\"" + name + ",\", \"*\")\n");
 		var main = Path.Combine(directory, "main.ahk");
-		File.WriteAllText(main, ImportHeader + "#Import \"First\"\nFileAppend(\"Main\", \"*\")\n"
-			+ "#Module Middle\n#Startup A_ThisModule\nFileAppend(\"Middle,\", \"*\")\n#Module Last\n#Import \"Second\"\n");
-		Assert.That(RunScript(main, "launch-file-definition-order", true, false), Is.EqualTo("First,Middle,Second,Main"));
+		File.WriteAllText(main, "#Import \"First\"\nFileAppend(\"Main\", \"*\")\nExitApp()\n"
+			+ "#Module Middle\n::ks_launch_middle::z\nFileAppend(\"Middle,\", \"*\")\n#Module Last\n#Import \"Second\"\n");
+		Assert.That(RunWithDeclarationHook(main, "launch-file-definition-order"), Is.EqualTo("First,Middle,Second,Main"));
 	}
 
 	[Test, Category("Module")]
 	public void LaunchDependencyOrder()
 	{
-		Assert.That(RunScript("""
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
-			#NoTrayIcon
+		Assert.That(RunWithDeclarationHook("""
 			FileAppend("Main", "*")
+			ExitApp()
 			#Module First
 			#Import Third
-			#Startup A_ThisModule
+			::ks_launch_first::z
 			FileAppend("First,", "*")
 			#Module Second
-			#Startup A_ThisModule
+			::ks_launch_second::z
 			FileAppend("Second,", "*")
 			#Module Third
-			#Startup A_ThisModule
+			::ks_launch_third::z
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
-			""", "launch-dependency-order", true, false), Is.EqualTo("AHK,Second,Third,First,Main"));
+			""", "launch-dependency-order"), Is.EqualTo("AHK,Second,Third,First,Main"));
 	}
 
 	[TestCase(false), TestCase(true), Category("Module")]
 	public void LaunchAhkDependencyOrder(bool cycle)
 	{
 		var source = """
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
-			#NoTrayIcon
 			FileAppend("Main", "*")
+			ExitApp()
 			#Module Keys
-			#Startup A_ThisModule
+			::ks_launch_keys::z
 			if A_TitleMatchMode != 3
 			    throw Error("A launch module did not receive AHK's defaults")
 			FileAppend("Keys,", "*")
 			#Module Config
 			#Import BaseConfig
-			#Startup A_ThisModule
+			::ks_launch_config::z
 			FileAppend("Config,", "*")
 			#Module BaseConfig
-			#Startup A_ThisModule
+			::ks_launch_base::z
 			FileAppend("Base,", "*")
 			#Module AHK
 			#Import Config
@@ -451,36 +460,33 @@ public partial class ModuleTests
 			FileAppend("AHK,", "*")
 			""";
 		if (cycle) source = source.Replace("#Import BaseConfig", "#Import BaseConfig\n#Import AHK");
-		Assert.That(RunScript(source, "launch-ahk-dependency-order", true, false),
+		Assert.That(RunWithDeclarationHook(source, "launch-ahk-dependency-order"),
 			Is.EqualTo(cycle ? "Base,AHK,Config,Keys,Main" : "Base,Config,AHK,Keys,Main"));
 	}
 
 	[Test, Category("Module")]
 	public void LaunchCycleOrder()
 	{
-		Assert.That(RunScript("""
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
-			#NoTrayIcon
+		Assert.That(RunWithDeclarationHook("""
 			FileAppend("Main", "*")
+			ExitApp()
 			#Module First
 			#Import Second
 			#Import Third
-			#Startup A_ThisModule
+			::ks_launch_first::z
 			FileAppend("First,", "*")
 			#Module Second
 			#Import First
-			#Startup A_ThisModule
+			::ks_launch_second::z
 			FileAppend("Second,", "*")
 			#Module Other
-			#Startup A_ThisModule
+			::ks_launch_other::z
 			FileAppend("Other,", "*")
 			#Module Third
-			#Startup A_ThisModule
+			::ks_launch_third::z
 			FileAppend("Third,", "*")
 			#Module AHK
 			FileAppend("AHK,", "*")
-			""", "launch-cycle-order", true, false), Is.EqualTo("AHK,Other,Third,First,Second,Main"));
+			""", "launch-cycle-order"), Is.EqualTo("AHK,Other,Third,First,Second,Main"));
 	}
 }

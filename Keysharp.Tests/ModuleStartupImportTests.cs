@@ -63,10 +63,11 @@ public partial class ModuleTests
 			FileAppend("main-before,", "*")
 			Outer := Module.Import("Outer")
 			FileAppend("main-after,", "*")
-			"""));
+			""") + "\nFileAppend(\"ordinary-use,\", \"*\")\nModule.Import(\"Outer\")\nModule.Import(\"Inner\")\n");
 		Assert.That(RunScript(main, "module_startup_nested_import", true, false), Is.EqualTo(duringLaunch
-			? "outer-startup,inner-startup,outer-end,last-startup,main-body," + (worker ? "" : "extension,") + "outer-body,inner-body,"
-			: "main-before,outer-startup,inner-startup,outer-end,outer-body,inner-body,main-after,"));
+			? "outer-startup,inner-startup,outer-end,last-startup,main-body,"
+				+ (worker ? "outer-body,ordinary-use,inner-body," : "ordinary-use,outer-body,inner-body,extension,")
+			: "main-before,outer-startup,inner-startup,outer-end,outer-body,main-after,ordinary-use,inner-body,"));
 	}
 
 	[Test, Category("Module")]
@@ -86,6 +87,8 @@ public partial class ModuleTests
 			    Pending.CheckPending()
 			    Requested := Pending
 			    Pending.CheckPending()
+			    Cached := Module.Import("__Main:Pending")
+			    Cached.CheckPending()
 			    FileAppend("plugin-startup,", "*")
 			}
 			""");
@@ -96,8 +99,12 @@ public partial class ModuleTests
 			BodyReady := true
 			PendingReady := false
 			Module.Import("Plugin")
-			if !PendingReady || Observed != 42
-			    throw Error("A deferred body request was lost")
+			if PendingReady || Observed != 42
+			    throw Error("Startup selected a body or an independent timer did not run")
+			FileAppend("ordinary-use,", "*")
+			Requested := Pending
+			if !PendingReady
+			    throw Error("Ordinary use did not initialize the prepared module")
 			FileAppend("pass", "*")
 			GetPending() => Pending
 			Observe() {
@@ -125,11 +132,11 @@ public partial class ModuleTests
 			}
 			""");
 		Assert.That(RunScript(main, "module_startup_loaded_import", true, false),
-			Is.EqualTo("plugin-startup,plugin-body,pending-body,pass"));
+			Is.EqualTo("plugin-startup,plugin-body,ordinary-use,pending-body,pass"));
 	}
 
 	[TestCase(false), TestCase(true), Category("Module")]
-	public void StartupImportFailureReleasesPendingBodies(bool catchInStartup)
+	public void StartupImportFailureLeavesBodiesLazy(bool catchInStartup)
 	{
 		var directory = Directory.CreateTempSubdirectory("ks-startup-failure-").FullName;
 		using var cleanup = new TestDirectory(directory);
@@ -149,10 +156,13 @@ public partial class ModuleTests
 			#Import Other
 			#Startup OtherReady := false
 			{{(catchInStartup ? "#Startup TryBad()" : "TryBad()")}}
-			if OtherReady != {{(catchInStartup ? "true" : "false")}}
-			    throw Error("A caught failure did not preserve the enclosing chain's requests")
+			if OtherReady
+			    throw Error("A failed startup chain selected an ordinary body")
 			Good := Module.Import("Good")
 			Requested := Good
+			Requested := Other
+			if !OtherReady
+			    throw Error("Ordinary use did not initialize the module after startup failed")
 			FileAppend("pass", "*")
 			GetOther() => Other
 			TryBad() {
@@ -169,6 +179,6 @@ public partial class ModuleTests
 			FileAppend("other-body,", "*")
 			""");
 		Assert.That(RunScript(main, "module_startup_import_failure", true, false),
-			Is.EqualTo("caught," + (catchInStartup ? "other-body," : "") + "good-body,pass"));
+			Is.EqualTo("caught,good-body,other-body,pass"));
 	}
 }

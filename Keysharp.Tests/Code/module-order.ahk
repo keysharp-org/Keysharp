@@ -24,7 +24,9 @@ MainReady := 1
 #import NestedOrderTail
 #import ChildFirst:Child as ChildFirstChild
 
-; ---- An explicit startup request ran the module body before this one.
+; ---- Startup can reference a module without starting its body.
+AssertEq(Trace.Log, "", A_LineNumber)
+Requested := Boot
 AssertEq(Trace.Log, "Boot,", A_LineNumber)
 
 ; ---- Importing a module leaves its body pending; evaluating its object starts it.

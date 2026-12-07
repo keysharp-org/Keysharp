@@ -890,15 +890,15 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ These contracts use portable runtime code; their execution tests have been run on Windows.
 	+ `A_ThisModule` is a read-only global variable returning the canonical module object of the active script execution context, including its `#Module` section.
 		+ A script body or function uses its own module context.
-		+ Evaluating it requests the module's body; requests made during bootstrap wait for setup to finish.
+		+ Evaluating it requests the module's body outside a synchronous `#Startup` chain. Inside that chain, reading it neither starts nor enqueues the body.
 	+ CLR static field initializers and static constructors run in their declaring script module's context.
 		+ `A_ThisModule` identifies that module, and runtime imports use its module and compiled-artifact identity.
 	+ Each newly loaded source section's directives, declarations and `#Startup` expressions run once. Importing an already-loaded file does not repeat its setup.
-	+ Evaluating a module alias or a variable containing a module object requests that module's pending body without accessing an exported name.
+	+ Outside a synchronous `#Startup` chain, evaluating a module alias or a variable containing a module object requests that module's pending body without accessing an exported name.
 		+ Outside bootstrap, this runs a ready module's pending body synchronously and can bring a launch-scheduled body forward.
 		+ Lazy dependencies remain deferred until used. A body which has begun does not rerun, including after `Exit` or failure.
-		+ Requests made by a bootstrap chain wait for that chain's outermost setup to finish, including nested imports. `#Startup Mod` or `#Startup A_ThisModule` requests a body after setup.
-		+ A callback entering a module whose own setup is incomplete also defers that body; unrelated callbacks and real threads can initialize other ready modules normally.
+		+ The entire synchronous `#Startup` chain is setup-only: module references, cross-module calls and nested `Module.Import` calls do not start or enqueue ordinary bodies.
+		+ Independent callbacks and real threads outside that chain remain ordinary uses. A callback entering a module whose own setup is incomplete still waits for setup.
 * New accessors:
 	+ All of these live in the `KS` module, so a script must import the ones it uses: `#import KS { A_DirSeparator }`.
 	+ `A_PeekFrequency` gets or sets the current thread's message-check interval in milliseconds.
@@ -935,10 +935,10 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ `Module.Import(ModuleName)` loads a source module or compiled Keysharp module artifact at runtime and returns its module object.
 		+ Relative file lookup begins in the calling source file's directory; loaded files retain their classes and state when their files change or disappear.
 		+ Source imports can reopen `__Main` and `AHK`; only newly loaded code performs startup and declaration setup.
-		+ New modules complete bootstrap and declaration setup before the import returns. The import starts the requested module, including an already-loaded module whose body is pending.
-		+ Loading, bootstrap and directly started body errors reach the importing code and can be caught by `Try`. A body deferred by bootstrap runs after that call returns.
+		+ New modules complete bootstrap and declaration setup before the import returns. Outside a synchronous `#Startup` chain, the import starts the requested module, including an already-loaded module whose body is pending.
+		+ Loading, bootstrap and directly started body errors reach the importing code and can be caught by `Try`. Errors from bodies independently scheduled to run after setup cannot be caught by the import call's `Try`.
 		+ New custom `AHK` bodies and new sections reopening an already-started module run before the import returns, subject to bootstrap deferral. Reopening an unstarted ordinary module does not itself request its body.
-		+ An import made by a bootstrap chain completes loading and setup. Body requests made by its setup code wait for that chain's outermost setup to finish.
+		+ An import made by the synchronous `#Startup` chain completes loading and setup without requesting ordinary body initialization, including through nested imports. Static declarations, custom `AHK` and new sections of already-started owners retain their separate scheduling.
 		+ A body which has begun is not rerun by another import.
 		+ Existing references to the application's AHK module also see names added by runtime source imports.
 		+ Loading a new source or compiled module requires the compiler component, which executable compilation includes when it sees a `Module.Import` call.
@@ -1395,13 +1395,13 @@ Controlling another application needs **Automation** permission, granted per tar
 			+ Module names and imported aliases use ordinal case-insensitive comparison, including Unicode case pairs. `#Module Tools` and `#Module tOOLS` add code and definitions to the same module.
 			+ `Module` is the class of every module object, as in AutoHotkey: `Mod is Module`, and `Module.Prototype` holds `__Ref`.
 			+ A module object is enumerable: `for Name, Value in Mod` gives the names the module declares, in name order, without what it imports. A module's own `__Enum` takes precedence, as in AutoHotkey, where a module is otherwise not enumerable.
-			+ A module not scheduled for launch runs its body once, at the first ordinary use of one of its variables, functions or classes, evaluation of its module alias or a module-valued variable, or a runtime `Module.Import` selecting it.
+			+ Outside a synchronous `#Startup` chain, a module not scheduled for launch runs its body once, at the first ordinary use of one of its variables, functions or classes, evaluation of its module alias or a module-valued variable, or a runtime `Module.Import` selecting it.
 				+ If nothing uses it, its body never runs.
 				+ `#Import` loads and binds names without requesting the body.
-				+ A request made by a bootstrap chain waits for that chain's setup. Own-module `#Startup` calls and member accesses do not make that request, but evaluating a module identity does.
+				+ The complete synchronous `#Startup` chain, including cross-module calls and nested imports, neither starts nor requests ordinary bodies.
 				+ In AutoHotkey every module's body runs at startup.
 			+ Custom `AHK` and `__Main` bodies run at launch.
-				+ Static hotkey, hotstring and remap declarations register during setup and request their module's body after setup, like `#Startup A_ThisModule`.
+				+ Static hotkey, hotstring and remap declarations register during setup and independently request their module's body after setup.
 				+ Load-time configuration directives and reopening an unstarted module do not request its body.
 				+ An implicit early member use of a launch-started module preserves its scheduled body turn and can see pre-body values, including unset variables. Explicit evaluation of its module identity can bring the body forward after bootstrap.
 				+ A library can call a helper in `__Main` without starting its body.
@@ -1412,7 +1412,7 @@ Controlling another application needs **Automation** permission, granted per tar
 				+ Within a dependency cycle `AHK` comes first, ordinary modules follow definition order, and `__Main` is last.
 				+ Closed artifacts keep their recorded internal order.
 				+ Runtime imports retain the existing host schedule.
-				+ `Module.Import` loads new modules and runs their bootstrap and declaration setup, then starts the requested module. During bootstrap, its body request waits for the outermost setup to finish. Other unrequested ordinary modules remain lazy; custom `AHK` and new sections of already-started modules retain their startup rules.
+				+ `Module.Import` loads new modules and runs their bootstrap and declaration setup. Outside a synchronous `#Startup` chain it starts the requested module; inside that chain it does not request the ordinary body. Static declarations, custom `AHK` and new sections of already-started modules retain their separate scheduling after setup.
 			+ A body which reaches its own module again, directly or through a circular import, sees the module as far as the body has run.
 				+ Reentrant and concurrent users do not wait for completion and may observe partial state.
 				+ Code which needs completed initialization must synchronize explicitly.
@@ -1435,7 +1435,7 @@ Controlling another application needs **Automation** permission, granted per tar
 				+ A lone `#Warn Mode` sets the program-wide default output mode.
 				+ Unattended scripts need `#Warn StdOut` as well as `#Warn All, StdOut`.
 				+ `Experimental` is off by default and checks statically resolved imports, not dynamic object access.
-			+ `Unreachable` also warns at an import whose source module has an executable body but no visible use or launch request: its body will not run. Static hotkey, hotstring and remap declarations request the body; configuration directives alone do not.
+			+ `Unreachable` also warns at an import whose source module has an executable body but no ordinary use or launch request: its body will not run. Startup-only module references and configuration directives do not request the body; static hotkey, hotstring and remap declarations do.
 				+ The importing module's `Unreachable` mode controls this warning.
 				+ Functions, plain classes and labels alone are not a body; executable class static initialization is.
 				+ Dynamic module lookup or dereferencing, inline C# or runtime imports suppress the warning.
@@ -1472,16 +1472,15 @@ Controlling another application needs **Automation** permission, granted per tar
 		+ `#Package [*i] id [version]` resolves a NuGet package for `Ks.Clr` and inline C# at compile time. It follows `NuGet.Config` and supports managed, resource and native assets, but not package build hooks. `*i` makes a missing package optional.
 		+ [`#Startup Expression`](https://keysharp-org.github.io/KeysharpDocs/lib/_Startup.htm) evaluates a module-level expression once after runtime and package setup, before capability checks, hotkey setup and auto-execute.
 			+ Expressions follow the module launch schedule, then source order within each module, including included files.
-			+ The directive runs only its bootstrap expression; calling its own functions, using its own classes or accessing its globals does not start the module's ordinary body. Classes still perform their own static initialization when used.
-			+ Direct own-module calls in the same execution context avoid a body request; callbacks on new pseudo-threads or calls relayed through another module can request the body to run after setup.
-			+ Evaluating a module alias, a module-valued variable or `A_ThisModule`, and cross-module uses made by the bootstrap chain record deferred body requests.
-			+ `Module.Import` from that chain loads and registers new modules, runs their setup and requests the selected module's body, including an already-loaded pending module. These requests, custom `AHK` bodies and new sections of already-started modules wait for the chain's outermost setup.
-			+ A callback entering a module still being set up also defers its body; unrelated callbacks and real threads may initialize other ready modules normally.
-			+ To request an ordinary body after setup, use `#Startup Mod` or `#Startup A_ThisModule`.
+			+ The directive runs its expression and its entire synchronous call chain without starting or enqueueing ordinary module bodies. Classes still perform their own static initialization when used.
+			+ This applies to own-module and cross-module calls, module aliases, module-valued variables and `A_ThisModule`, including functions reached indirectly through other modules.
+			+ `Module.Import` from that chain loads and prepares modules and runs new setup, including nested imports, without requesting the selected ordinary body. An already-loaded pending body remains pending.
+			+ Independent timer callbacks and real threads outside the synchronous chain remain ordinary uses. A module whose own setup is incomplete still waits for setup. Static declarations, `AHK`/`__Main` and new sections of already-started owners retain their separate scheduling.
+			+ `#Startup Mod` and `#Startup A_ThisModule` only evaluate their expressions. Put preparation needed during startup in the expression or a function it calls.
 			+ Use normal expression continuations or call an ordinary multiline function; results are ignored.
 			+ New modules' auto-execute assignments have not run; already-started modules retain their state and assigned values during later imports.
 			+ An uncaught error stops startup.
-			+ A caught nested startup failure does not undo earlier side effects or body requests; those requests can run if the outer chain completes, while an uncaught chain failure stops their automatic execution.
+			+ A caught nested startup failure does not undo earlier side effects; an uncaught failure stops startup.
 		+ `Clr.LoadPackage(id, version?, optional?)` loads a NuGet package at runtime. Prefer `#Package` for known dependencies.
 		+ `#App { key: value, ... }` declares final application facts: identity and metadata, packaged assets, generated host shape, presentation defaults, and fixed integration identifiers. Its blocks merge into one key/value map; no key acts as a source command or observes intermediate state.
 			```

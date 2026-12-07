@@ -814,22 +814,20 @@ public class RuntimeImportLifecycleTests : TestRunner
 	public void LaunchPendingModulesReleaseTheirVariables(bool assignedInStartup)
 	{
 		var main = Write("main.ahk", Directives + $$"""
-			#Import Library
-			#Startup Requested := Library
+			#Import AHK
 			{{(assignedInStartup ? "#Startup Held := {}" : "")}}
 			FileAppend("fail main body ran", "*")
 			Prepare() {
 			    global Held := {}
 			}
 			HasHeld() => IsSet(Held)
-			#Module Library
-			#Import __Main as Main
-			#Startup Ready := 0
-			{{(assignedInStartup ? "" : "Main.Prepare()")}}
+			#Module AHK
+			#Import __Main { Prepare, HasHeld }
+			{{(assignedInStartup ? "" : "Prepare()")}}
 			Watcher := ExitClass
 			ExitApp()
 			class ExitClass {
-			    static __Delete() => FileAppend(Main.HasHeld() ? "fail retained global" : "pass", "*")
+			    static __Delete() => FileAppend(HasHeld() ? "fail retained global" : "pass", "*")
 			}
 			""");
 		var result = Launch(main);

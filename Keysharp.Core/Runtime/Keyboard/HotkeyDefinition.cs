@@ -39,7 +39,7 @@ namespace Keysharp.Runtime.Keyboard
 		public static object AddHotkey(KeysharpFunc callback, uint hookAction, string name)
 		{
 			var script = Script.TheScript;
-			script.Units.UseModule(script.CurrentModuleType, force: true);
+			script.Units.RequestBody(script.CurrentModuleType);
 			return Keysharp.Internals.Input.Keyboard.HotkeyDefinition.AddHotkey(script, callback, hookAction, name,
 				script.DeclarationDefaults.DeclarationSuspendExempt);
 		}
@@ -47,7 +47,7 @@ namespace Keysharp.Runtime.Keyboard
 		public static void AddRemap(string source, string target, uint firmwareSourceModifiersLR)
 		{
 			var script = Script.TheScript;
-			script.Units.UseModule(script.CurrentModuleType, force: true);
+			script.Units.RequestBody(script.CurrentModuleType);
 			Keysharp.Internals.Input.Keyboard.RemapDefinition.Add(script, source, target, firmwareSourceModifiersLR,
 				script.DeclarationDefaults.DeclarationSuspendExempt);
 		}

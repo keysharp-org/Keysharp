@@ -41,13 +41,8 @@ public partial class ModuleTests
 		Directory.CreateDirectory(directory);
 		using var cleanup = new TestDirectory(directory);
 		File.WriteAllText(Path.Combine(directory, "Extension.ahk"), ImportHeader
-			+ "#Module __Main\nFileAppend(\"extension,\", \"*\")\n");
+			+ "#Module __Main\nFileAppend(\"extension,\", \"*\")\n" + (forceStart ? "" : "ExitApp()\n"));
 		var source = $$"""
-			#ErrorStdOut
-			#Warn StdOut
-			#Warn All, StdOut
-			#NoTrayIcon
-			#SingleInstance Off
 			#Import Library
 			#Startup Seed := 7
 			#Startup MainBodyRan := false
@@ -61,7 +56,7 @@ public partial class ModuleTests
 			#Import __Main as Main
 			#Import __Main { Helper, Seed, Box, MainBodyRan }
 			#Startup Ready := 0
-			#Startup Requested := A_ThisModule
+			::ks_launch_schedule::z
 			FileAppend("lib-start,", "*")
 			Module.Import("Extension")
 			if Helper() != 7 || Seed != 7 || Box().Read() != 7 || MainBodyRan
@@ -69,10 +64,11 @@ public partial class ModuleTests
 			{{(forceStart ? "Requested := Main" : "")}}
 			Ready := 1
 			FileAppend("lib-end,", "*")
+			{{(forceStart ? "ExitApp()" : "")}}
 			""";
 		var main = Path.Combine(directory, "main.ahk");
 		File.WriteAllText(main, source);
-		Assert.That(RunScript(main, "module_launch_schedule", true, false),
+		Assert.That(RunWithDeclarationHook(main, "module_launch_schedule"),
 			Is.EqualTo(forceStart ? "lib-start,main:0,extension,lib-end," : "lib-start,lib-end,main:1,extension,"));
 	}
 
@@ -144,40 +140,79 @@ public partial class ModuleTests
 	[TestCase("F13::return"), TestCase(":B0:activation::z"), TestCase("F13::F14"), TestCase("F13::AltTab"), Category("Module")]
 	public void StaticDeclarationsStartBody(string declaration)
 	{
+		Assert.That(RunWithDeclarationHook($$"""
+			#Startup AutomationRuns := 0
+			#Startup SettingsRuns := 0
+			#Import Automation
+			#Import Settings
+			FileAppend(AutomationRuns == 1 && SettingsRuns == 0 ? "pass" : "fail", "*")
+			ExitApp()
+			#Module Automation
+			#Import __Main { AutomationRuns }
+			AutomationRuns += 1
+			{{declaration}}
+			#Module Settings
+			#InputLevel 3
+			#Import __Main { SettingsRuns }
+			SettingsRuns += 1
+			""", "module_static_declarations"), Is.EqualTo("pass"));
+	}
+
+	[Test, Category("Module")]
+	public void StartupImportedStaticDeclarationStartsBody()
+	{
+		var directory = Directory.CreateTempSubdirectory("ks-startup-static-").FullName;
+		using var cleanup = new TestDirectory(directory);
+		var child = Path.Combine(directory, "Child.ahk");
+		File.WriteAllText(child, ImportHeader + """
+			#Import __Main { MainEntered, ChildRuns }
+			#Startup Ready := true
+			::ks_startup_import_activation::z
+			ChildRuns += 1
+			FileAppend(Ready && MainEntered && ChildRuns == 1 ? "pass" : "fail body order", "*")
+			ExitApp()
+			""");
+		var source = $$"""
+			#Startup MainEntered := false
+			#Startup ChildRuns := 0
+			#Startup Module.Import({{System.Text.Json.JsonSerializer.Serialize(child.Replace('\\', '/'))}})
+			MainEntered := true
+			SetTimer(Watchdog, -3000)
+			Watchdog() {
+			    FileAppend("fail static body did not start", "*")
+			    ExitApp()
+			}
+			""";
+		Assert.That(RunWithDeclarationHook(source, "module_startup_imported_static"), Is.EqualTo("pass"));
+	}
+
+	private string RunWithDeclarationHook(string source, string name)
+	{
 		const string key = "Keysharp.Tests.DeclarationHook";
 		var previous = AppContext.GetData(key);
 		AppContext.SetData(key, new DeclarationHook());
 		try
 		{
-			Assert.That(RunScript($$"""
+			var prefix = """
 				#ErrorStdOut
 				#Warn StdOut
 				#Warn All, StdOut
 				#NoTrayIcon
 				#SingleInstance Off
-				#Startup InstallHook()
-				#Startup AutomationRuns := 0
-				#Startup SettingsRuns := 0
-				#Import Automation
-				#Import Settings
-				FileAppend(AutomationRuns == 1 && SettingsRuns == 0 ? "pass" : "fail", "*")
-				ExitApp()
+				#Startup InstallDeclarationHook()
 				#CSharp
-				public static object InstallHook() {
+				public static object InstallDeclarationHook() {
 				    Keysharp.Runtime.Script.TheScript.RegisterHookProvider((Keysharp.Components.Input.IHookProvider)
 				        System.AppContext.GetData("Keysharp.Tests.DeclarationHook"));
 				    return "";
 				}
 				#EndCSharp
-				#Module Automation
-				#Import __Main { AutomationRuns }
-				AutomationRuns += 1
-				{{declaration}}
-				#Module Settings
-				#InputLevel 3
-				#Import __Main { SettingsRuns }
-				SettingsRuns += 1
-				""", "module_static_declarations", true, false), Is.EqualTo("pass"));
+				""" + "\n";
+			if (File.Exists(source))
+				File.WriteAllText(source, prefix + File.ReadAllText(source));
+			else
+				source = prefix + source;
+			return RunScript(source, name, true, false);
 		}
 		finally { AppContext.SetData(key, previous); }
 	}
