@@ -3,11 +3,11 @@
     "eto": {
       "flake": false,
       "locked": {
-        "lastModified": 1796280624,
-        "narHash": "sha256-mgIq9d7gxWZMZEo61/OknvOlSxpPyGGhoJL64tiPH/g=",
+        "lastModified": 1796795674,
+        "narHash": "sha256-gU4Sb2x2XMkyV8bMOIrKOqfWje0BMVY+pUntv9Ri2J8=",
         "owner": "keysharp-org",
         "repo": "Eto",
-        "rev": "ab7253f3d2335e684d50b46cafc469479eb4e3d1",
+        "rev": "9a87e590f9b9adfd634874aef236c8a9ee3833f8",
         "type": "github"
       },
       "original": {

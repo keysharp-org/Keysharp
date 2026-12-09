@@ -28,6 +28,9 @@ Roslyn assemblies using a profile generated from compilation of the bundled
 scripts. Cross-module generic instantiations are also precompiled to reduce cold
 compilation time. Ordinary builds keep the compiler as IL.
 
+Other eligible application assemblies, including Keysharp.Core and Eto/GTK, use
+standard full ReadyToRun. Package-provider assemblies remain IL.
+
 Publishing builds a host-compatible IL launcher, compiles the bundled scripts in
 one process without running them, and converts its JIT trace with `dotnet-pgo`.
 The profile is cached under `obj/compile-profile`, shared by Keysharp and Keyview,

@@ -190,7 +190,11 @@ from [Releases](https://github.com/keysharp-org/Keysharp/releases), then run
 `sudo bash ./uninstall.sh` from the extracted directory.
 
 Use the same privilege level and `PREFIX` used to install it. A per-user
-installation does not need `sudo`.
+installation does not need `sudo`, and its uninstaller also deletes your cache
+folder, `$XDG_CACHE_HOME/Keysharp` or `~/.cache/Keysharp`, which holds only what
+Keysharp rebuilds; a cache folder it cannot delete is left in place with a note
+saying where, and the uninstall completes. Package removal and a system-wide uninstall leave each user's
+cache in place; delete your own with `rm -rf ~/.cache/Keysharp`.
 Remove NixOS, AUR and other package-manager installations through their owner
 instead.
 
