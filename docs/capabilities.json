@@ -283,8 +283,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Changes default hotstring options within the current module and file, including its #Includes. Reopening resumes those options; another imported file starts from defaults. X/T/R determine how declaration bodies are parsed. EndChars and NoMouse remain shared recognizer settings. Keysharp adds I\u003cn\u003e (0 through 100), overriding #InputLevel. Invalid options raise ValueError.",
-                     "tested-by":  "hotstring-directives.ahk; HotstringTests.HotstringInputLevel; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
+                     "notes":  "Changes default hotstring options within the current module and file, including its #Includes. Reopening resumes those options; another imported file starts from defaults. X/T/R determine how declaration bodies are parsed. EndChars and NoMouse remain shared recognizer settings. Keysharp adds I\u003cn\u003e (0 through 100), overriding #InputLevel. Invalid options cause a load-time error. EndChars must begin the argument and be followed by a space or tab; NoMouse must be the whole argument.",
+                     "tested-by":  "hotstring-directives.ahk; ParserTests.DirectiveArgs; HotstringTests.HotstringInputLevel; ModuleTests.DeclarationDefaults; ModuleTests.DeclarationRegistrationDefaults"
                  },
                  {
                      "category":  "Environment/System",
@@ -910,7 +910,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Ternary operator",
+                     "notes":  "Ternary operator. When its result is discarded, function calls in either branch may return unset, including in nested ternaries and discarded comma expressions.",
                      "tested-by":  "op-ternary.ahk"
                  },
                  {
@@ -1393,7 +1393,7 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "AutoHotkey compatibility target: 2.1-alpha.39.",
+                     "notes":  "AutoHotkey compatibility target: 2.1-alpha.40.",
                      "tested-by":  "props-script-properties.ahk"
                  },
                  {
@@ -6863,7 +6863,7 @@
                      "linux_x11":  "partial",
                      "linux_wayland":  "partial",
                      "macos":  "partial",
-                     "notes":  "Creates, modifies, enables, or disables hotstrings. Keysharp adds `I<n>` (0 through 100); omitted I preserves existing levels, and `Hotstring(\"I<n>\")` sets the default. Invalid options raise ValueError.",
+                     "notes":  "Creates, modifies, enables, or disables hotstrings. Keysharp adds `I<n>` (0 through 100); omitted I preserves existing levels, and `Hotstring(\"I<n>\")` sets the default. Invalid options, including colons in a default-options string, raise ValueError without changing defaults or existing hotstrings.",
                      "tested-by":  "Gui/guitest.ks; HotstringTests.HotstringInputLevel"
                  },
                  {

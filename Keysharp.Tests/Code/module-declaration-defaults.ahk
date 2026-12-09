@@ -101,9 +101,9 @@ DeclarationsPending() => A_DefaultHotstringDoBackspace
 #Import Recorder
 
 #Startup Recorder.Started("second")
-; Quote marks around options are dropped, while, as in AutoHotkey, those around EndChars stay in the argument.
+; Option strings accept quote marks; EndChars treats them as literal ending characters.
 #Hotstring "C"
-#Hotstring "EndChars xy"
+#Hotstring EndChars xy"
 #HotIf false
 
 Recorder.BeginAuto("second")

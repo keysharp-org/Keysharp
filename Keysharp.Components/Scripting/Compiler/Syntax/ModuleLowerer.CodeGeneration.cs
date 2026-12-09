@@ -1230,7 +1230,7 @@ namespace Keysharp.Compilation.Syntax
 						SequenceExpr stmtSeq => Op("MultiStatement", stmtSeq.Items.Select(LowerAllowingUnset).ToArray()),
 						// A `:=` statement on its own fills its target as an output variable, as AutoHotkey words writing a constant.
 						AssignExpr { Op: ":=" } statement => LowerAssign(statement, VarUsage.OutputVar),
-						_ => LowerExpr(es.Expr)
+						_ => LowerAllowingUnset(es.Expr)
 					});
 					// C# only allows call/assignment/new as a statement; wrap anything else (bare value, ternary, …).
 					return ExprStmt(le is InvocationExpressionSyntax or AssignmentExpressionSyntax ? le : Op("MultiStatement", le));
@@ -2327,6 +2327,7 @@ namespace Keysharp.Compilation.Syntax
 		private ExpressionSyntax LowerAllowingUnset(Expr e) =>
 			e is GroupExpr group ? LowerAllowingUnset(group.Inner)
 			: e is SequenceExpr sequence ? Op("MultiStatement", sequence.Items.Select(LowerAllowingUnset).ToArray())
+			: e is TernaryExpr ? RewriteToOrNull(LowerExpr(e), ArrowOrNull, throughChain: true)
 			: e is CallExpr call ? LowerCall(call, statement: true) : LowerExpr(e);
 
 		// #Warn NamedArg: check `f(Name: v)` against the callee's signature when the callee is a BARE NAME whose

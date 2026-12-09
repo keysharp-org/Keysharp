@@ -117,7 +117,7 @@ public partial class HotstringTests : TestRunner
 		var newVal = false;
 		var origVal = A_DefaultHotstringEndCharRequired;
 		Assert.That(!newVal, Is.EqualTo(origVal));
-		var oldVal = Keyboard.Hotstring("*:");
+		var oldVal = Keyboard.Hotstring("*");
 		Assert.That(A_DefaultHotstringEndCharRequired, Is.Not.EqualTo(origVal));
 		Assert.That(newVal, Is.EqualTo(A_DefaultHotstringEndCharRequired));
 		Assert.That(oldVal, Is.Empty);
@@ -1108,13 +1108,14 @@ public partial class HotstringTests : TestRunner
 	[Test, Category("Hotstring"), Category("Internal"), NonParallelizable]
 	public void CriterionChangesOptions()
 	{
+		string errorMessage = null;
 		// Candidates are collected at both positions whatever their options, since a criterion can change them
 		// mid-search. This one makes the next hotstring immediate, which then matches the whole text.
 		var enabling = AddHotstringForMatchTest("?:", "bc");
 		var later = AddHotstringForMatchTest("", "abc ");
 		enabling.hotCriterion = new KeysharpFunc((Func<object, object>)(_ =>
 		{
-			later.ParseOptions("*");
+			later.ParseOptions("*", ref errorMessage);
 			return 0L;
 		}));
 		Assert.That(MatchHotstring("abc "), Is.SameAs(later));
@@ -1124,7 +1125,7 @@ public partial class HotstringTests : TestRunner
 		var flipping = AddHotstringForMatchTest("*:", "abc");
 		flipping.hotCriterion = new KeysharpFunc((Func<object, object>)(_ =>
 		{
-			flipping.ParseOptions("*0");
+			flipping.ParseOptions("*0", ref errorMessage);
 			return 1L;
 		}));
 		var (Definition, CaseMode, EndChar) = TypeHotstringText("abc");
@@ -1149,6 +1150,7 @@ public partial class HotstringTests : TestRunner
 	[Test, Category("Hotstring"), Category("Internal"), NonParallelizable]
 	public void MatchingEquivalence()
 	{
+		string errorMessage = null;
 		// The index only narrows the search, so matching agrees with a scan of every hotstring in order, and MayMatch never rules out a match.
 		var random = new Random(71203);
 		const string alphabet = "abcXYZIi\u0130\u0131\u03a3\u03c3\u03c2\u00df\u1e9e\u212a., ";
@@ -1174,10 +1176,10 @@ public partial class HotstringTests : TestRunner
 				definition.SetSuspended(definition.suspended ^ HotstringDefinition.HS_TURNED_OFF);
 
 			if (i % 13 == 0)
-				definition.ParseOptions(definition.endCharRequired ? "*" : "*0");
+				definition.ParseOptions(definition.endCharRequired ? "*" : "*0", ref errorMessage);
 
 			if (i % 17 == 0)
-				definition.ParseOptions(definition.caseSensitive ? "C0" : "C");
+				definition.ParseOptions(definition.caseSensitive ? "C0" : "C", ref errorMessage);
 
 			var text = i % 4 == 0 ? definition.str.ToUpperInvariant() : definition.str;
 

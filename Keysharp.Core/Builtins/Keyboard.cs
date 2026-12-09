@@ -351,6 +351,7 @@ break_twice:;
 				return DefaultObject;
 
 			var hm = script.HotstringManager;
+			string errorMessage = null;
 
 			if (string.Compare(name, "EndChars", true) == 0) // Equivalent to #Hotstring EndChars <action>
 			{
@@ -386,8 +387,9 @@ break_twice:;
 			}
 			else if (replacementVal == null && onOffToggle == null && name.Length > 0 && name[0] != ':') //Check if only one param was passed. Equivalent to #Hotstring <name>.
 			{
-				if (defaults.SetHotstringOptions(name))
-					_ = script.StartupDefaults?.SetHotstringOptions(name);
+				if (!defaults.SetHotstringOptions(name, ref errorMessage))
+					return Errors.ValueErrorOccurred(errorMessage, name);
+				_ = script.StartupDefaults?.SetHotstringOptions(name, ref errorMessage);
 				return DefaultObject;
 			}
 
@@ -404,7 +406,10 @@ break_twice:;
 					var tempindex = hotstringOptions.IndexOf(':');
 
 					if (tempindex != -1)
+					{
 						hotstringStart = hotstringOptions.Slice(tempindex + 1); // Points to the hotstring itself.
+						hotstringOptions = hotstringOptions[..tempindex];
+					}
 				}
 				else // Double-colon, so it's a hotstring if there's more after this (but this means no options are present).
 					if (name.Length > 2)
@@ -423,8 +428,8 @@ break_twice:;
 			var executeAction = false;
 			long inputLevel = -1;
 
-			if (hotstringOptions.Length > 0 && !HotstringDefinition.ParseOptions(hotstringOptions, ref lun, ref lun, ref sm, ref caseSensitive, ref un, ref un, ref un, ref sr, ref un, ref detectInsideWord, ref un, ref executeAction, ref un, ref inputLevel))
-				return DefaultObject;
+			if (hotstringOptions.Length > 0 && !HotstringDefinition.ParseOptions(hotstringOptions, ref lun, ref lun, ref sm, ref caseSensitive, ref un, ref un, ref un, ref sr, ref un, ref detectInsideWord, ref un, ref executeAction, ref un, ref inputLevel, ref errorMessage))
+				return Errors.ValueErrorOccurred(errorMessage, hotstringOptions.ToString());
 
 			object ifunc = null;
 
@@ -471,7 +476,8 @@ break_twice:;
 				// Update the hotstring's options.  Note that mCaseSensitive and mDetectWhenInsideWord
 				// can't be changed this way since FindHotstring() would not have found it if they differed.
 				// This is done after the above to avoid *partial* updates in the event of a failure.
-				existing.ParseOptions(hotstringOptions);
+				if (!existing.ParseOptions(hotstringOptions, ref errorMessage))
+					return Errors.ValueErrorOccurred(errorMessage, hotstringOptions.ToString());
 
 				var newSuspended = A_IsSuspended && !existing.suspendExempt
 					? existing.suspended | HotstringDefinition.HS_SUSPENDED

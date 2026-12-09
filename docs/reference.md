@@ -2,7 +2,7 @@
 
 This document contains detailed platform, implementation, and AutoHotkey v2 compatibility notes. For the concise project introduction and quick-start instructions, see the [main README](../README.md).
 
-The compatibility target is AutoHotkey v2.1-alpha.39. `A_AhkVersion` reports this target; `A_KsVersion` identifies the Keysharp release.
+The compatibility target is AutoHotkey v2.1-alpha.40. `A_AhkVersion` reports this target; `A_KsVersion` identifies the Keysharp release.
 
 Jump directly to:
 
@@ -1327,6 +1327,7 @@ Controlling another application needs **Automation** permission, granted per tar
 	+ The spread operator `*` may be used multiple times in one function call: `MyFunc(arr1*, arr2*)`.
 	+ Hotstring abbreviations have no length limit; AutoHotkey v2 limits them to 40 characters.
 	+ Hotstrings accept the Keysharp-specific `I<n>` option (0 through 100). Precedence is per-hotstring `I<n>`, then a `#Hotstring I<n>` or `Hotstring("I<n>")` default, then `#InputLevel`. Omitting `I` when updating a hotstring preserves its level.
+	+ Invalid options in hotstring declarations or `#Hotstring` cause a load-time error. `#Hotstring EndChars` requires a following space or tab; `NoMouse` must be the whole argument. Runtime `Hotstring()` raises `ValueError` without changing defaults or existing hotstrings, including when a default-options string contains a colon.
 	* Reference parameters for functions using `&` are supported with the following improvements and caveats:
 	+ Passing class members, array indexes and map values by reference is supported.
 		+ `func(&classobj.classprop)`

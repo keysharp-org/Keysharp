@@ -112,9 +112,13 @@ namespace Keysharp.Internals.Input.Keyboard
 			suspendExempt = defaults.SuspendExempt || declarationSuspendExempt;
 			constructedOK = false;
 			var unusedX = false; // do not assign  mReplacement if execute_action is true.
+			string errorMessage = null;
 			if (!ParseOptions(_options, ref priority, ref keyDelay, ref sendMode, ref caseSensitive, ref conformToCase, ref doBackspace
-						 , ref omitEndChar, ref sendRaw, ref endCharRequired, ref detectWhenInsideWord, ref doReset, ref unusedX, ref suspendExempt, ref inputLevel))
+						 , ref omitEndChar, ref sendRaw, ref endCharRequired, ref detectWhenInsideWord, ref doReset, ref unusedX, ref suspendExempt, ref inputLevel, ref errorMessage))
+			{
+				_ = Errors.ValueErrorOccurred(errorMessage, _options.ToString());
 				return;
+			}
 
 			str = _hotstring;
 			Name = _name;
@@ -129,15 +133,11 @@ namespace Keysharp.Internals.Input.Keyboard
 
 		public override string ToString() => Name;
 
-		internal static bool ParseOptions(ReadOnlySpan<char> _options, ref long _priority, ref long _keyDelay, ref SendModes _sendMode
+		internal static bool ParseOptions(ReadOnlySpan<char> opts, ref long _priority, ref long _keyDelay, ref SendModes _sendMode
 										  , ref bool _caseSensitive, ref bool _conformToCase, ref bool _doBackspace, ref bool _omitEndChar, ref SendRawModes _sendRaw
-										  , ref bool _endCharRequired, ref bool _detectWhenInsideWord, ref bool _doReset, ref bool _executeAction, ref bool _suspendExempt, ref long _inputLevel)
+										  , ref bool _endCharRequired, ref bool _detectWhenInsideWord, ref bool _doReset, ref bool _executeAction, ref bool _suspendExempt, ref long _inputLevel
+										  , ref string errorMessage)
 		{
-			// In this case, colon rather than zero marks the end of the string.  However, the string
-			// might be empty so check for that too.  In addition, this is now called from
-			// IsDirective(), so that's another reason to check for normal string termination.
-			var colon = _options.IndexOf(':');
-			var opts = _options.Slice(0, colon == -1 ? _options.Length : colon);
 			var (priority, keyDelay, sendMode, caseSensitive, conformToCase, doBackspace, omitEndChar, sendRaw
 				, endCharRequired, detectWhenInsideWord, doReset, executeAction, suspendExempt, inputLevel) =
 				(_priority, _keyDelay, _sendMode, _caseSensitive, _conformToCase, _doBackspace, _omitEndChar, _sendRaw
@@ -202,8 +202,8 @@ namespace Keysharp.Internals.Input.Keyboard
 
 						if (!parsed || (ch == 'I' && val is < 0 or > 100) || number.Length < next.Length && next[number.Length] == '.')
 						{
-							_ = Errors.ValueErrorOccurred(ch == 'I' ? "Hotstring input level must be an integer from 0 through 100."
-								: $"Hotstring option {ch} requires an integer.", next.ToString());
+							errorMessage = ch == 'I' ? "Hotstring input level must be an integer from 0 through 100."
+								: $"Hotstring option {ch} requires an integer.";
 							return false;
 						}
 
@@ -263,7 +263,7 @@ namespace Keysharp.Internals.Input.Keyboard
 						break;
 
 					default:
-						_ = Errors.ValueErrorOccurred("Invalid hotstring option.", opts.Slice(i).ToString());
+						errorMessage = "Invalid hotstring option.";
 						return false;
 				}
 			}
@@ -502,11 +502,11 @@ namespace Keysharp.Internals.Input.Keyboard
 			return Math.Max(backspaceCount, 0);
 		}
 
-		internal void ParseOptions(ReadOnlySpan<char> aOptions)
+		internal bool ParseOptions(ReadOnlySpan<char> aOptions, ref string errorMessage)
 		{
 			var unused_X_option = false;
-			ParseOptions(aOptions, ref priority, ref keyDelay, ref sendMode, ref caseSensitive, ref conformToCase, ref doBackspace
-						 , ref omitEndChar, ref sendRaw, ref endCharRequired, ref detectWhenInsideWord, ref doReset, ref unused_X_option, ref suspendExempt, ref inputLevel);
+			return ParseOptions(aOptions, ref priority, ref keyDelay, ref sendMode, ref caseSensitive, ref conformToCase, ref doBackspace
+						 , ref omitEndChar, ref sendRaw, ref endCharRequired, ref detectWhenInsideWord, ref doReset, ref unused_X_option, ref suspendExempt, ref inputLevel, ref errorMessage);
 		}
 
 		internal ResultType PerformInNewThreadMadeByCaller(long criterionFoundHwnd, CaseConformModes caseMode, char endChar, uint triggerVk, bool recheckCriterionOnReceipt, int skipChars = 0)

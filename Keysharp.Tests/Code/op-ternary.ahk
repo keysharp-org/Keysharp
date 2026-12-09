@@ -1,4 +1,7 @@
 #NoTrayIcon
+#ErrorStdOut
+#Warn StdOut
+#Warn All, StdOut
 #Include <assert>
 
 z := 3 > 2 ? 1 : 10
@@ -243,5 +246,14 @@ a := ""
 a := 1, a ? 2 : 3
 
 AssertEq(a, 1, A_LineNumber)
+
+#Requires AutoHotkey v2.1-alpha
+emptyCall := () => unset
+for condition in [true, false] {
+	condition ? emptyCall() : emptyCall()
+	condition ? emptyCall() : (condition ? emptyCall() : emptyCall())
+	AssertEq((condition ? emptyCall() : emptyCall(), 42), 42, A_LineNumber)
+	Throws(() => (condition ? emptyCall() : emptyCall()), A_LineNumber, UnsetError)
+}
 
 FileAppend "pass", "*"

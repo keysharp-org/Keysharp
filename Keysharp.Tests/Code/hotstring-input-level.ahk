@@ -55,6 +55,8 @@ for option in ["I", "I-1", "I101", "I1.5", "I999999999999999999999999"]
     Throws(() => Hotstring(":" . option . ":rejected", "ok", "Off"), A_LineNumber, ValueError)
 }
 
+Throws(() => Hotstring("C:garbage"), A_LineNumber, ValueError)
+
 for option in ["Q", "@", "0", "B2", "C2", "S2", "*2", "?2", "O2", "R2", "T2", "X2", "Z2", "K", "P", "K+", "P-", "K1.5", "P1.5", "K1e2", "P1e2", "K999999999999999999999999", "P999999999999999999999999"]
 {
     Throws(() => Hotstring("I40S R0 SE " . option), A_LineNumber, ValueError)

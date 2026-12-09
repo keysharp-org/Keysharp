@@ -44,12 +44,8 @@ namespace Keysharp.Internals.Input.Keyboard
 		}
 
 		/// <summary>
-		/// Returns OK or FAIL.
-		/// Caller has ensured that aHotstringOptions is blank if there are no options.  Otherwise, aHotstringOptions
-		/// should end in a colon, which marks the end of the options list.  aHotstring is the hotstring itself
-		/// (e.g. "ahk"), which does not have to be unique, unlike aName, which was made unique by also including
-		/// any options (e.g. ::ahk:: has a different aName than :c:ahk::).
-		/// Caller has also ensured that aHotstring is not blank.
+		/// Registers a hotstring with an option string containing no colons. The caller supplies a nonempty hotstring.
+		/// The name includes options, distinguishing ::ahk:: from :c:ahk::.
 		/// </summary>
 		public object AddHotstring(string _name, object _funcObj, ReadOnlySpan<char> _options, string _hotstring
 								   , string _replacement, bool _hasContinuationSection, int _suspend = 0, bool declarationSuspendExempt = false)

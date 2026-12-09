@@ -46,25 +46,19 @@ namespace Keysharp.Parsing.Syntax
 		}
 
 		/// <summary>
-		/// What a #Hotstring argument sets, by AutoHotkey's rule: the end characters when the word EndChars appears
-		/// anywhere, mouse reset when it starts with NoMouse, and otherwise default options. <paramref name="value"/> is
-		/// the end characters, what follows the first space or tab after EndChars with any quote marks kept as in
-		/// AutoHotkey, or null when nothing does, which changes nothing. Otherwise it is the options without surrounding
-		/// quote marks, which AutoHotkey ignores as unknown letters but Keysharp's option parser rejects.
+		/// What a #Hotstring argument sets: EndChars followed by a space or tab sets the end characters, NoMouse sets
+		/// mouse reset, and anything else sets default options. Option strings may have surrounding quote marks.
 		/// </summary>
 		public static HotstringDirectiveKind Classify(string arguments, out string value)
 		{
 			var text = (arguments ?? "").AsSpan().Trim();
-			var word = text.IndexOf("EndChars", StringComparison.OrdinalIgnoreCase);
-			if (word >= 0)
+			if (text.StartsWith("EndChars", StringComparison.OrdinalIgnoreCase) && text.Length > 8 && text[8] is ' ' or '\t')
 			{
-				var rest = text[(word + "EndChars".Length)..];
-				var blank = rest.IndexOfAny(' ', '\t');
-				value = blank < 0 ? null : rest[(blank + 1)..].ToString();
+				value = text[9..].ToString();
 				return HotstringDirectiveKind.EndChars;
 			}
 			value = text.Trim("\"'").ToString();
-			return text.StartsWith("NoMouse", StringComparison.OrdinalIgnoreCase) ? HotstringDirectiveKind.NoMouse : HotstringDirectiveKind.Options;
+			return text.Equals("NoMouse", StringComparison.OrdinalIgnoreCase) ? HotstringDirectiveKind.NoMouse : HotstringDirectiveKind.Options;
 		}
 	}
 

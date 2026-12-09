@@ -36,12 +36,12 @@ namespace Keysharp.Internals.Input.Keyboard
 		internal DeclarationDefaults Clone() => (DeclarationDefaults)MemberwiseClone();
 
 		/// <summary>Applies the options of #Hotstring or Hotstring(Options), or returns false for invalid ones.</summary>
-		internal bool SetHotstringOptions(ReadOnlySpan<char> options)
+		internal bool SetHotstringOptions(ReadOnlySpan<char> options, ref string errorMessage)
 		{
 			var execute = false; // X is no default: it decides how declared bodies are read.
 			return HotstringDefinition.ParseOptions(options, ref Priority, ref KeyDelay, ref SendMode, ref CaseSensitive, ref ConformToCase,
 				ref DoBackspace, ref OmitEndChar, ref SendRaw, ref EndCharRequired, ref DetectWhenInsideWord, ref DoReset, ref execute,
-				ref SuspendExempt, ref HotstringInputLevel);
+				ref SuspendExempt, ref HotstringInputLevel, ref errorMessage);
 		}
 	}
 }

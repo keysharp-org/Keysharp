@@ -874,12 +874,17 @@ namespace Keysharp.Parsing.Syntax
 			}
 			var args = sb.ToString();
 			DirectiveStmt dir;
+			string errorMessage = null;
 
 			if (name.Equals("import", System.StringComparison.OrdinalIgnoreCase))
 				dir = ParseImportDirective(args, argToks);
 			else
 			{
 				ValidateDirectiveArgs(name, argToks);
+				if (name.Equals("hotstring", StringComparison.OrdinalIgnoreCase)
+					&& HotstringDeclarationOptions.Classify(args, out var options) == HotstringDirectiveKind.Options
+					&& !new Keysharp.Internals.Input.Keyboard.DeclarationDefaults().SetHotstringOptions(options, ref errorMessage))
+					ErrorAt(dirToken, $"{errorMessage} {options}");
 				if (name.Equals("inputlevel", System.StringComparison.OrdinalIgnoreCase) && args.Length > 0)
 				{
 					if (!args.TryParseLong(out var level) || level is < 0 or > 100)
@@ -1159,7 +1164,13 @@ namespace Keysharp.Parsing.Syntax
 			var triggers = new List<string>();
 			while (true)
 			{
-				triggers.Add(Advance().Text);          // HotstringTrigger
+				var trigger = Advance();
+				var colon = trigger.Text.IndexOf(':', 1);
+				var options = colon > 0 ? trigger.Text.AsSpan(1, colon - 1) : default;
+				string errorMessage = null;
+				if (!options.IsEmpty && !new Keysharp.Internals.Input.Keyboard.DeclarationDefaults().SetHotstringOptions(options, ref errorMessage))
+					ErrorAt(trigger, $"{errorMessage} {options}");
+				triggers.Add(trigger.Text);
 				_ = Expect(TokenKind.DoubleColon, "'::' after a hotstring trigger");
 				if (At(TokenKind.HotstringExpansion))  // inline / continuation-section expansion
 					return new HotstringDef(triggers, Advance().Text, null, null);

@@ -618,6 +618,9 @@ public class ParserTests : TestRunner
 		AssertCompileError("#Warn VarUnset, Off, Extra\n", "accepts at most 2 arguments");
 		AssertCompileError("#MaxThreads 4, 8\n", "accepts a single argument");
 		AssertCompiles("#HotIf (1, 2)\nx::y\n#HotIf\n", "#Warn VarUnset, Off\n", "#Hotstring EndChars -,.?!\n");
+		foreach (var options in new[] { "Q", "BadEndChars xy", "NoMouseExtra", "C:garbage" })
+			AssertCompileError($"#Hotstring {options}\n", "Invalid hotstring option");
+		AssertCompileError(":I101:word::replacement\n", "Hotstring input level must be an integer from 0 through 100");
 	}
 
 	private static Syntax.ProgramNode ParseHotstringSource(string source, string file = null,
@@ -692,8 +695,7 @@ public class ParserTests : TestRunner
 		Assert.That(DescribeHotstrings(inactive), Is.EqualTo(new[] { "live: \" raw" }));
 		var inactiveGarbage = ParseHotstringSource("#Hotstring X\n#if false\n#Hotstring X0\n::dead::\" {{{\n#endif\n::live::Value := 1\n");
 		Assert.That(DescribeHotstrings(inactiveGarbage), Is.EqualTo(new[] { "live: <code>" }));
-		// As in AutoHotkey, a quoted argument naming EndChars still sets the end characters, so its x is no X option.
-		Assert.That(DescribeHotstrings(ParseHotstringSource("#Hotstring \"EndChars xy\"\n::a::MsgBox 1\n")), Is.EqualTo(new[] { "a: MsgBox 1" }));
+		Assert.That(DescribeHotstrings(ParseHotstringSource("#Hotstring EndChars xy\n::a::MsgBox 1\n")), Is.EqualTo(new[] { "a: MsgBox 1" }));
 		Assert.That(DescribeHotstrings(ParseHotstringSource("#Hotstring \"X\"\n::a::MsgBox 1\n")), Is.EqualTo(new[] { "a: <code>" }));
 	}
 

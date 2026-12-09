@@ -14,6 +14,8 @@ namespace Keysharp.Runtime.Keyboard
 			string replacement,
 			bool hasContinuationSection)
 		{
+			var colon = options.IndexOf(':');
+			if (colon >= 0) options = options[..colon];
 			var script = Script.TheScript;
 			script.Units.RequestBody(script.CurrentModuleType);
 			var manager = script.HotstringManager;
