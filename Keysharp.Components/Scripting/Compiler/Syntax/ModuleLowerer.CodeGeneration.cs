@@ -1783,6 +1783,14 @@ namespace Keysharp.Compilation.Syntax
 		// through unchanged. Class methods/properties do NOT close over enclosing function locals, so they reset it.
 		private void RecurseScopes(Node node, HashSet<string> globals, HashSet<string> outerProvided = null)
 		{
+			if (node is Block block)
+				CheckUnreachable(block.Body);
+			else if (node is SwitchStmt choice)
+			{
+				foreach (var branch in choice.Cases) CheckUnreachable(branch.Body);
+				if (choice.Default != null) CheckUnreachable(choice.Default);
+			}
+
 			switch (node)
 			{
 				case FunctionDecl fd: AnalyzeScope(fd.Body?.Body, fd.ArrowBody, fd.Params.Select(p => p.Name), globals, topLevel: false, outerProvided, fd.Static); break;

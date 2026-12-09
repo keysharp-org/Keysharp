@@ -1192,6 +1192,37 @@ public class DirectiveTests : TestRunner
 		Assert.That(Capabilities("#Requires AutoHotkey v2.0\nx := 1\n", "reqcap-none"), Is.Empty);
 	}
 
+	[TestCase("return\nclass Test {\n}\n", 2)]
+	[TestCase("return\nclass Test {\nstatic Value := 1\n}\n", 2)]
+	[TestCase("return\nHelper() => 1\nclass Test {\n}\nValue := 1\n", 3)]
+	[TestCase("throw Error()\nclass Test {\n}\n", 2)]
+	[TestCase("goto Done\nclass Test {\n}\nDone:\n", 2)]
+	[TestCase("{\nreturn\nclass Test {\n}\n}\n", 3)]
+	[TestCase("Loop {\nbreak\nclass Test {\n}\n}\n", 3)]
+	[TestCase("Loop 1 {\ncontinue\nclass Test {\n}\n}\n", 3)]
+	[TestCase("switch 1 {\ncase 1:\nreturn\nclass Test {\n}\n}\n", 4)]
+	[TestCase("switch 1 {\ndefault:\nreturn\nclass Test {\n}\n}\n", 4)]
+	[TestCase("class Test {\n}\n", 0)]
+	[TestCase("return\nHelper() => 1\n", 0)]
+	[TestCase("{\nreturn\nHelper() => 1\n}\n", 0)]
+	[TestCase("{\nclass Test {\n}\n}\nreturn\n", 0)]
+	[TestCase("goto Done\nHelper() => 1\nDone:\nclass Test {\n}\n", 0)]
+	[Category("Directives")]
+	public void WarnUnreachableClasses(string source, int line)
+	{
+		const string header = "#ErrorStdOut\n#Warn StdOut\n#Warn All, StdOut\n";
+		var (bytes, diagnostics, compilation) = new CompilerHelper().CompileCodeToByteArray(header + source, "warn-unreachable-classes");
+		Assert.That(bytes, Is.Not.Null, diagnostics);
+		var metadata = compilation.CompiledGraph.EntryInstance.Source;
+		var warnings = metadata.Warnings.Where(warning => warning.Message == "This line will never be executed.").ToArray();
+		Assert.That(warnings, Has.Length.EqualTo(line == 0 ? 0 : 1));
+		if (line != 0)
+		{
+			Assert.That(warnings[0].Mode, Is.EqualTo("StdOut"));
+			Assert.That(metadata.Sites[warnings[0].Site].Line, Is.EqualTo(line + 3));
+		}
+	}
+
 	[Test, Category("Directives")]
 	public void WarnFile()
 	{

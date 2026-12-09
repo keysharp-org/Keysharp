@@ -1,6 +1,7 @@
 #NoTrayIcon
 #ErrorStdOut
 #Warn All, StdOut
+#Warn Unreachable, Off ; The skipped declaration tests lazy class initialization.
 #Include <assert>
 
 class myclass

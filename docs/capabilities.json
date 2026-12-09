@@ -576,8 +576,8 @@
                      "linux_x11":  "full",
                      "linux_wayland":  "full",
                      "macos":  "full",
-                     "notes":  "Controls warnings per module and their output mode, including a program-wide default. Unreachable also reports imported source modules whose unused bodies will not run.",
-                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; ModuleTests.WarnModuleDefaults; ModuleTests.UnusedBodyWarning; ModuleTests.UsedModuleBodiesDoNotWarn; ModuleTests.UnusedBodyWarningSuppression; ModuleTests.UnusedBodyWarningCache; ModuleTests.UnusedClassInitializationWarning; ModuleTests.UnusedBodyWarningMemberPathCache"
+                     "notes":  "Controls warnings per module and their output mode, including a program-wide default. Unreachable includes class declarations, which initialize the class when reached, and imported source modules whose unused bodies will not run.",
+                     "tested-by":  "DirectiveTests.WarnHotCallbacks; DirectiveTests.WarnHotCallbackExpressions; DirectiveTests.WarnVarUnsetDeclaredGlobal; DirectiveTests.WarnUnreachableClasses; ModuleTests.WarnModuleDefaults; ModuleTests.UnusedBodyWarning; ModuleTests.UsedModuleBodiesDoNotWarn; ModuleTests.UnusedBodyWarningSuppression; ModuleTests.UnusedBodyWarningCache; ModuleTests.UnusedClassInitializationWarning; ModuleTests.UnusedBodyWarningMemberPathCache"
                  },
                  {
                      "category":  "Environment/System",

@@ -556,11 +556,11 @@ namespace Keysharp.Compilation.Syntax
 
 		protected static bool IsFlowTerminator(Stmt s) => s is ReturnStmt or BreakStmt or ContinueStmt or ThrowStmt or GotoStmt;
 
-		// Definitions (function/class/hotkey/hotstring/remap) are hoisted or registered at load regardless of textual
-		// position, and a directive is processed at compile time — none execute in sequence, so they are never
-		// "unreachable" and do not break an unreachable run (e.g. a nested helper `func` defined AFTER a `return`).
+		// Hoisted definitions do not execute in sequence. A class initializes at its declaration site; its lifted
+		// declaration only defines the type, so the warning belongs at the site rather than the lifted copy.
 		protected static bool IsHoistedOrDirective(Stmt s) =>
-			s is FunctionDecl or ClassDecl or DeclarationSite or HotkeyDef or HotstringDef or RemapDef or DirectiveStmt;
+			s is FunctionDecl or ClassDecl { InitializesAtSite: true } or DeclarationSite { Declaration: FunctionDecl }
+				or HotkeyDef or HotstringDef or RemapDef or DirectiveStmt;
 
 		protected static bool IsValueKeyword(string name) => System.Text.Ascii.IsValid(name)
 			&& name.ToLowerInvariant() is "this" or "true" or "false" or "unset" or "super";

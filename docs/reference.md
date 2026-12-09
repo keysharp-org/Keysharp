@@ -1435,6 +1435,7 @@ Controlling another application needs **Automation** permission, granted per tar
 				+ A lone `#Warn Mode` sets the program-wide default output mode.
 				+ Unattended scripts need `#Warn StdOut` as well as `#Warn All, StdOut`.
 				+ `Experimental` is off by default and checks statically resolved imports, not dynamic object access.
+			+ `Unreachable` includes class declarations because reaching the declaration initializes the class; function declarations are skipped.
 			+ `Unreachable` also warns at an import whose source module has an executable body but no ordinary use or launch request: its body will not run. Startup-only module references and configuration directives do not request the body; static hotkey, hotstring and remap declarations do.
 				+ The importing module's `Unreachable` mode controls this warning.
 				+ Functions, plain classes and labels alone are not a body; executable class static initialization is.
