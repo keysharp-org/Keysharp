@@ -70,10 +70,10 @@ public class MacInputArrayTests : TestRunner
 			sender.MouseMoveDelta(delta, -delta);
 			sender.MouseMoveDelta(-delta, delta);
 			var marker = (ulong)KeyIgnoreLevel(ThreadAccessors.A_SendLevel);
-			CollectionAssert.AreEqual(new[] { (1u, delta, -delta, marker), (1u, -delta, delta, marker) }, sender.ProviderMouseEvents());
+			Assert.That(sender.ProviderMouseEvents(), Is.EqualTo(new[] { (1u, delta, -delta, marker), (1u, -delta, delta, marker) }).AsCollection);
 			var finalDelay = -1L;
 			sender.SendEventArray(ref finalDelay, 0);
-			CollectionAssert.AreEqual(new[] { (delta, -delta), (-delta, delta) }, sender.DispatchedMouseDeltas);
+			Assert.That(sender.DispatchedMouseDeltas, Is.EqualTo(new[] { (delta, -delta), (-delta, delta) }).AsCollection);
 			Assert.IsEmpty(sender.DispatchedMousePositions);
 			Assert.AreEqual((90, 50), (sender.sendInputCursorPos.X, sender.sendInputCursorPos.Y));
 		}
@@ -105,7 +105,7 @@ public class MacInputArrayTests : TestRunner
 			var finalDelay = -1L;
 			sender.SendEventArray(ref finalDelay, 0);
 			var expected = drag ? new[] { (99, 50), (99, 50), (89, 50), (89, 50) } : new[] { (99, 50), (89, 50) };
-			CollectionAssert.AreEqual(expected, sender.DispatchedMousePositions);
+			Assert.That(sender.DispatchedMousePositions, Is.EqualTo(expected).AsCollection);
 		}
 		finally { sender.AbortEventArray(); }
 	}

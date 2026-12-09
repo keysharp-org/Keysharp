@@ -634,9 +634,9 @@ public class MacInputTests
 		Assert.IsTrue(stream.MoveDelta(deltaX, deltaY, KeyIgnore));
 		Assert.IsTrue(stream.MoveDelta(-10, 10, KeyIgnore));
 
-		CollectionAssert.AreEqual(new[] { (99, 0), (99, 0), (89, 10) }, sink.Moves);
-		CollectionAssert.AreEqual(new (int X, int Y)?[] { (deltaX, deltaY), (deltaX, deltaY), (-10, 10) }, sink.Deltas);
-		CollectionAssert.AreEqual(new[] { MouseButton.Button1, MouseButton.Button1, MouseButton.Button1 }, sink.DragButtons);
+		Assert.That(sink.Moves, Is.EqualTo(new[] { (99, 0), (99, 0), (89, 10) }).AsCollection);
+		Assert.That(sink.Deltas, Is.EqualTo(new (int X, int Y)?[] { (deltaX, deltaY), (deltaX, deltaY), (-10, 10) }).AsCollection);
+		Assert.That(sink.DragButtons, Is.EqualTo(new[] { MouseButton.Button1, MouseButton.Button1, MouseButton.Button1 }).AsCollection);
 		Assert.IsFalse(sink.ReadPendingCursor, "pending moves must use the posted position instead of the asynchronous cursor");
 	}
 
@@ -651,7 +651,7 @@ public class MacInputTests
 		Assert.IsTrue(stream.MoveRelative(7, 4, KeyIgnore));
 		Assert.AreEqual((105, 197), sink.Moves[0]);
 		Assert.AreEqual((112, 201), sink.Moves[1]);
-		CollectionAssert.AreEqual(new (int X, int Y)?[] { null, null }, sink.Deltas);
+		Assert.That(sink.Deltas, Is.EqualTo(new (int X, int Y)?[] { null, null }).AsCollection);
 	}
 
 	[Test, Category("Input")]
@@ -680,19 +680,19 @@ public class MacInputTests
 		Assert.IsTrue(stream.SetMovementSuppressed(true));
 		Assert.IsTrue(stream.MovementSuppressed);
 		// Stepping off the whole-point cursor position and back starts the hold and realigns WindowServer's pointer.
-		CollectionAssert.AreEqual(new[] { (heldX + 1, heldY, hold), (heldX, heldY, hold) }, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(new[] { (heldX + 1, heldY, hold), (heldX, heldY, hold) }).AsCollection);
 		Assert.IsTrue(stream.TryGetPosition(out var position));
 		Assert.AreEqual((heldX, heldY), (position.X, position.Y));
 
 		sink.Warps.Clear();
 		stream.RefreshHold();
-		CollectionAssert.AreEqual(new[] { (heldX, heldY, hold) }, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(new[] { (heldX, heldY, hold) }).AsCollection);
 
 		sink.Warps.Clear();
 		Assert.IsTrue(stream.SetMovementSuppressed(false));
 		Assert.IsFalse(stream.MovementSuppressed);
 		// A zero interval ends the hold at once; the interval in effect before suppression returns.
-		CollectionAssert.AreEqual(new[] { (heldX + 1, heldY, 0.0), (heldX, heldY, 0.0) }, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(new[] { (heldX + 1, heldY, 0.0), (heldX, heldY, 0.0) }).AsCollection);
 		Assert.AreEqual(0.25, sink.HoldInterval);
 
 		sink.Warps.Clear();
@@ -768,7 +768,7 @@ public class MacInputTests
 		Assert.IsTrue(stream.MoveRelative(-2, 4, KeyIgnore));
 		Assert.IsTrue(stream.TryGetPosition(out var position));
 		Assert.AreEqual((103, 201), (position.X, position.Y));
-		CollectionAssert.AreEqual(new[] { (105, 197), (103, 201) }, sink.Moves);
+		Assert.That(sink.Moves, Is.EqualTo(new[] { (105, 197), (103, 201) }).AsCollection);
 	}
 
 	[Test, Category("Input")]
@@ -805,12 +805,12 @@ public class MacInputTests
 
 		// Without suppression the warp must not hold physical movement afterwards.
 		stream.Realign();
-		CollectionAssert.AreEqual(new[] { (51, 60, 0.0), (50, 60, 0.0) }, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(new[] { (51, 60, 0.0), (50, 60, 0.0) }).AsCollection);
 		Assert.AreEqual(0.25, sink.HoldInterval);
 
 		sink.Warps.Clear();
 		stream.Warp(99, 20);
-		CollectionAssert.AreEqual(new[] { (98, 20, 0.0), (99, 20, 0.0) }, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(new[] { (98, 20, 0.0), (99, 20, 0.0) }).AsCollection);
 		Assert.IsTrue(stream.TryGetPosition(out var position));
 		Assert.AreEqual((99, 20), (position.X, position.Y));
 
@@ -818,7 +818,7 @@ public class MacInputTests
 		sink.Warps.Clear();
 		stream.Realign();
 		var hold = MacMouseEventStream.HoldSeconds;
-		CollectionAssert.AreEqual(new[] { (98, 20, hold), (99, 20, hold) }, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(new[] { (98, 20, hold), (99, 20, hold) }).AsCollection);
 	}
 
 	[Test, Category("Input")]
@@ -1011,7 +1011,7 @@ public class MacInputTests
 		var expectedWarps = operation == "Refresh"
 			? new[] { (expectedX, expectedY, hold) }
 			: new[] { (expectedX + 1, expectedY, hold), (expectedX, expectedY, hold) };
-		CollectionAssert.AreEqual(expectedWarps, sink.Warps);
+		Assert.That(sink.Warps, Is.EqualTo(expectedWarps).AsCollection);
 		Assert.IsTrue(stream.TryGetPosition(out var position));
 		Assert.AreEqual((expectedX, expectedY), (position.X, position.Y));
 	}
@@ -1460,7 +1460,7 @@ public class MacInputTests
 		var driver = new FakeEventTapDriver { Enabled = false };
 		using var tap = new MacNativeEventTap(script, 1, (_, _) => false, () => { }, (_, _) => { }, driver);
 		Assert.IsFalse(tap.Start(1000));
-		StringAssert.Contains("not enabled", tap.StartupFailure);
+		Assert.That(tap.StartupFailure, Does.Contain("not enabled"));
 		Assert.IsTrue(tap.Stop());
 		Assert.AreEqual(2, driver.ReleaseCount);
 	}
