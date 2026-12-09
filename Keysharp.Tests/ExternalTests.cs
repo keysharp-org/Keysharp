@@ -1,3 +1,5 @@
+using Keysharp.Internals.Interop;
+
 namespace Keysharp.Tests;
 
 public partial class ExternalTests : TestRunner
@@ -24,6 +26,60 @@ public partial class ExternalTests : TestRunner
 	[UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
 	private static long SpilledAggregate(long a, long b, long c, long d, long e, long f, long g, long h,
 		sbyte before, ShortPair pair, sbyte after) => before + pair.First + 2 * pair.Second + after;
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+	private static long Fifth(long a, long b, long c, long d, long e) => e;
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+	private static long Eighth(long a, long b, long c, long d, long e, long f, long g, long h) => h;
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+	private static double Half(long value) => value / 2.0;
+
+	[Test, Category("External"), Category("Internal"), Category("Curated")]
+	public void DllCall_AcrossScriptLifetimes()
+	{
+		var first = ExerciseInvokers();
+		s.Dispose();
+		s = new Script();
+		hsm = s.HotstringManager;
+
+		for (var attempt = 0; attempt < 10; attempt++)
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+			if (!first.Module.IsAlive)
+				break;
+		}
+		Assert.That(first.Module.IsAlive, Is.False, "The retired script's invoker module should be collectible.");
+		Assert.That(first.Five.IsAlive, Is.True, "The integer invoker must survive its creating script.");
+		Assert.That(first.Eight.IsAlive, Is.True, "The integer invoker must survive its creating script.");
+
+		var second = ExerciseInvokers();
+		Assert.That(second.Five.Target, Is.SameAs(first.Five.Target), "Scripts must share the same integer invoker.");
+		Assert.That(second.Eight.Target, Is.SameAs(first.Eight.Target), "Scripts must share the same integer invoker.");
+		Assert.That(second.Module.IsAlive, Is.True);
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private unsafe (WeakReference Module, WeakReference Five, WeakReference Eight) ExerciseInvokers()
+	{
+		delegate* unmanaged[Cdecl]<long, long, long, long, long, long> five = &Fifth;
+		delegate* unmanaged[Cdecl]<long, long, long, long, long, long, long, long, long> eight = &Eighth;
+		delegate* unmanaged[Cdecl]<long, double> half = &Half;
+		object[] args = ["Int64", 1L, "Int64", 2L, "Int64", 3L, "Int64", 4L,
+						 "Int64", 5L, "Int64", 6L, "Int64", 7L, "Int64", 8L];
+		Assert.That(Dll.DllCall((long)five, args[..10]), Is.EqualTo(5));
+		Assert.That(Dll.DllCall((long)eight, args), Is.EqualTo(8));
+		Assert.That(Dll.DllCall((long)half, "Int64", 5L, "Cdecl Double"), Is.EqualTo(2.5));
+
+		var module = s.DllData.GetMixedInvoker(1, 2).Method.Module;
+		Assert.That(s.DllData.GetMixedInvoker(2, 4).Method.Module, Is.SameAs(module));
+		Assert.That(module.Assembly.IsCollectible, Is.True);
+		return (new WeakReference(module),
+				new WeakReference(NativeInvoker.GetIntegerInvoker(5)),
+				new WeakReference(NativeInvoker.GetIntegerInvoker(8)));
+	}
 
 	[Test, Category("External"), Category("Internal"), Category("Curated")]
 	public unsafe void DllCall_StackArguments()

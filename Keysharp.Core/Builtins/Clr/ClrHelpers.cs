@@ -75,11 +75,15 @@ namespace Keysharp.Builtins
 		{
 			AppDomain.CurrentDomain.AssemblyLoad += (_, e) =>
 			{
-				// Temporary icon resource loads must remain collectible, outside the CLR type index.
-				if (AssemblyLoadContext.GetLoadContext(e.LoadedAssembly) is not UnloadableAssemblyLoadContext)
+				if (ShouldIndex(e.LoadedAssembly))
 					PendingAssemblies.Enqueue(e.LoadedAssembly);
 			};
 		}
+
+		// Resource loads and native call stubs contain no user types and must stay collectible.
+		private static bool ShouldIndex(Assembly assembly) =>
+			AssemblyLoadContext.GetLoadContext(assembly) is not UnloadableAssemblyLoadContext
+			&& !(assembly.IsDynamic && assembly.IsCollectible && assembly.GetName().Name == DllData.InvokerAssemblyName);
 
 		internal static void RegisterDeferredAssembly(string path)
 		{
@@ -414,7 +418,7 @@ namespace Keysharp.Builtins
 				if (!_indexed)
 				{
 					foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-						if (AssemblyLoadContext.GetLoadContext(assembly) is not UnloadableAssemblyLoadContext)
+						if (ShouldIndex(assembly))
 							PendingAssemblies.Enqueue(assembly);
 					_indexed = true;
 				}

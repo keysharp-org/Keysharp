@@ -80,6 +80,8 @@ public class ChildProcessEnvironment
 
 	internal static void Apply(ProcessStartInfo start)
 	{
+		// SDK shutdown must not wait for telemetry storage or transmission.
+		start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 		if (cacheRoot != null)
 			start.Environment[CacheVariable] = cacheRoot;
 	}

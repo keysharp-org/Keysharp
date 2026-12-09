@@ -420,7 +420,7 @@ namespace Keysharp.Runtime
 #endif
 		/// <summary>OutputDebug text for the main window's Debug tab.</summary>
 		internal Keysharp.Internals.UI.DebugOutputBuffer DebugOutput { get; }
-		internal DllData DllData => dllData ?? (dllData = new ());
+		internal DllData DllData => LazyInitializer.EnsureInitialized(ref dllData);
 		internal DestructorPump DestructorPump { get; }
 		internal DriveTypeMapper DriveTypeMapper => driveTypeMapper ?? (driveTypeMapper = new ());
 #if !WINDOWS
@@ -1706,6 +1706,7 @@ namespace Keysharp.Runtime
 			_manifestIcon = null;
 			// Last, as the steps above run the program's code.
 			Teardown(() => CompiledUnitLoader.Unload(Units));
+			Teardown(() => dllData?.ReleaseInvokers());
 		}
 
 		private void DisposeTrayIcon()

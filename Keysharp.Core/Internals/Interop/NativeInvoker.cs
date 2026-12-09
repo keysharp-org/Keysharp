@@ -9,19 +9,15 @@ namespace Keysharp.Internals.Interop
 
 	internal class DllData
 	{
-		// These caches are unbounded in principle but small in practice: delegateCache is keyed by the call's
-		// shape (argument count plus which slots are floating point), of which a script uses a handful, and
-		// procAddressCache by the function strings it writes.
-		internal readonly ConcurrentDictionary<ulong, NativeCall> delegateCache = new ();
-		// Signatures with more than 57 arguments, whose float mask does not fit alongside the count in the
-		// packed key above. Vanishingly rare, so a tuple key costs nothing worth measuring.
-		internal readonly ConcurrentDictionary<(int, ulong), NativeCall> wideDelegateCache = new ();
+		internal const string InvokerAssemblyName = "Keysharp.NativeCalls";
+		private readonly ConcurrentDictionary<(int Count, ulong Mask), NativeCall> mixedInvokers = new();
 #if OSX
-		internal readonly ConcurrentDictionary<string, NativeCall> packedInvokers = new (StringComparer.Ordinal);
+		private readonly ConcurrentDictionary<string, NativeCall> packedInvokers = new(StringComparer.Ordinal);
 #endif
-		// The signature nearly every call has -- every argument and the return value an integer -- is indexed by
-		// argument count alone, so the common case is an array read rather than a hash lookup.
-		internal readonly NativeCall[] integerInvokers = new NativeCall[NativeInvoker.MaxArguments + 1];
+		private readonly Lock emitLock = new();
+		private ModuleBuilder invokerModule;
+		private int nextInvoker;
+
 		// Ordinal, matching the case-sensitive GetProcAddress/dlsym this memoises: a differently spelled function
 		// name does not resolve there either, so an ignore-case cache would only paper over the failure for
 		// whichever spelling happened to be looked up first, at the cost of a slower hash on every call.
@@ -31,6 +27,58 @@ namespace Keysharp.Internals.Interop
 		internal readonly ConcurrentDictionary<(nint, int), nint> shimCache = new ();
 		internal readonly Lock shimLock = new ();
 #endif
+		internal NativeCall GetMixedInvoker(int count, ulong mask)
+		{
+			var key = (count, mask);
+			if (mixedInvokers.TryGetValue(key, out var invoker))
+				return invoker;
+
+			lock (emitLock)
+				return mixedInvokers.GetOrAdd(key, k =>
+				{
+					var types = new Type[k.Count];
+					for (var i = 0; i < types.Length; i++)
+						types[i] = ((k.Mask >> i) & 1) != 0 ? typeof(double) : typeof(long);
+
+					return EmitInvoker(types, ((k.Mask >> k.Count) & 1) != 0);
+				});
+		}
+
+#if OSX
+		internal NativeCall GetPackedInvoker(ReadOnlySpan<char> shape)
+		{
+			if (packedInvokers.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(shape, out var invoker))
+				return invoker;
+
+			lock (emitLock)
+				return packedInvokers.GetOrAdd(new string(shape), key =>
+					EmitInvoker(NativeInvoker.ParameterTypes(key.AsSpan(..^1)), (NativeTypeCode)key[^1] == NativeTypeCode.Double));
+		}
+#endif
+
+		// Metadata gives calli signatures the same lifetime as the script's native call stubs.
+		private unsafe NativeCall EmitInvoker(Type[] parameterTypes, bool floatReturn)
+		{
+			invokerModule ??= AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(InvokerAssemblyName), AssemblyBuilderAccess.RunAndCollect)
+							  .DefineDynamicModule(InvokerAssemblyName);
+			var type = invokerModule.DefineType("NativeCall_" + ++nextInvoker);
+			var method = type.DefineMethod("Invoke", MethodAttributes.Public | MethodAttributes.Static,
+				typeof(long), [typeof(nint), typeof(long*)]);
+			NativeInvoker.EmitCallBody(method.GetILGenerator(), parameterTypes, floatReturn);
+			return type.CreateType().GetMethod("Invoke").CreateDelegate<NativeCall>();
+		}
+
+		internal void ReleaseInvokers()
+		{
+			lock (emitLock)
+			{
+				mixedInvokers.Clear();
+#if OSX
+				packedInvokers.Clear();
+#endif
+				invokerModule = null;
+			}
+		}
 	}
 
 	/// <summary>
@@ -75,19 +123,7 @@ namespace Keysharp.Internals.Interop
 				invoke = packed;
 			else
 #endif
-			if (mask == 0)
-				invoke = dllData.integerInvokers[n] ??= CreateInvoker(n, 0);
-			else if (n > 57)
-				//The packed key below cannot carry mask bits this high, so these signatures get their own cache
-				//rather than colliding. Rare enough to be worth a tuple key, but not worth re-JITting per call.
-				invoke = dllData.wideDelegateCache.GetOrAdd((n, mask), static k => CreateInvoker(k.Item1, k.Item2));
-			else
-			{
-				// pack n into bits 58–63, mask occupies bits 0–57
-				ulong key = ((ulong)n << 58) | mask;
-
-				invoke = dllData.delegateCache.GetOrAdd(key, static (_, state) => CreateInvoker(state.n, state.mask), (n, mask));
-			}
+			invoke = mask == 0 ? GetIntegerInvoker(n) : dllData.GetMixedInvoker(n, mask);
 
 #if WINDOWS
 
@@ -98,7 +134,7 @@ namespace Keysharp.Internals.Interop
 			// There is deliberately no ARM64 equivalent. AAPCS64 counts general and floating point argument
 			// registers separately, so a value cannot occupy x_n and v_n at once the way it can occupy a GPR
 			// and an XMM on x64 - duplicating it would consume an integer slot the next argument needs. A
-			// non-variadic callee reads a double from v_n (which CreateInvoker's `double` parameter already
+			// non-variadic callee reads a double from v_n (which the invoker's `double` parameter already
 			// satisfies), while a Windows ARM64 variadic callee reads it from x_n, and DllCall has no way to
 			// know which it is calling. Non-variadic calls are therefore correct and variadic calls with
 			// floating point arguments are not; distinguishing them needs an explicit caller-supplied flag.
@@ -209,27 +245,33 @@ namespace Keysharp.Internals.Interop
 		}
 #endif
 
-		/// <summary>
-		/// Generates an invoker for a signature using word-sized arguments and result registers.
-		/// </summary>
-		/// <param name="n">The number of argument slots expected.</param>
-		/// <param name="mask">Bitmask containing info about possible floating point number argument positions</param>
-		private static NativeCall CreateInvoker(int n, ulong mask)
+		// CoreCLR can retain a calli stub keyed by the address of a DynamicMethod signature.
+		// Keep these 64 possible signatures alive for as long as the runtime module.
+		private static readonly NativeCall[] integerInvokers = new NativeCall[MaxArguments + 1];
+
+		internal static unsafe NativeCall GetIntegerInvoker(int count)
 		{
-			var floatReturn = ((mask >> n) & 1) != 0;
-			var parameterTypes = new Type[n];
+			ref var slot = ref integerInvokers[count];
+			if (Volatile.Read(ref slot) is { } invoker)
+				return invoker;
 
-			for (var i = 0; i < n; i++)
-				parameterTypes[i] = ((mask >> i) & 1) != 0 ? typeof(double) : typeof(long);
+			lock (integerInvokers)
+			{
+				if (slot != null)
+					return slot;
 
-			return EmitInvoker($"NativeCall_{n}_{mask}", parameterTypes, floatReturn);
+				var types = new Type[count];
+				System.Array.Fill(types, typeof(long));
+				var method = new DynamicMethod($"NativeCall_{count}", typeof(long), [typeof(nint), typeof(long*)], typeof(Dll).Module);
+				EmitCallBody(method.GetILGenerator(), types, false);
+				invoker = method.CreateDelegate<NativeCall>();
+				Volatile.Write(ref slot, invoker);
+				return invoker;
+			}
 		}
 
-		private static unsafe NativeCall EmitInvoker(string name, Type[] parameterTypes, bool floatReturn)
+		internal static void EmitCallBody(ILGenerator il, Type[] parameterTypes, bool floatReturn)
 		{
-			var dm = new DynamicMethod(name, typeof(long), [typeof(nint), typeof(long*)], typeof(Dll).Module, skipVisibility: true);
-			var il = dm.GetILGenerator();
-
 			for (var i = 0; i < parameterTypes.Length; i++)
 			{
 				il.Emit(OpCodes.Ldarg_1);
@@ -248,7 +290,6 @@ namespace Keysharp.Internals.Interop
 			if (floatReturn)
 				il.Emit(OpCodes.Call, DoubleToBits);
 			il.Emit(OpCodes.Ret);
-			return dm.CreateDelegate<NativeCall>();
 		}
 
 		internal static Type[] ParameterTypes(ReadOnlySpan<char> slots)
@@ -301,11 +342,7 @@ namespace Keysharp.Internals.Interop
 				return null;
 
 			shape[^1] = (char)(((mask >> slots.Length) & 1) != 0 ? NativeTypeCode.Double : NativeTypeCode.Int64);
-			if (data.packedInvokers.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(shape, out var invoker))
-				return invoker;
-
-			return data.packedInvokers.GetOrAdd(new string(shape), static key =>
-				EmitInvoker("NativeCallPackedStack", ParameterTypes(key.AsSpan(..^1)), (NativeTypeCode)key[^1] == NativeTypeCode.Double));
+			return data.GetPackedInvoker(shape);
 		}
 #endif
 
