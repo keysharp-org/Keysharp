@@ -344,8 +344,6 @@ if A_Args.Length >= 1 && A_Args[1] = "--selftest" {
 
 ; ---------------------------------------------------------------------------
 ; window: project row on top, project tree left, tabbed work area right.
-; Coordinates inside a tab are relative to the tab page's display area, not the window - the tab
-; control is those controls' parent window (AHK Tab remarks). Everything else is window-relative.
 ; ---------------------------------------------------------------------------
 BaseW := 980, BaseH := 642
 
@@ -368,48 +366,47 @@ Tabs := Pk.AddTab3("x276 y40 w692 h566", ["Browse", "Installed", "Log"])
 
 ; --- Browse ---
 Tabs.UseTab(1)
-SearchEdit := Pk.AddEdit("x12 y12 w536")
-SearchBtn := Pk.AddButton("x558 y11 w104 Default", "Search")
+; Anchor each tab's layout to its first control inside the page.
+SearchEdit := Pk.AddEdit("x+12 y+12 w536 Section")
+SearchBtn := Pk.AddButton("xs+546 ys-1 w104 Default", "Search")
 SearchBtn.OnEvent("Click", RunSearch)
-Pk.AddText("x12 y46", "Engine:")
-EngineBox := Pk.AddComboBox("x65 y44 w130", ["All", "Keysharp", "AutoHotkey"])
+Pk.AddText("xs ys+34", "Engine:")
+EngineBox := Pk.AddComboBox("xs+53 ys+32 w130", ["All", "Keysharp", "AutoHotkey"])
 EngineBox.Choose(1)
 EngineBox.OnEvent("Change", ApplyFilters)
-Pk.AddText("x215 y46", "Platform:")
-PlatformBox := Pk.AddComboBox("x278 y44 w130", ["Any", "Windows", "Linux", "macOS"])
+Pk.AddText("xs+203 ys+34", "Platform:")
+PlatformBox := Pk.AddComboBox("xs+266 ys+32 w130", ["Any", "Windows", "Linux", "macOS"])
 PlatformBox.Choose(1)
 PlatformBox.OnEvent("Change", ApplyFilters)
-ResultsLV := Pk.AddListView("x12 y72 w650 h270", ["Package", "Version", "Engines", "Platforms", "Description"])
+ResultsLV := Pk.AddListView("xs ys+60 w650 h270", ["Package", "Version", "Engines", "Platforms", "Description"])
 ResultsLV.ModifyCol(1, 180), ResultsLV.ModifyCol(2, 60), ResultsLV.ModifyCol(3, 90)
 ResultsLV.ModifyCol(4, 90), ResultsLV.ModifyCol(5, 200)
 ResultsLV.OnEvent("ItemSelect", OnResultSelect)
 ResultsLV.OnEvent("DoubleClick", InstallDoubleClick)
 ResultsLV.OnEvent("ContextMenu", ShowBrowseContextMenu)
 ResultsLV.OnEvent("ColClick", SortListView)
-; Explicit heights rather than r-counts throughout: OnResize moves these by a delta, which needs a
-; height it can add to.
-DetailsEdit := Pk.AddEdit("x12 y350 w650 h100 ReadOnly", "Select a package to see its details.")
-AddBtn := Pk.AddButton("x12 y460 w170", "Add to project")
+DetailsEdit := Pk.AddEdit("xs ys+338 w650 h100 ReadOnly", "Select a package to see its details.")
+AddBtn := Pk.AddButton("xs ys+448 w170", "Add to project")
 AddBtn.OnEvent("Click", AddSelected)
 
 ; --- Installed ---
 Tabs.UseTab(2)
-InstalledLV := Pk.AddListView("x12 y12 w650 h438", ["Package", "Wanted", "Installed", "Platform"])
+InstalledLV := Pk.AddListView("x+12 y+12 w650 h438 Section", ["Package", "Wanted", "Installed", "Platform"])
 InstalledLV.ModifyCol(1, 280), InstalledLV.ModifyCol(2, 110), InstalledLV.ModifyCol(3, 120), InstalledLV.ModifyCol(4, 100)
 InstalledLV.OnEvent("ItemSelect", (*) => SyncButtons())
 InstalledLV.OnEvent("DoubleClick", RemoveDoubleClick)
 InstalledLV.OnEvent("ContextMenu", ShowInstalledContextMenu)
 InstalledLV.OnEvent("ColClick", SortListView)
-RemoveBtn := Pk.AddButton("x12 y460 w130", "Remove")
+RemoveBtn := Pk.AddButton("xs ys+448 w130", "Remove")
 RemoveBtn.OnEvent("Click", RemoveSelected)
-UpdateBtn := Pk.AddButton("x148 y460 w130", "Update all")
+UpdateBtn := Pk.AddButton("xs+136 ys+448 w130", "Update all")
 UpdateBtn.OnEvent("Click", (*) => Mutate(["update"], "updating..."))
-InstallBtn := Pk.AddButton("x284 y460 w170", "Install from lockfile")
+InstallBtn := Pk.AddButton("xs+272 ys+448 w170", "Install from lockfile")
 InstallBtn.OnEvent("Click", (*) => Mutate(["install"], "installing..."))
 
 ; --- Log ---
 Tabs.UseTab(3)
-LogEdit := Pk.AddEdit("x12 y12 w650 h522 ReadOnly")
+LogEdit := Pk.AddEdit("x+12 y+12 w650 h522 ReadOnly")
 Tabs.UseTab()
 Tabs.Choose(1)   ; building leaves the last-filled tab selected; open on Browse
 

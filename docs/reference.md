@@ -1545,7 +1545,7 @@ Controlling another application needs **Automation** permission, granted per tar
 		- `--attach[=host:port] <PID|WinTitle>`
 		  Connects a script already running with `/Debug` to a debugger, by its process ID or a WinTitle matching one of its windows.
 		- `--with-parser`, `--with-compiler`, `--with-component <parser|compiler>`
-		  Includes the selected optional first-party deployment unit in a `.cks` or executable. Compiler use by `Ks.RunScript` or `Ks.CompileScript`, and parser use by `Ks.ValidateScript`, is detected and included automatically. The generic form accepts unit IDs, not capability aliases.
+		  Includes the selected optional first-party deployment unit in a `.cks` or executable. Compiler use by `Module.Import`, `Ks.RunScript` or `Ks.CompileScript`, and parser use by `Ks.ValidateScript`, is detected and included automatically. The generic form accepts unit IDs, not capability aliases.
 		- `--without-parser`, `--without-compiler`, `--without-component <parser|compiler>`
 		  Excludes a selected deployment unit, including an automatically detected compiler. This supports capability-gated code which remains usable when the compiler is intentionally absent.
 		- `--asm`, `--assembly`
